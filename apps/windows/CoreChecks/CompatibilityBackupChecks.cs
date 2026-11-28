@@ -10,10 +10,10 @@ internal static class CompatibilityBackupChecks
         foreach (var version in new[] { 0, 5, 7, 99 })
         {
             old.ExecuteScript($"CREATE TABLE IF NOT EXISTS old_schema (name TEXT); PRAGMA user_version = {version};");
-            var before = File.ReadAllBytes(file);
+            var before = ReadOpenDatabase(file);
             var mtime = File.GetLastWriteTimeUtc(file);
             Reject<CatalogCompatibilityException>(() => new Catalog(directory).Dispose());
-            Require(File.ReadAllBytes(file).SequenceEqual(before) && File.GetLastWriteTimeUtc(file) == mtime,
+            Require(ReadOpenDatabase(file).SequenceEqual(before) && File.GetLastWriteTimeUtc(file) == mtime,
                 "incompatible startup does not change old bytes or modification time");
         }
 
@@ -22,13 +22,13 @@ internal static class CompatibilityBackupChecks
             PRAGMA wal_autocheckpoint = 0;
             INSERT INTO old_schema VALUES ('WAL-only record');
             """);
-        var original = File.ReadAllBytes(file);
+        var original = ReadOpenDatabase(file);
         var target = Path.Combine(work, "sqlite-backup.sqlite3");
         Catalog.SaveCompatibilityBackup(file, target);
         using var snapshot = new Sqlite(target, readOnly: true);
         Require(snapshot.Query("SELECT name FROM old_schema;", row => row.Text(0)).SequenceEqual(["WAL-only record"]),
             "the read-only copy includes committed WAL data");
-        Require(File.ReadAllBytes(file).SequenceEqual(original), "SQLite backup leaves the original unchanged");
+        Require(ReadOpenDatabase(file).SequenceEqual(original), "SQLite backup leaves the original unchanged");
         Reject<IOException>(() => Catalog.SaveCompatibilityBackup(file, target));
 
         var broken = Path.Combine(work, "broken.sqlite3");
@@ -36,6 +36,14 @@ internal static class CompatibilityBackupChecks
         var failed = Path.Combine(work, "failed-backup.sqlite3");
         Reject<InvalidOperationException>(() => Catalog.SaveCompatibilityBackup(broken, failed));
         Require(!File.Exists(failed), "a corrupt source does not leave a published backup");
+    }
+
+    private static byte[] ReadOpenDatabase(string path)
+    {
+        using var source = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var bytes = new MemoryStream();
+        source.CopyTo(bytes);
+        return bytes.ToArray();
     }
 
     private static void Reject<T>(Action operation) where T : Exception
