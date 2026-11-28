@@ -58,6 +58,7 @@ try
     CheckMediaSort(work);
     CheckNativeVideoFormats(work);
     CheckAudioCatalogUpgrade(work);
+    PortableLibraryChecks.Run(Path.Combine(work, "portable-library"));
     var creator = Path.Combine(work, "北京");
     var mixed = Path.Combine(work, "catalog");
     var flat = Path.Combine(work, "flat");

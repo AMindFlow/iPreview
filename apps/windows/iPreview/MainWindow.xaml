@@ -131,6 +131,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Button x:Name="LibraryHomeButton" Click="GoToLibrary" Style="{StaticResource LibrarySubtleButton}"
                                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="8,0"
@@ -152,6 +153,20 @@
                                         <RadioMenuFlyoutItem x:Name="SystemThemeOption" Text="跟随系统" Tag="Default" Click="ChangeTheme" />
                                         <RadioMenuFlyoutItem x:Name="LightThemeOption" Text="浅色" Tag="Light" Click="ChangeTheme" />
                                         <RadioMenuFlyoutItem x:Name="DarkThemeOption" Text="深色" Tag="Dark" Click="ChangeTheme" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                            <Button x:Name="LibraryBackupButton" Grid.Column="3" Style="{StaticResource LibraryIconButton}"
+                                    AutomationProperties.Name="资料库备份" ToolTipService.ToolTip="资料库备份">
+                                <FontIcon Glyph="&#xE74E;" FontSize="14" />
+                                <Button.Flyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="导出资料库…" Click="ExportLibraryBackup" />
+                                        <MenuFlyoutItem Text="恢复资料库…" Click="RecoverLibraryBackup" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="设置自动备份目录…" Click="ChooseAutomaticBackupFolder" />
+                                        <MenuFlyoutItem x:Name="EndAutomaticBackup" Text="关闭自动备份" Visibility="Collapsed"
+                                                        Click="DisableAutomaticBackup" />
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>

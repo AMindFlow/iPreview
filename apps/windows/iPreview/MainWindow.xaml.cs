@@ -100,18 +100,28 @@ public sealed partial class MainWindow : Window
     private Catalog Database => catalog ?? throw new InvalidOperationException("媒体库尚未打开。");
     private Tile? Selection => ActiveMediaBrowser.SelectedItem as Tile;
 
-    private void OpenCatalog(object sender, RoutedEventArgs args)
+    private async void OpenCatalog(object sender, RoutedEventArgs args)
     {
         Root.Loaded -= OpenCatalog;
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var isolated = Environment.GetEnvironmentVariable("IPREVIEW_DATA_DIR");
         try
         {
-            var dataDirectory = Environment.GetEnvironmentVariable("IPREVIEW_DATA_DIR");
-            dataDirectory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iPreview");
+            var dataDirectory = isolated ?? Path.Combine(localAppData, "iPreview");
             catalog = new Catalog(dataDirectory);
             Reload();
             LibraryHomeButton.Focus(FocusState.Programmatic);
             if (catalog.RenameRecoveryNotice is { } warning)
                 ShowNotice("有待恢复的重命名", warning, InfoBarSeverity.Warning);
+            StartLibraryBackupUpdates();
+            if (isolated is null && catalog.CanRestorePortableLibrary &&
+                PicosmicBackup.FindDefaultDatabase(localAppData) is { } oldLibrary)
+                await ShowCompatibilityBackup(oldLibrary, "发现旧版 picosmic 资料库。", picosmic: true);
+        }
+        catch (CatalogCompatibilityException error)
+        {
+            SetBusy(false);
+            await BeginCompatibilityRecovery(error);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -120,6 +130,7 @@ public sealed partial class MainWindow : Window
             AddSourceButton.IsEnabled = false;
             CreateAlbumButton.IsEnabled = false;
             Rescan.IsEnabled = false;
+            LibraryBackupButton.IsEnabled = false;
         }
     }
 
@@ -546,6 +557,7 @@ public sealed partial class MainWindow : Window
         busy = value;
         ImportButton.IsEnabled = !value && catalog is not null;
         AddSourceButton.IsEnabled = ImportButton.IsEnabled;
+        LibraryBackupButton.IsEnabled = ImportButton.IsEnabled;
         CreateAlbumButton.IsEnabled = !value && catalog is not null;
         DeleteAlbumButton.IsEnabled = !value && catalog is not null;
         ManageAlbumTags.IsEnabled = !value && catalog is not null;
