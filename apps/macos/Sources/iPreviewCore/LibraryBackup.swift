@@ -267,7 +267,8 @@ public struct PortableLibraryBackup: Sendable {
                 guard let media = mediaByID[image[4].number], media[3].text == "image", media[1] == video[1] else {
                     return false
                 }
-                return image[1].text == "sample" || photoSets.contains(image[2].number)
+                return image[1].text == "sample" ||
+                    (media[2].text.contains("/") && photoSets.contains(image[2].number))
             }) else { throw LibraryBackupError.invalid("视频作品的样张或图册无效。") }
         }
     }

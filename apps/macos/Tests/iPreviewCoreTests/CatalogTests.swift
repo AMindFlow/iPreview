@@ -795,6 +795,7 @@ struct CatalogChecks {
         try fixtures.file("Original A/Gallery/2.jpg")
         try fixtures.file("Original B/3.flac")
         try fixtures.file("Original B/4.mp4")
+        try fixtures.file("Original B/5.jpg")
         let before = try Catalog(directory: fixtures.databaseDirectory)
         for folder in ["Original A", "Original B"] {
             let inspection = try SourceScanner.inspect(fixtures.directory(folder), dataDirectory: fixtures.databaseDirectory)
@@ -821,6 +822,7 @@ struct CatalogChecks {
         try fixtures.file("Moved A/Gallery/1.jpg")
         try fixtures.file("Moved B/3.flac")
         try fixtures.file("Moved B/4.mp4")
+        try fixtures.file("Moved B/5.jpg")
         let locations = Dictionary(uniqueKeysWithValues: zip(
             backup.sources.map(\.id), ["Moved A", "Moved B"].map { fixtures.directory($0).resolvingSymlinksInPath() }
         ))
@@ -863,6 +865,11 @@ struct CatalogChecks {
             try JSONSerialization.data(withJSONObject: malformed).write(to: malformedFile)
             try expectError(LibraryBackupError.self) { try PortableLibraryBackup.load(malformedFile) }
         }
+
+        tables["video_work_images"] = [[try required(byName["4.mp4"]), "photo", 0, 0, try required(byName["5.jpg"])]]
+        malformed["tables"] = tables
+        try JSONSerialization.data(withJSONObject: malformed).write(to: malformedFile)
+        try expectError(LibraryBackupError.self) { try PortableLibraryBackup.load(malformedFile) }
 
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../shared/fixtures/picosmic-backup-v1.json").standardizedFileURL
