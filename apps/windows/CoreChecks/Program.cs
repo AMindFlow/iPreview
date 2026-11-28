@@ -436,8 +436,8 @@ static void CheckAudioCatalogUpgrade(string work)
     Check(flat.Count(item => item.Kind == MediaKind.Audio) == 4, "flat audio album import");
 
     using var database = new Sqlite(databasePath);
-    Check(database.Query("PRAGMA user_version;", row => row.Number(0)).Single() == 6 &&
-          database.Query("PRAGMA foreign_key_check;", _ => true).Count == 0, "music migration leaves valid foreign keys");
+    Check(database.Query("PRAGMA user_version;", row => row.Number(0)).Single() == 7 &&
+          database.Query("PRAGMA foreign_key_check;", _ => true).Count == 0, "migration leaves current user version and valid foreign keys");
 }
 
 static void CheckSourceAlbumOrganization(string work)

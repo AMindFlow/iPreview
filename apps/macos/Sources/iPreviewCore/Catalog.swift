@@ -9,49 +9,64 @@ public enum CatalogResourceError: LocalizedError {
     }
 }
 
+public struct CatalogCompatibilityError: LocalizedError {
+    public let file: URL
+    public let reason: String
+
+    public init(file: URL, reason: String) {
+        self.file = file
+        self.reason = reason
+    }
+
+    public var errorDescription: String? { reason }
+}
+
 public actor Catalog {
-    private let database: Database
+    private static let migrations = [
+        "001-initial", "002-pending-rename", "003-album-organization", "004-video-works",
+        "005-source-media-identities", "006-audio-media", "007-library-display-names",
+    ]
+    let database: Database
     public nonisolated let renameRecoveryNotice: String?
+
+    public static func catalogFile(in directory: URL) -> URL {
+        directory.appendingPathComponent("catalog.sqlite3")
+    }
 
     public init(directory: URL, appBundle: Bundle = .main) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let database = try Database(url: directory.appendingPathComponent("catalog.sqlite3"))
-        // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
-        try database.script("PRAGMA foreign_keys = OFF")
-        try database.transaction {
-            let version = try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!
-            guard (0...6).contains(version) else {
-                throw SQLiteError(message: "数据库版本 \(version) 需要更新版本的 iPreview")
-            }
-            if version == 0 {
-                let initial = try Self.migrationURL(named: "001-initial", in: appBundle)
-                try database.script(String(contentsOf: initial, encoding: .utf8))
-            }
-            if version < 2 {
-                let rename = try Self.migrationURL(named: "002-pending-rename", in: appBundle)
-                try database.script(String(contentsOf: rename, encoding: .utf8))
-            }
-            if version < 3 {
-                let organization = try Self.migrationURL(named: "003-album-organization", in: appBundle)
-                try database.script(String(contentsOf: organization, encoding: .utf8))
-            }
-            if version < 4 {
-                let videoWorks = try Self.migrationURL(named: "004-video-works", in: appBundle)
-                try database.script(String(contentsOf: videoWorks, encoding: .utf8))
-            }
-            if version < 5 {
-                let identities = try Self.migrationURL(named: "005-source-media-identities", in: appBundle)
-                try database.script(String(contentsOf: identities, encoding: .utf8))
-            }
-            if version < 6 {
-                let audio = try Self.migrationURL(named: "006-audio-media", in: appBundle)
-                try database.script(String(contentsOf: audio, encoding: .utf8))
-                guard try database.select("PRAGMA foreign_key_check", row: { _ in true }).isEmpty else {
-                    throw SQLiteError(message: "媒体库升级发现无效引用")
+        let file = Self.catalogFile(in: directory)
+        let exists = FileManager.default.fileExists(atPath: file.path)
+        let database: Database
+        do {
+            database = try Database(url: file)
+            // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
+            try database.script("PRAGMA foreign_keys = OFF")
+            try database.transaction {
+                let version = Int(try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!)
+                guard (0...Self.migrations.count).contains(version) else {
+                    throw CatalogCompatibilityError(file: file, reason: "当前版本无法读取数据库版本 \(version)。")
+                }
+                if version == 0, try !database.select(
+                    "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1", row: { _ in true }
+                ).isEmpty {
+                    throw CatalogCompatibilityError(file: file, reason: "此资料库使用当前版本无法升级的表结构。")
+                }
+                for name in Self.migrations.dropFirst(version) {
+                    let migration = try Self.migrationURL(named: name, in: appBundle)
+                    try database.script(String(contentsOf: migration, encoding: .utf8))
+                }
+                let schema = try Self.migrationURL(named: "verify-catalog", in: appBundle)
+                try database.script(String(contentsOf: schema, encoding: .utf8))
+                if version < Self.migrations.count,
+                   try !database.select("PRAGMA foreign_key_check", row: { _ in true }).isEmpty {
+                    throw CatalogCompatibilityError(file: file, reason: "升级检查发现资料库中有失效的数据库引用。")
                 }
             }
+            try database.script("PRAGMA foreign_keys = ON")
+        } catch let error as SQLiteError where exists && error.isIncompatible {
+            throw CatalogCompatibilityError(file: file, reason: error.localizedDescription)
         }
-        try database.script("PRAGMA foreign_keys = ON")
         self.database = database
         let rename = SourceRename(database: database)
         do {
@@ -59,6 +74,27 @@ public actor Catalog {
             renameRecoveryNotice = nil
         } catch {
             renameRecoveryNotice = try rename.recoveryNotice() ?? error.localizedDescription
+        }
+    }
+
+    public static func saveCompatibilityBackup(from source: URL, to destination: URL) throws {
+        let manager = FileManager.default
+        let temporaryDirectory = destination.deletingLastPathComponent()
+            .appendingPathComponent(".ipreview-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: temporaryDirectory) }
+
+        let temporaryFile = temporaryDirectory.appendingPathComponent("snapshot.sqlite3")
+        try writeSQLiteSnapshot(from: source, to: temporaryFile)
+        try manager.moveItem(at: temporaryFile, to: destination)
+    }
+
+    private static func writeSQLiteSnapshot(from source: URL, to file: URL) throws {
+        let original = try Database(url: source, readOnly: true)
+        let snapshot = try Database(url: file)
+        try original.backup(to: snapshot)
+        guard try snapshot.select("PRAGMA quick_check", row: { textColumn($0, 0) }) == ["ok"] else {
+            throw SQLiteError(message: "备份的 SQLite 完整性检查未通过。")
         }
     }
 
@@ -82,12 +118,13 @@ public actor Catalog {
 
     public func snapshot() throws -> LibrarySnapshot {
         try database.transaction(write: false) {
-            let sources = try database.select("SELECT id, path, layout, available FROM sources") { row in
+            let sources = try database.select("SELECT id, path, layout, available, display_name FROM sources") { row in
                 Source(
                     id: sqlite3_column_int64(row, 0),
                     path: textColumn(row, 1),
                     layout: Layout(rawValue: textColumn(row, 2))!,
-                    isAvailable: sqlite3_column_int(row, 3) == 1
+                    isAvailable: sqlite3_column_int(row, 3) == 1,
+                    displayName: sqlite3_column_type(row, 4) == SQLITE_NULL ? nil : textColumn(row, 4)
                 )
             }.sorted { compareNaturally($0.path, $1.path) == .orderedAscending }
             let sourceByID = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })

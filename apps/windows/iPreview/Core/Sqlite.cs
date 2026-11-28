@@ -11,12 +11,19 @@ internal sealed class Sqlite : IDisposable
     private const string Library = "winsqlite3.dll";
     private IntPtr database;
 
-    public Sqlite(string path)
+    internal sealed class Failure(string message, int code) : InvalidOperationException(message)
+    {
+        public bool IsIncompatible => (code & 0xff) is 1 or 11 or 17 or 19 or 26;
+    }
+
+    internal event Action? WriteCompleted;
+
+    public Sqlite(string path, bool readOnly = false)
     {
         try
         {
             const int readWriteCreate = 0x00000002 | 0x00000004;
-            Check(sqlite3_open_v2(path, out database, readWriteCreate, IntPtr.Zero));
+            Check(sqlite3_open_v2(path, out database, readOnly ? 0x00000001 : readWriteCreate, IntPtr.Zero));
             Check(sqlite3_busy_timeout(database, 3000));
             ExecuteScript("PRAGMA foreign_keys = ON;");
         }
@@ -34,7 +41,7 @@ internal sealed class Sqlite : IDisposable
             return;
         try
         {
-            throw new InvalidOperationException(Marshal.PtrToStringUTF8(message) ?? ErrorMessage);
+            throw new Failure(Marshal.PtrToStringUTF8(message) ?? ErrorMessage, result);
         }
         finally
         {
@@ -51,6 +58,8 @@ internal sealed class Sqlite : IDisposable
                 Check(result);
             return true;
         });
+        if (sqlite3_get_autocommit(database) != 0)
+            WriteCompleted?.Invoke();
     }
 
     public List<T> Query<T>(string sql, Func<Fields, T> project, params object?[] values) =>
@@ -75,11 +84,11 @@ internal sealed class Sqlite : IDisposable
     public T InTransaction<T>(Func<T> action, bool write = true)
     {
         ExecuteScript(write ? "BEGIN IMMEDIATE;" : "BEGIN;");
+        T result;
         try
         {
-            var result = action();
+            result = action();
             ExecuteScript("COMMIT;");
-            return result;
         }
         catch
         {
@@ -87,6 +96,21 @@ internal sealed class Sqlite : IDisposable
                 ExecuteScript("ROLLBACK;");
             throw;
         }
+        if (write)
+            WriteCompleted?.Invoke();
+        return result;
+    }
+
+    public void BackupTo(Sqlite destination)
+    {
+        var backup = sqlite3_backup_init(destination.database, "main", database, "main");
+        if (backup == IntPtr.Zero)
+            throw new Failure(destination.ErrorMessage, sqlite3_errcode(destination.database));
+        var copied = sqlite3_backup_step(backup, -1);
+        var finished = sqlite3_backup_finish(backup);
+        if (copied != Done)
+            throw new Failure(destination.ErrorMessage, copied);
+        destination.Check(finished);
     }
 
     private T WithStatement<T>(string sql, object?[] values, Func<IntPtr, T> action)
@@ -118,7 +142,7 @@ internal sealed class Sqlite : IDisposable
     private void Check(int result)
     {
         if (result != Ok)
-            throw new InvalidOperationException(ErrorMessage);
+            throw new Failure(ErrorMessage, result);
     }
 
     private string ErrorMessage => database == IntPtr.Zero
@@ -137,9 +161,28 @@ internal sealed class Sqlite : IDisposable
     {
         public long Number(int index) => sqlite3_column_int64(statement, index);
         public long? NullableNumber(int index) => sqlite3_column_type(statement, index) == Null ? null : Number(index);
-        public string Text(int index) => Marshal.PtrToStringUTF8(sqlite3_column_text(statement, index))
+        public string? NullableText(int index) => Marshal.PtrToStringUTF8(sqlite3_column_text(statement, index));
+        public string Text(int index) => NullableText(index)
             ?? throw new InvalidOperationException("Unexpected NULL in catalog database.");
     }
+
+    [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr sqlite3_backup_init(IntPtr destination,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string destinationName, IntPtr source,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sourceName);
+
+    [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int sqlite3_backup_step(IntPtr backup, int pages);
+
+    [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int sqlite3_backup_finish(IntPtr backup);
+
+    [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int sqlite3_errcode(IntPtr database);
 
     [DllImport(Library, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

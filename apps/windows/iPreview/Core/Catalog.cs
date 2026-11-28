@@ -12,12 +12,18 @@ internal sealed class AlbumOrderChangedException() :
 internal sealed class AlbumDeletionChangedException() :
     InvalidOperationException("媒体库已在其他窗口更新。请核对合集后重试。");
 
+internal sealed class CatalogCompatibilityException(string databasePath, string reason) : IOException(reason)
+{
+    public string DatabasePath { get; } = databasePath;
+}
+
 internal sealed partial class Catalog : IDisposable
 {
     private static readonly string[] Migrations =
     [
         "001-initial.sql", "002-pending-rename.sql", "003-album-organization.sql",
-        "004-video-works.sql", "005-source-media-identities.sql", "006-audio-media.sql"
+        "004-video-works.sql", "005-source-media-identities.sql", "006-audio-media.sql",
+        "007-library-display-names.sql"
     ];
     private readonly Sqlite database;
     private readonly string dataDirectory;
@@ -26,36 +32,76 @@ internal sealed partial class Catalog : IDisposable
     {
         this.dataDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
         Directory.CreateDirectory(this.dataDirectory);
-        database = new Sqlite(Path.Combine(this.dataDirectory, "library.sqlite3"));
+        var file = GetCatalogPath(this.dataDirectory);
+        var exists = File.Exists(file);
+        Sqlite? opened = null;
         try
         {
+            opened = new Sqlite(file);
+            database = opened;
             // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
             database.ExecuteScript("PRAGMA foreign_keys = OFF;");
             database.InTransaction(() =>
             {
                 var version = database.Query("PRAGMA user_version;", row => row.Number(0)).Single();
                 if (version < 0 || version > Migrations.Length)
-                    throw new InvalidDataException("该媒体库由更高版本的 iPreview 创建。");
+                    throw new CatalogCompatibilityException(file, $"当前版本无法读取数据库版本 {version}。");
+                if (version == 0 && database.Query(
+                    "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1;", _ => true).Count != 0)
+                    throw new CatalogCompatibilityException(file, "此资料库使用当前版本无法升级的表结构。");
 
                 foreach (var migration in Migrations.Skip((int)version))
-                {
-                    using var resource = Assembly.GetExecutingAssembly()
-                        .GetManifestResourceStream("iPreview.Migrations." + migration)
-                        ?? throw new InvalidOperationException("The shared catalog migration was not embedded: " + migration);
-                    using var reader = new StreamReader(resource);
-                    database.ExecuteScript(reader.ReadToEnd());
-                }
-
+                    database.ExecuteScript(ReadSchemaResource(migration));
+                database.ExecuteScript(ReadSchemaResource("verify-catalog.sql"));
                 if (version < Migrations.Length && database.Query("PRAGMA foreign_key_check;", _ => true).Count != 0)
-                    throw new InvalidDataException("媒体库升级发现无效引用。");
+                    throw new CatalogCompatibilityException(file, "升级检查发现资料库中有失效的数据库引用。");
             });
             database.ExecuteScript("PRAGMA foreign_keys = ON;");
             RecoverSourceRename();
         }
+        catch (Sqlite.Failure error) when (exists && error.IsIncompatible)
+        {
+            opened?.Dispose();
+            throw new CatalogCompatibilityException(file, error.Message);
+        }
         catch
         {
-            database.Dispose();
+            opened?.Dispose();
             throw;
+        }
+    }
+
+    public static string GetCatalogPath(string directory) => Path.Combine(directory, "library.sqlite3");
+
+    private static string ReadSchemaResource(string name)
+    {
+        using var resource = Assembly.GetExecutingAssembly()
+            .GetManifestResourceStream("iPreview.Migrations." + name)
+            ?? throw new InvalidOperationException("The shared catalog resource was not embedded: " + name);
+        using var reader = new StreamReader(resource);
+        return reader.ReadToEnd();
+    }
+
+    public static void SaveCompatibilityBackup(string source, string destination)
+    {
+        var temporaryDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(destination))!,
+            ".ipreview-snapshot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryDirectory);
+        try
+        {
+            var temporaryFile = Path.Combine(temporaryDirectory, "snapshot.sqlite3");
+            using (var original = new Sqlite(source, readOnly: true))
+            using (var snapshot = new Sqlite(temporaryFile))
+            {
+                original.BackupTo(snapshot);
+                if (!snapshot.Query("PRAGMA quick_check;", row => row.Text(0)).SequenceEqual(["ok"]))
+                    throw new InvalidDataException("备份的 SQLite 完整性检查未通过。");
+            }
+            File.Move(temporaryFile, destination);
+        }
+        finally
+        {
+            Directory.Delete(temporaryDirectory, recursive: true);
         }
     }
 
@@ -79,11 +125,11 @@ internal sealed partial class Catalog : IDisposable
         CatalogSnapshot? snapshot = null;
         database.InTransaction(() =>
         {
-            var sources = database.Query("SELECT id, path, layout, available FROM sources;", row =>
+            var sources = database.Query("SELECT id, path, layout, available, display_name FROM sources;", row =>
             {
                 var path = row.Text(1);
                 return new Source(row.Number(0), path, MediaFiles.DecodeLayout(row.Text(2)),
-                    row.Number(3) != 0 && MediaFiles.IsLocalRootAvailable(path));
+                    row.Number(3) != 0 && MediaFiles.IsLocalRootAvailable(path), row.NullableText(4));
             }).ToDictionary(source => source.Id);
             var media = database.Query("SELECT id, source_id, relative_path, kind, available FROM media;", row =>
                 new Media(row.Number(0), sources[row.Number(1)], row.Text(2), MediaFiles.DecodeKind(row.Text(3)), row.Number(4) != 0));

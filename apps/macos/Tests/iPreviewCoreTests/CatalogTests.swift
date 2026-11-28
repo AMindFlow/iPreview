@@ -389,7 +389,7 @@ struct CatalogChecks {
 
         let catalog = try Catalog(directory: fixtures.databaseDirectory)
         let newVersion = try fixtures.scalar("PRAGMA user_version")
-        try verify(newVersion == 6)
+        try verify(newVersion == 7)
         let migrated = try await catalog.snapshot()
         let source = try required(migrated.sources.first)
         let work = try required(migrated.videoWorks.first)

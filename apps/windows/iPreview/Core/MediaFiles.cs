@@ -3,9 +3,9 @@ namespace IPreview;
 internal enum Layout { Flat, Creator, MultiCreator }
 internal enum MediaKind { Image, Video, Audio }
 
-internal sealed record Source(long Id, string Path, Layout Layout, bool Available)
+internal sealed record Source(long Id, string Path, Layout Layout, bool Available, string? DisplayName = null)
 {
-    public string Name => MediaFiles.FolderName(Path);
+    public string Name => DisplayName ?? MediaFiles.FolderName(Path);
 }
 
 internal sealed record Media(long Id, Source Source, string RelativePath, MediaKind Kind, bool Present,

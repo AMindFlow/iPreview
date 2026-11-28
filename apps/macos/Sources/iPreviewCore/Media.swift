@@ -42,8 +42,18 @@ public struct Source: Sendable, Identifiable, Hashable {
     public let layout: Layout
     public let isAvailable: Bool
 
+    public let displayName: String?
+
+    public init(id: Int64, path: String, layout: Layout, isAvailable: Bool, displayName: String? = nil) {
+        self.id = id
+        self.path = path
+        self.layout = layout
+        self.isAvailable = isAvailable
+        self.displayName = displayName
+    }
+
     public var url: URL { URL(fileURLWithPath: path, isDirectory: true) }
-    public var name: String { url.lastPathComponent }
+    public var name: String { displayName ?? url.lastPathComponent }
 }
 
 public struct Media: Sendable, Identifiable, Hashable {

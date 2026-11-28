@@ -32,6 +32,10 @@
                       LogicalName="iPreview.Migrations.005-source-media-identities.sql" />
     <EmbeddedResource Include="..\..\..\shared\migrations\006-audio-media.sql"
                       LogicalName="iPreview.Migrations.006-audio-media.sql" />
+    <EmbeddedResource Include="..\..\..\shared\migrations\007-library-display-names.sql"
+                      LogicalName="iPreview.Migrations.007-library-display-names.sql" />
+    <EmbeddedResource Include="..\..\..\shared\migrations\verify-catalog.sql"
+                      LogicalName="iPreview.Migrations.verify-catalog.sql" />
   </ItemGroup>
   <!-- Windows App SDK omits app XAML resources from unpackaged publish (#6720). -->
   <Target Name="IncludeWinUIResourcesInPublish" BeforeTargets="ComputeResolvedFilesToPublishList">
