@@ -249,9 +249,10 @@ struct SourceRename {
             let oldPath = SQLiteValue.text(intent.oldPath)
             try database.execute("""
                 UPDATE source_album_organization
-                SET album_path = ? || substr(album_path, length(?) + 1)
+                SET album_path = ? || substr(album_path, length(?) + 1),
+                    display_name = CASE WHEN album_path = ? THEN NULL ELSE display_name END
                 WHERE source_id = ? AND (album_path = ? OR substr(album_path, 1, length(?) + 1) = ? || '/')
-                """, [.text(intent.newPath), oldPath, .integer(intent.sourceID), oldPath, oldPath, oldPath])
+                """, [.text(intent.newPath), oldPath, oldPath, .integer(intent.sourceID), oldPath, oldPath, oldPath])
         }
     }
 

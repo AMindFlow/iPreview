@@ -372,7 +372,8 @@ struct LibraryView: View {
                         }
                         ForEach(rows, id: \.self) { album in
                             let active = album == child
-                            let title = String(album.relativePath.split(separator: "/").last!)
+                            let title = model.sourceAlbumIndex.displayNames[album]
+                                ?? String(album.relativePath.split(separator: "/").last!)
                             sidebarRow(title, icon: workAlbums.contains(album) ? "film" : "photo.on.rectangle",
                                        active: active, album: album) {
                                 if !active {
@@ -1404,7 +1405,7 @@ struct ContentScope {
     let virtualAlbum: VirtualAlbum?
     let videoWork: IndexedVideoWork?
 
-    init(page: LibraryPage, snapshot: LibrarySnapshot) {
+    init(page: LibraryPage, snapshot: LibrarySnapshot, albumNames: [SourceAlbumKey: String]) {
         let active = snapshot.media.filter(\.existsInSource)
         let source = page.sourceID.flatMap { id in snapshot.sources.first { $0.id == id } }
         self.source = source
@@ -1425,11 +1426,12 @@ struct ContentScope {
                     let page = LibraryPage.directory(in: members[0].source, path: name, workPaths: workPaths)
                     let caption = workPaths.contains(name)
                         ? "视频作品 · \(members.count) 项" : "\(Set(members.map(Self.folderKey)).count) 个专辑"
-                    return LibraryFolder(page: page, name: name, members: members, caption: caption)
+                    let key = SourceAlbumKey(sourceID: id, relativePath: name)
+                    return LibraryFolder(page: page, name: albumNames[key] ?? name, members: members, caption: caption)
                 }
                 items = []
             case (.creator, true):
-                folders = Self.albumFolders(sourceItems)
+                folders = Self.albumFolders(sourceItems, albumNames: albumNames)
                 items = []
             default:
                 folders = []
@@ -1439,11 +1441,12 @@ struct ContentScope {
         case .creator(_, let creator):
             title = creator
             items = []
-            folders = Self.albumFolders(active.filter { page.contains($0) })
+            folders = Self.albumFolders(active.filter { page.contains($0) }, albumNames: albumNames)
             virtualAlbum = nil
-        case .folder(_, let key):
+        case .folder(let id, let key):
             items = active.filter { page.contains($0) }
-            title = key.split(separator: "/").last.map(String.init) ?? key
+            title = albumNames[SourceAlbumKey(sourceID: id, relativePath: key)]
+                ?? key.split(separator: "/").last.map(String.init) ?? key
             folders = []
             virtualAlbum = nil
         case .virtual(let id):
@@ -1483,10 +1486,11 @@ struct ContentScope {
         }
     }
 
-    private static func albumFolders(_ items: [Media]) -> [LibraryFolder] {
+    private static func albumFolders(_ items: [Media], albumNames: [SourceAlbumKey: String]) -> [LibraryFolder] {
         groupFolders(items, by: folderKey) { key, members in
             let cover = members[0]
-            let name = key.split(separator: "/").last.map(String.init) ?? cover.source.name
+            let albumKey = SourceAlbumKey(sourceID: cover.source.id, relativePath: key)
+            let name = albumNames[albumKey] ?? key.split(separator: "/").last.map(String.init) ?? cover.source.name
             return LibraryFolder(page: .folder(cover.source.id, key), name: name, members: members,
                                  caption: "\(cover.creator) · \(members.count) 项")
         }

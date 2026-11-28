@@ -32,7 +32,7 @@ final class LibraryModel {
         if let cachedScope, cachedScope.page == page {
             return cachedScope.value
         }
-        let scope = ContentScope(page: page, snapshot: currentSnapshot)
+        let scope = ContentScope(page: page, snapshot: currentSnapshot, albumNames: sourceAlbumIndex.displayNames)
         cachedScope = (page, scope)
         return scope
     }

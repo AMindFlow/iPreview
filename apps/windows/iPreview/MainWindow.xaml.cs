@@ -191,8 +191,8 @@ public sealed partial class MainWindow : Window
             foreach (var favorite in nestedFavorites[source.Id])
             {
                 var path = favorite.RelativePath + "/";
-                var title = current.Source == source.Id && current.Folder == path
-                    ? current.Label : SourceRename.SplitPath(favorite.RelativePath).Leaf;
+                var title = sourceAlbumIndex.DisplayNames.GetValueOrDefault(favorite)
+                    ?? SourceRename.SplitPath(favorite.RelativePath).Leaf;
                 yield return new Navigation(title, Source: source.Id, Folder: path, Help: favorite.RelativePath,
                     Favorite: SidebarFavoriteFor(favorite, title, sidebarFavorites));
             }
@@ -281,7 +281,8 @@ public sealed partial class MainWindow : Window
         var (parent, _) = SourceRename.SplitPath(path.TrimEnd('/'));
         var target = parent.Length == 0
             ? new Navigation(source.Name, Source: source.Id)
-            : new Navigation(SourceRename.SplitPath(parent).Leaf, Source: source.Id, Folder: parent + "/");
+            : new Navigation(sourceAlbumIndex.DisplayNames.GetValueOrDefault(new(source.Id, parent))
+                ?? SourceRename.SplitPath(parent).Leaf, Source: source.Id, Folder: parent + "/");
         NavigateTo(target);
         if (browsingFolders)
             FocusSourceFolder(path);
@@ -339,10 +340,11 @@ public sealed partial class MainWindow : Window
                     ? group.Select(item => item.RelativePath[folder.Length..].Split('/')[0]).Distinct().Count()
                     : group.Count();
                 var key = new SourceAlbumKey(source!.Id, albumPath);
-                var music = isCreator ? null : MusicAlbumFrom(group.Key, group, albumPath);
+                var title = sourceAlbumIndex.DisplayNames.GetValueOrDefault(key) ?? group.Key;
+                var music = isCreator ? null : MusicAlbumFrom(title, group, albumPath);
                 IReadOnlyList<Media> cover = isCreator ? [group.First()]
                     : LibraryCover(key, SourceAlbumMembers(key, group), music);
-                return new Navigation(group.Key, Source: source!.Id, Folder: folder,
+                return new Navigation(title, Source: source!.Id, Folder: folder,
                     Cover: cover, Caption: $"{count} {(isCreator ? "个专辑" : "项")}", Music: music);
             }).ToList();
         SourceFolders.ItemsSource = folders;

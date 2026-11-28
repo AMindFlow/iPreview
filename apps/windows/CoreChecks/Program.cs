@@ -54,6 +54,7 @@ Check(afterVideo is { First: 4, Second: null, Previous: 3, Next: 5 }, "comic cov
 var work = Directory.CreateTempSubdirectory("ipreview-check-").FullName;
 try
 {
+    CompatibilityBackupChecks.Run(work);
     CheckMediaSort(work);
     CheckNativeVideoFormats(work);
     CheckAudioCatalogUpgrade(work);

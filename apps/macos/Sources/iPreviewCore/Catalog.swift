@@ -48,7 +48,7 @@ public actor Catalog {
                     throw CatalogCompatibilityError(file: file, reason: "当前版本无法读取数据库版本 \(version)。")
                 }
                 if version == 0, try !database.select(
-                    "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1", row: { _ in true }
+                    "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1", row: { _ in true }
                 ).isEmpty {
                     throw CatalogCompatibilityError(file: file, reason: "此资料库使用当前版本无法升级的表结构。")
                 }
@@ -93,6 +93,7 @@ public actor Catalog {
         let original = try Database(url: source, readOnly: true)
         let snapshot = try Database(url: file)
         try original.backup(to: snapshot)
+        try snapshot.script("PRAGMA journal_mode = DELETE")
         guard try snapshot.select("PRAGMA quick_check", row: { textColumn($0, 0) }) == ["ok"] else {
             throw SQLiteError(message: "备份的 SQLite 完整性检查未通过。")
         }
@@ -360,12 +361,13 @@ extension Catalog {
                  id: sqlite3_column_int64(row, 2))
             }
             let metadata = try database.select("""
-                SELECT source_id, album_path, favorite, rating_half FROM source_album_organization
-                WHERE favorite = 1 OR rating_half IS NOT NULL
+                SELECT source_id, album_path, favorite, rating_half, display_name FROM source_album_organization
+                WHERE favorite = 1 OR rating_half IS NOT NULL OR display_name IS NOT NULL
                 """) { row in
                 (key: SourceAlbumKey(sourceID: sqlite3_column_int64(row, 0), relativePath: textColumn(row, 1)),
                  favorite: sqlite3_column_int(row, 2) == 1,
-                 rating: sqlite3_column_type(row, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int(row, 3)))
+                 rating: sqlite3_column_type(row, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int(row, 3)),
+                 name: sqlite3_column_type(row, 4) == SQLITE_NULL ? nil : textColumn(row, 4))
             }
             return SourceAlbumIndex(tags: try albumTags(),
                                     taggedAlbums: Dictionary(grouping: links, by: \.id).mapValues { Set($0.map(\.key)) },
@@ -373,6 +375,9 @@ extension Catalog {
                                     favoriteAlbums: Set(metadata.filter(\.favorite).map(\.key)),
                                     ratingsHalf: Dictionary(uniqueKeysWithValues: metadata.compactMap { entry in
                                         entry.rating.map { (entry.key, $0) }
+                                    }),
+                                    displayNames: Dictionary(uniqueKeysWithValues: metadata.compactMap { entry in
+                                        entry.name.map { (entry.key, $0) }
                                     }))
         }
     }

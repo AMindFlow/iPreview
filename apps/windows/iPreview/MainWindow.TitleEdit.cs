@@ -8,7 +8,7 @@ namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private sealed record TitleEdit(Navigation Page, long? ExpectedMedia);
+    private sealed record TitleEdit(Navigation Page, long? ExpectedMedia, string OriginalName);
     private TitleEdit? titleEdit;
 
     private bool CanEditTitle => catalog is not null && !busy && selectionAlbum is null &&
@@ -29,8 +29,9 @@ public sealed partial class MainWindow
                 return;
             }
         }
-        titleEdit = new(current, expectedMedia);
-        TitleEditor.Text = current.Label;
+        var name = current.Folder is { } path ? SourceRename.SplitPath(path.TrimEnd('/')).Leaf : current.Label;
+        titleEdit = new(current, expectedMedia, name);
+        TitleEditor.Text = name;
         RefreshTitleEditor();
         TitleEditor.Focus(FocusState.Programmatic);
         TitleEditor.SelectAll();
@@ -86,7 +87,7 @@ public sealed partial class MainWindow
         titleEdit = null;
         RefreshTitleEditor();
         var name = input.Trim();
-        if (name.Length == 0 || name == edit.Page.Label)
+        if (name.Length == 0 || name == edit.OriginalName)
             return;
 
         try

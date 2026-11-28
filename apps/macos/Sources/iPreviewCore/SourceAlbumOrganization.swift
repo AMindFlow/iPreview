@@ -97,8 +97,9 @@ public struct SourceAlbumIndex: Sendable {
     public let configuredCovers: [SourceAlbumKey: [Int64]]
     public let favoriteAlbums: Set<SourceAlbumKey>
     public let ratingsHalf: [SourceAlbumKey: Int]
+    public let displayNames: [SourceAlbumKey: String]
 
-    public static let empty = Self(tags: [], taggedAlbums: [:], configuredCovers: [:], favoriteAlbums: [], ratingsHalf: [:])
+    public static let empty = Self(tags: [], taggedAlbums: [:], configuredCovers: [:], favoriteAlbums: [], ratingsHalf: [:], displayNames: [:])
 
     public func albums(matchingAnyTagIDs tagIDs: Set<Int64>) -> Set<SourceAlbumKey>? {
         guard !tagIDs.isEmpty else { return nil }

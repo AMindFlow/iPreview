@@ -43,6 +43,7 @@ struct CatalogChecks {
         try await checkLegacyWorkAlbumOrganization()
         try await checkVideoFormats()
         try await checkAudioCatalogUpgrade()
+        try checkCatalogCompatibilityBackup()
         try await checkPersistence()
         try await checkSourceAlbumOrganization()
         try await checkOrderingAndBatchReferenceRemoval()
@@ -54,6 +55,61 @@ struct CatalogChecks {
         try await checkStaleFolderAnchor()
         try await checkRenameRecovery()
         print("iPreview macOS catalog checks passed")
+    }
+
+    static func checkCatalogCompatibilityBackup() throws {
+        let manager = FileManager.default
+        let fixtures = try Fixtures()
+        try manager.createDirectory(at: fixtures.databaseDirectory, withIntermediateDirectories: true)
+        let source = Catalog.catalogFile(in: fixtures.databaseDirectory)
+        var connection: OpaquePointer?
+        try verify(sqlite3_open(source.path, &connection) == SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        for version in [0, 5, 7, 99] {
+            try verify(sqlite3_exec(connection, """
+                CREATE TABLE IF NOT EXISTS old_schema (name TEXT);
+                PRAGMA user_version = \(version);
+                """, nil, nil, nil) == SQLITE_OK)
+            let original = try Data(contentsOf: source)
+            let originalTime = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            try expectError(CatalogCompatibilityError.self) { try Catalog(directory: fixtures.databaseDirectory) }
+            let current = try Data(contentsOf: source)
+            let currentTime = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            try verify(current == original && currentTime == originalTime)
+        }
+
+        try verify(sqlite3_exec(connection, """
+            PRAGMA journal_mode = WAL;
+            PRAGMA wal_autocheckpoint = 0;
+            INSERT INTO old_schema VALUES ('WAL-only record');
+            """, nil, nil, nil) == SQLITE_OK)
+        let original = try Data(contentsOf: source)
+        let target = fixtures.directory("backup.sqlite3")
+        try Catalog.saveCompatibilityBackup(from: source, to: target)
+
+        var backup: OpaquePointer?
+        try verify(sqlite3_open_v2(target.path, &backup, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+        defer { sqlite3_close(backup) }
+        var statement: OpaquePointer?
+        try verify(sqlite3_prepare_v2(backup, "SELECT count(*) FROM old_schema WHERE name = 'WAL-only record'",
+                                      -1, &statement, nil) == SQLITE_OK)
+        defer { sqlite3_finalize(statement) }
+        try verify(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1)
+        let current = try Data(contentsOf: source)
+        try verify(current == original)
+        try expectError(CocoaError.self) { try Catalog.saveCompatibilityBackup(from: source, to: target) }
+
+        let broken = fixtures.directory("broken.sqlite3")
+        try Data("not SQLite".utf8).write(to: broken)
+        let failedTarget = fixtures.directory("broken-export.sqlite3")
+        do {
+            try Catalog.saveCompatibilityBackup(from: broken, to: failedTarget)
+            throw CheckFailure(location: "backup of a damaged database succeeded")
+        } catch is CheckFailure {
+            throw CheckFailure(location: "backup of a damaged database succeeded")
+        } catch {
+            try verify(!manager.fileExists(atPath: failedTarget.path))
+        }
     }
 
     static func checkLegacyVideoWorkRescan() async throws {
@@ -963,6 +1019,7 @@ struct CatalogChecks {
             DROP TABLE tags;
             DROP TABLE source_album_organization;
             DROP TABLE pending_rename;
+            ALTER TABLE sources DROP COLUMN display_name;
             PRAGMA user_version = 1;
             """)
         let catalog = try Catalog(directory: fixtures.databaseDirectory)

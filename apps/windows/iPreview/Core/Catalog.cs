@@ -47,7 +47,7 @@ internal sealed partial class Catalog : IDisposable
                 if (version < 0 || version > Migrations.Length)
                     throw new CatalogCompatibilityException(file, $"当前版本无法读取数据库版本 {version}。");
                 if (version == 0 && database.Query(
-                    "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1;", _ => true).Count != 0)
+                    "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1;", _ => true).Count != 0)
                     throw new CatalogCompatibilityException(file, "此资料库使用当前版本无法升级的表结构。");
 
                 foreach (var migration in Migrations.Skip((int)version))
@@ -94,6 +94,7 @@ internal sealed partial class Catalog : IDisposable
             using (var snapshot = new Sqlite(temporaryFile))
             {
                 original.BackupTo(snapshot);
+                snapshot.ExecuteScript("PRAGMA journal_mode = DELETE;");
                 if (!snapshot.Query("PRAGMA quick_check;", row => row.Text(0)).SequenceEqual(["ok"]))
                     throw new InvalidDataException("备份的 SQLite 完整性检查未通过。");
             }

@@ -1,6 +1,6 @@
 # 双端数据与验收约定
 
-- 数据库位于本机应用数据目录。从 `PRAGMA user_version = 0` 按版本在事务中依次执行 [初始结构](migrations/001-initial.sql)、[重命名恢复记录](migrations/002-pending-rename.sql)、[来源专辑组织](migrations/003-album-organization.sql)、[视频作品索引](migrations/004-video-works.sql)、[来源与媒体身份序列](migrations/005-source-media-identities.sql)及[音频媒体类型](migrations/006-audio-media.sql)。音频迁移保留媒体 ID 和现有引用，提交前检查外键完整性，迁移后启用外键约束。
+- 数据库位于本机应用数据目录。从 `PRAGMA user_version = 0` 按版本在事务中依次执行 [初始结构](migrations/001-initial.sql)、[重命名恢复记录](migrations/002-pending-rename.sql)、[来源专辑组织](migrations/003-album-organization.sql)、[视频作品索引](migrations/004-video-works.sql)、[来源与媒体身份序列](migrations/005-source-media-identities.sql)、[音频媒体类型](migrations/006-audio-media.sql)及[来源和专辑展示名](migrations/007-library-display-names.sql)。音频迁移保留媒体 ID 和现有引用，提交前检查外键完整性，迁移后启用外键约束。
 - `sources.path` 为平台原生绝对路径。`media.relative_path` 以 `/` 存储相对于来源的文件路径。重扫事务保留同一路径的媒体行 ID，消失的媒体标记不可用。根目录不可访问时仅标记来源离线，重新联机扫描后恢复。合集关联媒体 ID，通过 `position` 排序。删除来源再导入相同目录时分配新的来源和媒体 ID，旧引用无法关联到新索引。
 - 普通来源导入探测读取直属普通文件及两种约定深度。识别作品时额外读取规定的样张及写真集目录。单创作者命中深度 2，多创作者命中深度 3。两者都命中时展示两种选择。只有未命中这两种结构时才使用直属媒体。忽略隐藏项、符号链接与 Windows 重解析点。
 - 扩展名不区分大小写。图片为 jpg、jpeg、png、webp、gif、heic，视频见 [PRE-001、006](../docs/specs/official/preview.md#pre-006-常见视频格式与本地回退)，音频为 mp3、m4a、flac、wav。缩略图与播放只读访问源路径。明确确认的本地重命名见 [LIB-011](../docs/specs/official/library.md#lib-011-重命名真实目录和媒体)。
@@ -19,3 +19,5 @@
 ## 视频作品
 
 `video_works` 以主视频媒体 ID 标识作品，保存完整或简化结构。`video_work_images` 保存随目录扫描的样张、写真集封面、照片及组内次序。作品路径根据主视频路径和结构派生。媒体路径重命名后沿用相同 ID。在线扫描一并更新媒体索引和归组，离线保留，删除对应媒体时由外键级联清理。
+
+打开资料库时在同一个迁移事务里[检查应有表和字段](migrations/verify-catalog.sql)，升级完成前验证外键。发现不兼容结构时使用只读 SQLite 备份接口生成独立快照。可移植 JSON 格式及恢复规则见 [LIB-005](../docs/specs/spike/library.md#lib-005-旧库迁移备份与恢复)。
