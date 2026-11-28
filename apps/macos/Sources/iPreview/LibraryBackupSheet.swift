@@ -17,8 +17,8 @@ enum LibraryBackupPicker {
 
     static func save(name: String, type: UTType) -> URL? {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = name
         panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = name
         panel.canCreateDirectories = true
         return panel.runModal() == .OK ? panel.url : nil
     }
@@ -104,7 +104,7 @@ struct LibraryBackupSheet: View {
     }
 
     private func export() {
-        guard let url = LibraryBackupPicker.save(name: "iPreview-library.json", type: .json) else { return }
+        guard let url = LibraryBackupPicker.save(name: "iPreview-library", type: .json) else { return }
         report("组织备份已导出。") { try await model.exportBackup(to: url) }
     }
 

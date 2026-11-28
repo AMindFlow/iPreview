@@ -1189,7 +1189,7 @@ struct LibraryView: View {
 
     private func saveOldCatalog(_ notice: CatalogCompatibilityError) {
         let type = UTType(filenameExtension: notice.file.pathExtension) ?? .data
-        guard let destination = LibraryBackupPicker.save(name: "旧资料库-快照." + notice.file.pathExtension, type: type) else {
+        guard let destination = LibraryBackupPicker.save(name: "旧资料库-快照", type: type) else {
             return
         }
         Task {
