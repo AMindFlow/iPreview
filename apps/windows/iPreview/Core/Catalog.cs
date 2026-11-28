@@ -34,25 +34,26 @@ internal sealed partial class Catalog : IDisposable
         Directory.CreateDirectory(this.dataDirectory);
         var file = GetCatalogPath(this.dataDirectory);
         var exists = File.Exists(file);
+        var schema = ReadSchemaResource("verify-catalog.sql");
         Sqlite? opened = null;
         try
         {
+            if (exists)
+            {
+                using var old = new Sqlite(file, readOnly: true);
+                old.InTransaction(() => ReadCatalogVersion(old, file, schema), write: false);
+            }
             opened = new Sqlite(file);
             database = opened;
             // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
             database.ExecuteScript("PRAGMA foreign_keys = OFF;");
             database.InTransaction(() =>
             {
-                var version = database.Query("PRAGMA user_version;", row => row.Number(0)).Single();
-                if (version < 0 || version > Migrations.Length)
-                    throw new CatalogCompatibilityException(file, $"当前版本无法读取数据库版本 {version}。");
-                if (version == 0 && database.Query(
-                    "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1;", _ => true).Count != 0)
-                    throw new CatalogCompatibilityException(file, "此资料库使用当前版本无法升级的表结构。");
-
+                var version = ReadCatalogVersion(database, file, schema);
                 foreach (var migration in Migrations.Skip((int)version))
                     database.ExecuteScript(ReadSchemaResource(migration));
-                database.ExecuteScript(ReadSchemaResource("verify-catalog.sql"));
+                if (version < Migrations.Length)
+                    ReadCatalogVersion(database, file, schema);
                 if (version < Migrations.Length && database.Query("PRAGMA foreign_key_check;", _ => true).Count != 0)
                     throw new CatalogCompatibilityException(file, "升级检查发现资料库中有失效的数据库引用。");
             });
@@ -80,6 +81,33 @@ internal sealed partial class Catalog : IDisposable
             ?? throw new InvalidOperationException("The shared catalog resource was not embedded: " + name);
         using var reader = new StreamReader(resource);
         return reader.ReadToEnd();
+    }
+
+    private static int ReadCatalogVersion(Sqlite database, string file, string schema)
+    {
+        var version = database.Query("PRAGMA user_version;", row => row.Number(0)).Single();
+        if (version < 0 || version > Migrations.Length)
+            throw new CatalogCompatibilityException(file, $"当前版本无法读取数据库版本 {version}。");
+        if (version == 0 && database.Query(
+            "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1;", _ => true).Count != 0)
+            throw new CatalogCompatibilityException(file, "此资料库使用当前版本无法升级的表结构。");
+
+        var checks = new System.Text.StringBuilder();
+        using var reader = new StringReader(schema);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.StartsWith("-- ", StringComparison.Ordinal))
+            {
+                if (int.Parse(line.AsSpan(3), System.Globalization.CultureInfo.InvariantCulture) > version)
+                    break;
+            }
+            else
+            {
+                checks.AppendLine(line);
+            }
+        }
+        database.ExecuteScript(checks.ToString());
+        return (int)version;
     }
 
     public static void SaveCompatibilityBackup(string source, string destination)

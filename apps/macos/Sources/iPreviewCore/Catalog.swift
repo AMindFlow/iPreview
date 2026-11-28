@@ -37,27 +37,28 @@ public actor Catalog {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = Self.catalogFile(in: directory)
         let exists = FileManager.default.fileExists(atPath: file.path)
+        let schemaURL = try Self.migrationURL(named: "verify-catalog", in: appBundle)
+        let schema = try String(contentsOf: schemaURL, encoding: .utf8)
         let database: Database
         do {
+            if exists {
+                let old = try Database(url: file, readOnly: true)
+                try old.transaction(write: false) {
+                    _ = try Self.catalogVersion(in: old, file: file, schema: schema)
+                }
+            }
             database = try Database(url: file)
             // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
             try database.script("PRAGMA foreign_keys = OFF")
             try database.transaction {
-                let version = Int(try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!)
-                guard (0...Self.migrations.count).contains(version) else {
-                    throw CatalogCompatibilityError(file: file, reason: "当前版本无法读取数据库版本 \(version)。")
-                }
-                if version == 0, try !database.select(
-                    "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1", row: { _ in true }
-                ).isEmpty {
-                    throw CatalogCompatibilityError(file: file, reason: "此资料库使用当前版本无法升级的表结构。")
-                }
+                let version = try Self.catalogVersion(in: database, file: file, schema: schema)
                 for name in Self.migrations.dropFirst(version) {
                     let migration = try Self.migrationURL(named: name, in: appBundle)
                     try database.script(String(contentsOf: migration, encoding: .utf8))
                 }
-                let schema = try Self.migrationURL(named: "verify-catalog", in: appBundle)
-                try database.script(String(contentsOf: schema, encoding: .utf8))
+                if version < Self.migrations.count {
+                    _ = try Self.catalogVersion(in: database, file: file, schema: schema)
+                }
                 if version < Self.migrations.count,
                    try !database.select("PRAGMA foreign_key_check", row: { _ in true }).isEmpty {
                     throw CatalogCompatibilityError(file: file, reason: "升级检查发现资料库中有失效的数据库引用。")
@@ -75,6 +76,28 @@ public actor Catalog {
         } catch {
             renameRecoveryNotice = try rename.recoveryNotice() ?? error.localizedDescription
         }
+    }
+
+    private static func catalogVersion(in database: Database, file: URL, schema: String) throws -> Int {
+        let version = Int(try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!)
+        guard (0...migrations.count).contains(version) else {
+            throw CatalogCompatibilityError(file: file, reason: "当前版本无法读取数据库版本 \(version)。")
+        }
+        if version == 0, try !database.select(
+            "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1", row: { _ in true }
+        ).isEmpty {
+            throw CatalogCompatibilityError(file: file, reason: "此资料库使用当前版本无法升级的表结构。")
+        }
+        var checks = ""
+        for line in schema.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("-- ") {
+                guard Int(line.dropFirst(3))! <= version else { break }
+            } else {
+                checks += line + "\n"
+            }
+        }
+        try database.script(checks)
+        return version
     }
 
     public static func saveCompatibilityBackup(from source: URL, to destination: URL) throws {
