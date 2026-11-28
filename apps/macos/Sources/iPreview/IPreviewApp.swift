@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct IPreviewApp: App {
+    @NSApplicationDelegateAdaptor(LibraryBackupQuitGuard.self) private var backupQuitGuard
     @AppStorage("libraryTheme") private var theme = LibraryTheme.system
 
     var body: some Scene {
@@ -28,6 +29,10 @@ private struct LibraryImportActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
 
+private struct LibraryBackupActionKey: FocusedValueKey {
+    typealias Value = @MainActor () -> Void
+}
+
 private struct LibraryMetadataActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
@@ -40,6 +45,11 @@ extension FocusedValues {
     var libraryImportAction: (@MainActor () -> Void)? {
         get { self[LibraryImportActionKey.self] }
         set { self[LibraryImportActionKey.self] = newValue }
+    }
+
+    var libraryBackupAction: (@MainActor () -> Void)? {
+        get { self[LibraryBackupActionKey.self] }
+        set { self[LibraryBackupActionKey.self] = newValue }
     }
 
     var libraryMetadataAction: (@MainActor () -> Void)? {
@@ -71,12 +81,15 @@ private struct MediaPreviewCommands: Commands {
 
 private struct LibraryImportCommands: Commands {
     @FocusedValue(\.libraryImportAction) private var importFolder
+    @FocusedValue(\.libraryBackupAction) private var manageBackups
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("导入文件夹…") { importFolder?() }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(importFolder == nil)
+            Button("资料库备份与恢复…") { manageBackups?() }
+                .disabled(manageBackups == nil)
         }
     }
 }

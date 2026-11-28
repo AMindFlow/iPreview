@@ -7,6 +7,11 @@ import iPreviewCore
 struct CatalogChecks {
     static func main() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments == ["--check-portable-backup"] {
+            try await checkPortableBackup()
+            print("iPreview macOS portable backup checks passed")
+            return
+        }
         if !arguments.isEmpty {
             try verify(arguments.count == 2)
             let url = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -44,6 +49,7 @@ struct CatalogChecks {
         try await checkVideoFormats()
         try await checkAudioCatalogUpgrade()
         try checkCatalogCompatibilityBackup()
+        try await checkPortableBackup()
         try await checkPersistence()
         try await checkSourceAlbumOrganization()
         try await checkOrderingAndBatchReferenceRemoval()
@@ -781,6 +787,87 @@ struct CatalogChecks {
             let found = index.search(name.lowercased(), mode: .exact, directories: false, files: true)
             try verify(found.map(\.name) == [name])
         }
+    }
+
+    static func checkPortableBackup() async throws {
+        let fixtures = try Fixtures()
+        try fixtures.file("Original A/Gallery/1.jpg")
+        try fixtures.file("Original A/Gallery/2.jpg")
+        try fixtures.file("Original B/3.flac")
+        try fixtures.file("Original B/4.mp4")
+        let before = try Catalog(directory: fixtures.databaseDirectory)
+        for folder in ["Original A", "Original B"] {
+            let inspection = try SourceScanner.inspect(fixtures.directory(folder), dataDirectory: fixtures.databaseDirectory)
+            try await before.importSource(root: inspection.root, candidate: inspection.candidates[0])
+        }
+        let scanned = try await before.snapshot()
+        let byName = Dictionary(uniqueKeysWithValues: scanned.media.map { ($0.name, $0.id) })
+        let ordered = try ["3.flac", "1.jpg", "2.jpg"].map { try required(byName[$0]) }
+        let albumID = try await before.createAlbum(named: "保留次序")
+        try await before.append(mediaIDs: ordered, to: albumID)
+        let gallery = SourceAlbumKey(sourceID: scanned.sources[0].id, relativePath: "Gallery")
+        try await before.setFavorite(true, for: gallery)
+        try await before.setRatingHalf(7, for: gallery)
+        _ = try await before.addTag(named: "归档", to: gallery)
+
+        let exported = try await before.portableBackup().encoded()
+        let asText = String(decoding: exported, as: UTF8.self)
+        try verify(!asText.contains(fixtures.directory("Original A").deletingLastPathComponent().path))
+        try verify(!asText.contains("/Users/") && !asText.contains("Original A/Gallery"))
+        let exportedFile = fixtures.directory("backup.json")
+        try exported.write(to: exportedFile)
+        let backup = try PortableLibraryBackup.load(exportedFile)
+        try verify(backup.sources.map(\.name) == ["Original A", "Original B"])
+        try fixtures.file("Moved A/Gallery/1.jpg")
+        try fixtures.file("Moved B/3.flac")
+        try fixtures.file("Moved B/4.mp4")
+        let locations = Dictionary(uniqueKeysWithValues: zip(
+            backup.sources.map(\.id), ["Moved A", "Moved B"].map { fixtures.directory($0).resolvingSymlinksInPath() }
+        ))
+        let data = fixtures.directory("Restored")
+        let restore = try Catalog(directory: data)
+        let partial = try backup.preview(mappings: [:], dataDirectory: data)
+        try verify(partial.sources.allSatisfy { $0.folder == nil })
+        try await expectAsyncError(LibraryBackupError.self) {
+            try await restore.restorePortableBackup(backup, preview: partial, dataDirectory: data)
+        }
+        let sharedRoot = try required(locations[backup.sources[0].id])
+        try expectError(LibraryBackupError.self) {
+            try backup.preview(mappings: Dictionary(uniqueKeysWithValues: backup.sources.map { ($0.id, sharedRoot) }),
+                               dataDirectory: data)
+        }
+        let preview = try backup.preview(mappings: locations, dataDirectory: data)
+        try verify(preview.sources[0].matching == ["Gallery/1.jpg"] && preview.sources[0].missing == ["Gallery/2.jpg"])
+        try verify(preview.collections[0].matching == 2 && preview.collections[0].missing == 1)
+        try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: data)
+        let restored = try await restore.snapshot()
+        try verify(restored.albums.first?.mediaIDs == ordered)
+        try verify(restored.sources.map(\.name).sorted() == ["Original A", "Original B"])
+        try verify(Set(restored.media.map(\.id)) == Set(scanned.media.map(\.id)))
+        try verify(restored.media.first { $0.name == "2.jpg" }?.existsInSource == false)
+        try verify(restored.media.first { $0.name == "3.flac" }?.kind == .audio)
+        let organization = try await restore.sourceAlbumOrganization(for: gallery)
+        try verify(organization.favorite && organization.ratingHalf == 7 && organization.tags.map(\.name) == ["归档"])
+        try await expectAsyncError(LibraryBackupError.self) {
+            try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: data)
+        }
+        let stable = try await restore.snapshot()
+        try verify(restored.sources == stable.sources && restored.media == stable.media)
+
+        var malformed = try required(JSONSerialization.jsonObject(with: exported) as? [String: Any])
+        var tables = try required(malformed["tables"] as? [String: [[Any]]])
+        let malformedFile = fixtures.directory("work-without-photos.json")
+        for name in ["3.flac", "4.mp4"] {
+            tables["video_works"] = [[try required(byName[name]), "compact"]]
+            malformed["tables"] = tables
+            try JSONSerialization.data(withJSONObject: malformed).write(to: malformedFile)
+            try expectError(LibraryBackupError.self) { try PortableLibraryBackup.load(malformedFile) }
+        }
+
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../shared/fixtures/picosmic-backup-v1.json").standardizedFileURL
+        let legacy = try PortableLibraryBackup.load(fixture)
+        try verify(!legacy.sources.isEmpty && legacy.sources[0].displayName != nil)
     }
 
     static func checkPersistence() async throws {

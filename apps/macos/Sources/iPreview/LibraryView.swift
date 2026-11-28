@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import iPreviewCore
 
 struct LibraryView: View {
@@ -26,6 +27,8 @@ struct LibraryView: View {
     @ViewState private var titleSelection: TextSelection?
     @ViewState private var addAlbumMedia: VirtualAlbum?
     @ViewState private var videoMetadata: Media?
+    @ViewState private var backupSheet = false
+    @ViewState private var backupSaved = false
     @ViewState private var removalSelection: Set<Int64>?
     @ViewState private var albumOrder = AlbumOrderDrag()
     @ViewState private var preview: PreviewSession?
@@ -48,9 +51,9 @@ struct LibraryView: View {
     private var libraryOverlayShown: Bool { preview != nil || videoWorkPreview != nil || searchDomain != nil }
 
     private var canChooseFolder: Bool {
-        !model.isWorking && !libraryOverlayShown && model.inspection == nil && model.error == nil
+        model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
             && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
-            && organizationTarget == nil && videoMetadata == nil
+            && organizationTarget == nil && videoMetadata == nil && !backupSheet && model.compatibilityNotice == nil
     }
 
     private var canChangeBrowseMode: Bool {
@@ -60,7 +63,7 @@ struct LibraryView: View {
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
               !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
-              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil,
+              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !backupSheet,
               model.inspection == nil, model.error == nil else {
             return LibrarySearchActions(show: nil)
         }
@@ -69,8 +72,11 @@ struct LibraryView: View {
 
     var body: some View {
         @Bindable var model = model
-        libraryContent
-        .task { await model.start() }
+        backupLibraryContent
+        .task {
+            await model.start()
+            await model.monitorAutomaticBackupDays()
+        }
         .sheet(item: $model.inspection) { inspection in
             ImportSheet(inspection: inspection) { candidate in
                 Task {
@@ -152,10 +158,27 @@ struct LibraryView: View {
         }
     }
 
-    private var libraryContent: some View {
-        let scope = model.contentScope(for: page)
+    private var backupLibraryContent: some View {
+        libraryContent
+            .sheet(isPresented: $backupSheet, onDismiss: focusBrowser) {
+                LibraryBackupSheet(model: model)
+            }
+            .alert("旧版资料库", isPresented: Binding(
+                get: { model.compatibilityNotice != nil },
+                set: { if !$0 { model.compatibilityNotice = nil } }
+            ), presenting: model.compatibilityNotice) { notice in
+                Button("备份旧库…") { saveOldCatalog(notice) }
+                Button("关闭", role: .cancel) { }
+            } message: { notice in
+                Text(compatibilityInstructions(notice))
+            }
+            .alert("旧库快照已保存", isPresented: $backupSaved) {
+                Button("好") { }
+            }
+    }
 
-        return NavigationSplitView(columnVisibility: $sidebarVisibility) {
+    private func libraryNavigation(_ scope: ContentScope) -> some View {
+        NavigationSplitView(columnVisibility: $sidebarVisibility) {
             sidebar(scope)
                 .accessibilityHidden(libraryOverlayShown)
                 .disabled(videoWorkPreview != nil)
@@ -178,6 +201,11 @@ struct LibraryView: View {
         .focusedSceneValue(\.librarySearchActions, searchActions)
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
+    }
+
+    private var libraryContent: some View {
+        libraryNavigation(model.contentScope(for: page))
+        .focusedSceneValue(\.libraryBackupAction, canChooseFolder ? showBackupSheet : nil)
         .toolbarBackgroundVisibility(preview == nil ? .automatic : .hidden, for: .windowToolbar)
         .background {
             LibraryTitleBarControls(sidebarWidth: sidebarVisibility == .detailOnly ? nil : sidebarWidth,
@@ -1143,6 +1171,35 @@ struct LibraryView: View {
 
     private func columns(for width: CGFloat) -> [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 148), spacing: 15), count: max(1, Int((width - 33) / 230)))
+    }
+
+    private func showBackupSheet() {
+        backupSheet = true
+    }
+
+    private func compatibilityInstructions(_ notice: CatalogCompatibilityError) -> String {
+        if model.canManageBackups {
+            return notice.reason + "请在原 picosmic 导出组织 JSON，再回到 iPreview 的空资料库中恢复。"
+        }
+        return notice.reason + "\n\n"
+            + "如果原版本支持导出组织 JSON，请在原版本导出，再回到 iPreview 的空资料库中恢复。"
+            + "\n退出本版本后，可将旧资料库目录移到保留位置，再启动 iPreview 打开空资料库。"
+            + "\n\(notice.file.deletingLastPathComponent().path)"
+    }
+
+    private func saveOldCatalog(_ notice: CatalogCompatibilityError) {
+        let type = UTType(filenameExtension: notice.file.pathExtension) ?? .data
+        guard let destination = LibraryBackupPicker.save(name: "旧资料库-快照." + notice.file.pathExtension, type: type) else {
+            return
+        }
+        Task {
+            do {
+                try await model.saveCompatibilityBackup(from: notice.file, to: destination)
+                backupSaved = true
+            } catch {
+                model.error = error.localizedDescription
+            }
+        }
     }
 
     private func chooseFolder() {
