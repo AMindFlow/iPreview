@@ -93,6 +93,7 @@ public sealed partial class MainWindow : Window
             filmstripGeneration++;
             ResetMusicPreview();
             StopVideo();
+            FinishLibraryBackup();
             catalog?.Dispose();
         };
     }
@@ -126,11 +127,10 @@ public sealed partial class MainWindow : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             ShowNotice("无法打开媒体库", error.Message);
-            ImportButton.IsEnabled = false;
             AddSourceButton.IsEnabled = false;
             CreateAlbumButton.IsEnabled = false;
             Rescan.IsEnabled = false;
-            LibraryBackupButton.IsEnabled = false;
+            SettingsButton.IsEnabled = false;
         }
     }
 
@@ -555,9 +555,8 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool value)
     {
         busy = value;
-        ImportButton.IsEnabled = !value && catalog is not null;
-        AddSourceButton.IsEnabled = ImportButton.IsEnabled;
-        LibraryBackupButton.IsEnabled = ImportButton.IsEnabled;
+        AddSourceButton.IsEnabled = !value && catalog is not null;
+        SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
         CreateAlbumButton.IsEnabled = !value && catalog is not null;
         DeleteAlbumButton.IsEnabled = !value && catalog is not null;
         ManageAlbumTags.IsEnabled = !value && catalog is not null;

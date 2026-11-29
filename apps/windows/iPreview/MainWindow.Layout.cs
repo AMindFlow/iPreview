@@ -46,47 +46,36 @@ public sealed partial class MainWindow
         PreviewFilename.Margin = new Thickness(titleInset, 0, titleInset, 0);
         VideoWorkHeader.Margin = new Thickness(left, 0, rightInset, 0);
 
-        var overlay = SearchOverlay.Visibility == Visibility.Visible || PreviewOverlay.Visibility == Visibility.Visible ||
-            VideoWorkOverlay.Visibility == Visibility.Visible;
-        Rect bounds;
-        if (overlay)
-            bounds = new Rect(left, 0, right - left, AppTitleBar.ActualHeight);
-        else if (sidebarAnimation is not null)
-            bounds = new Rect(12, 0, 184, AppTitleBar.ActualHeight);
+        var region = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        if (SearchOverlay.Visibility == Visibility.Visible || PreviewOverlay.Visibility == Visibility.Visible ||
+            VideoWorkOverlay.Visibility == Visibility.Visible)
+        {
+            var rectangle = new Windows.Graphics.RectInt32((int)Math.Round(left * scale), 0,
+                (int)Math.Round((right - left) * scale), (int)Math.Round(AppTitleBar.ActualHeight * scale));
+            region.SetRegionRects(NonClientRegionKind.Passthrough, [rectangle]);
+        }
         else
-            bounds = BoundsInRoot(SidebarTools);
-        var clippedLeft = Math.Max(left, bounds.Left);
-        var clippedRight = Math.Max(clippedLeft, Math.Min(right, bounds.Right));
-        var rectangle = new Windows.Graphics.RectInt32((int)Math.Round(clippedLeft * scale),
-            (int)Math.Round(bounds.Top * scale), (int)Math.Round((clippedRight - clippedLeft) * scale),
-            (int)Math.Round(bounds.Height * scale));
-        InputNonClientPointerSource.GetForWindowId(AppWindow.Id)
-            .SetRegionRects(NonClientRegionKind.Passthrough, [rectangle]);
+            region.ClearRegionRects(NonClientRegionKind.Passthrough);
     }
 
     private void ToggleSidebar(object sender, RoutedEventArgs args)
     {
         var width = Sidebar.ActualWidth;
-        var offset = SidebarToolsOffset.X;
         sidebarAnimation?.Stop();
         sidebarAnimation = null;
         Sidebar.Width = width;
-        SidebarToolsOffset.X = offset;
         sidebarCollapsed = !sidebarCollapsed;
-        Sidebar.Visibility = Visibility.Visible;
-        Sidebar.IsHitTestVisible = !sidebarCollapsed;
+        SidebarContent.Visibility = Visibility.Visible;
+        SidebarContent.IsHitTestVisible = !sidebarCollapsed;
         SidebarToggleDivider.Height = sidebarCollapsed ? 5 : 12;
         var label = sidebarCollapsed ? "展开侧边栏" : "收起侧边栏";
         AutomationProperties.SetName(SidebarToggleButton, label);
         ToolTipService.SetToolTip(SidebarToggleButton, label);
-        var targetWidth = sidebarCollapsed ? 0 : 200;
-        var targetOffset = sidebarCollapsed ? 0 : 112;
+        var targetWidth = sidebarCollapsed ? 52 : 200;
         if (!new UISettings().AnimationsEnabled)
         {
             Sidebar.Width = targetWidth;
-            SidebarToolsOffset.X = targetOffset;
-            Sidebar.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-            UpdateTitleBarRegions();
+            SidebarContent.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
             return;
         }
 
@@ -101,25 +90,16 @@ public sealed partial class MainWindow
         Storyboard.SetTarget(resize, Sidebar);
         Storyboard.SetTargetProperty(resize, "Width");
         animation.Children.Add(resize);
-        var moveTools = new DoubleAnimation
-        {
-            From = offset, To = targetOffset, Duration = duration, EasingFunction = easing
-        };
-        Storyboard.SetTarget(moveTools, SidebarToolsOffset);
-        Storyboard.SetTargetProperty(moveTools, "X");
-        animation.Children.Add(moveTools);
         animation.Completed += (_, _) =>
         {
+            if (!ReferenceEquals(sidebarAnimation, animation))
+                return;
             Sidebar.Width = targetWidth;
-            SidebarToolsOffset.X = targetOffset;
             animation.Stop();
-            Sidebar.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-            if (ReferenceEquals(sidebarAnimation, animation))
-                sidebarAnimation = null;
-            UpdateTitleBarRegions();
+            SidebarContent.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            sidebarAnimation = null;
         };
         sidebarAnimation = animation;
-        UpdateTitleBarRegions();
         animation.Begin();
     }
 

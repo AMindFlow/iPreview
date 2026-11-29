@@ -16,8 +16,6 @@ internal sealed class Sqlite : IDisposable
         public bool IsIncompatible => (code & 0xff) is 1 or 11 or 17 or 19 or 26;
     }
 
-    internal event Action? WriteCompleted;
-
     public Sqlite(string path, bool readOnly = false)
     {
         try
@@ -58,8 +56,6 @@ internal sealed class Sqlite : IDisposable
                 Check(result);
             return true;
         });
-        if (sqlite3_get_autocommit(database) != 0)
-            WriteCompleted?.Invoke();
     }
 
     public List<T> Query<T>(string sql, Func<Fields, T> project, params object?[] values) =>
@@ -96,8 +92,6 @@ internal sealed class Sqlite : IDisposable
                 ExecuteScript("ROLLBACK;");
             throw;
         }
-        if (write)
-            WriteCompleted?.Invoke();
         return result;
     }
 

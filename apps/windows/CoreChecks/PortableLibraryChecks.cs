@@ -89,42 +89,109 @@ internal static class PortableLibraryChecks
             "invalid relationships fail during the restore transaction");
         Require(unchanged.CanRestorePortableLibrary, "failed restore rolls back sources, media and albums");
 
-        Require(original.AutomaticBackupFolder is null, "automatic backup starts disabled");
-        original.SetAutomaticBackupFolder(exportFolder);
-        Require(original.AutomaticBackupFolder == exportFolder, "automatic backup directory persists in the catalog profile");
-        var day = new DateOnly(2026, 1, 1);
-        original.LibraryWriteCompleted += () => original.SaveAutomaticBackup(exportFolder, day);
-        original.RenameAlbum(albumId, "变更后立即落盘");
+        CheckSchedule(original, Path.Combine(work, "original-catalog"), exportFolder, albumId);
+        CheckCalendarIntervals();
+    }
+
+    private static void CheckSchedule(Catalog original, string profile, string exportFolder, long albumId)
+    {
+        var zone = TimeZoneInfo.Utc;
+        var now = Instant("2026-01-10T10:00:00+00:00");
+        Require(original.ReadBackupSettings() is { Directory: null, Frequency: "1d", LastSuccess: null },
+            "automatic backup starts disabled with a daily interval");
+        for (var day = 1; day <= 4; day++)
+        {
+            var legacy = Path.Combine(exportFolder, $"ipreview-2026-01-{day:00}.json");
+            File.WriteAllText(legacy, "legacy");
+            File.SetLastWriteTimeUtc(legacy, new(2026, 1, day, 15, 0, 0, DateTimeKind.Utc));
+        }
+        File.WriteAllText(Path.Combine(profile, "portable-backup-directory.txt"), exportFolder);
+        Require(original.ReadBackupSettings() == new LibraryBackupSettings(exportFolder, LastSuccess: now.AddDays(-6).AddHours(5)),
+            "upgrades the legacy directory and anchors the initial schedule to the latest historical file");
+
+        var settings = new LibraryBackupSettings(exportFolder, "1h");
+        settings = original.SaveAutomaticBackupIfDue(settings, now, zone).Settings;
         var latest = Path.Combine(exportFolder, "ipreview-latest.json");
-        Require(PortableLibrary.Read(latest).Tables("albums").Single()[1] as string == "变更后立即落盘",
-            "committed changes refresh latest synchronously");
-        var firstDay = Path.Combine(exportFolder, "ipreview-2026-01-01.json");
-        var firstSnapshot = File.ReadAllBytes(firstDay);
-        original.RenameAlbum(albumId, "当日第二次变更");
-        Require(File.ReadAllBytes(firstDay).SequenceEqual(firstSnapshot) &&
-            PortableLibrary.Read(latest).Tables("albums").Single()[1] as string == "当日第二次变更",
-            "same-day writes update latest without replacing the dated snapshot");
+        var first = Path.Combine(exportFolder, "ipreview-2026-01-10T100000000Z.json");
+        var firstSnapshot = File.ReadAllBytes(first);
+        using (var reopened = new Catalog(profile))
+            Require(reopened.ReadBackupSettings() == settings, "first snapshot, interval and success persist across reopen");
+        original.RenameAlbum(albumId, "计划备份期间修改");
+        Require(original.SaveAutomaticBackupIfDue(settings, now.AddMinutes(5), zone).Settings == settings &&
+            File.ReadAllBytes(latest).SequenceEqual(firstSnapshot),
+            "ordinary writes and timer checks do not publish an early latest");
+        settings = original.SaveAutomaticBackupIfDue(settings, now.AddHours(1), zone).Settings;
+        Require(File.ReadAllBytes(first).SequenceEqual(firstSnapshot) &&
+            PortableLibrary.Read(latest).Tables("albums").Single()[1] as string == "计划备份期间修改",
+            "a later same-day interval publishes the updated library and preserves the previous snapshot");
+        var catchUp = now.AddHours(21);
+        settings = original.SaveAutomaticBackupIfDue(settings, catchUp, zone).Settings;
+        Require(original.SaveAutomaticBackupIfDue(settings, catchUp, zone).Settings == settings &&
+            Directory.GetFiles(exportFolder, "ipreview-*Z.json").Length == 3,
+            "catch-up after several elapsed intervals publishes exactly one snapshot");
+
         File.WriteAllText(Path.Combine(exportFolder, "ipreview-keep-me.json"), "unrelated");
-        for (var offset = 1; offset <= 7; offset++)
-            original.SaveAutomaticBackup(exportFolder, day.AddDays(offset));
-        Require(!File.Exists(Path.Combine(exportFolder, "ipreview-2026-01-01.json")) &&
+        for (var offset = 1; offset <= 3; offset++)
+            settings = original.SaveAutomaticBackupIfDue(settings, catchUp.AddHours(offset), zone).Settings;
+        Require(!File.Exists(Path.Combine(exportFolder, "ipreview-2026-01-03.json")) &&
+            File.Exists(Path.Combine(exportFolder, "ipreview-2026-01-04.json")) &&
             Directory.GetFiles(exportFolder, "ipreview-2026-*.json").Length == 7 &&
             File.Exists(Path.Combine(exportFolder, "ipreview-keep-me.json")),
-            "daily backup prunes only its own dated files to seven");
+            "automatic backup counts both historical filename styles and prunes only its own snapshots");
+
         var lastGood = File.ReadAllBytes(latest);
-        var blocked = day.AddDays(8);
-        Directory.CreateDirectory(Path.Combine(exportFolder,
-            $"ipreview-{blocked.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.json"));
-        try
-        {
-            original.SaveAutomaticBackup(exportFolder, blocked);
-            throw new InvalidOperationException("Core check failed: a directory cannot be replaced by a daily backup");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        Require(File.ReadAllBytes(latest).SequenceEqual(lastGood) &&
+        var blocked = catchUp.AddHours(4);
+        var blockedPath = Directory.CreateDirectory(Path.Combine(exportFolder, PortableLibrary.SnapshotName(blocked))).FullName;
+        var blockedWrite = false;
+        try { original.SaveAutomaticBackupIfDue(settings, blocked, zone); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { blockedWrite = true; }
+        Require(blockedWrite && original.ReadBackupSettings() == settings && File.ReadAllBytes(latest).SequenceEqual(lastGood) &&
             Directory.GetFiles(exportFolder, ".ipreview-*.tmp").Length == 0,
-            "a failed atomic backup preserves the previous latest and leaves no partial file");
+            "a failed publish keeps the previous success and latest without leaving partial files");
+        Directory.Delete(blockedPath);
+        Require(original.SaveAutomaticBackupIfDue(settings, blocked, zone).Settings.LastSuccess == blocked,
+            "the same due time succeeds once the destination is available");
     }
+
+    private static void CheckCalendarIntervals()
+    {
+        Require(BackupInterval.Options.Select(option => option.Code).SequenceEqual(
+            ["1h", "2h", "4h", "8h", "12h", "24h", "1d", "3d", "5d", "7d", "14d", "1mo"]),
+            "all twelve frequency options are available");
+        var pacific = TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles");
+        var beforeSpring = Instant("2026-03-07T10:00:00-08:00");
+        var beforeAutumn = Instant("2026-10-31T10:00:00-07:00");
+        var day = BackupInterval.ForCode("1d");
+        var fixedDay = BackupInterval.ForCode("24h");
+        var hour = BackupInterval.ForCode("1h");
+        Require(hour.Next(Instant("2026-03-08T01:30:00-08:00"), null, pacific) ==
+                Instant("2026-03-08T03:30:00-07:00") &&
+            hour.Next(Instant("2026-11-01T01:30:00-07:00"), null, pacific) ==
+                Instant("2026-11-01T01:30:00-08:00"),
+            "one elapsed hour spans both a skipped and a repeated clock hour");
+        Require(day.Next(beforeSpring, null, pacific) == Instant("2026-03-08T10:00:00-07:00") &&
+            fixedDay.Next(beforeSpring, null, pacific) == Instant("2026-03-08T11:00:00-07:00") &&
+            day.Next(beforeAutumn, null, pacific) == Instant("2026-11-01T10:00:00-08:00") &&
+            fixedDay.Next(beforeAutumn, null, pacific) == Instant("2026-11-01T09:00:00-08:00"),
+            "day and hour frequencies distinguish the spring and autumn clock changes");
+        Require(day.Next(Instant("2026-03-07T02:30:00-08:00"), null, pacific) ==
+                Instant("2026-03-08T03:30:00-07:00") &&
+            day.Next(Instant("2026-10-31T01:30:00-07:00"), null, pacific) ==
+                Instant("2026-11-01T01:30:00-07:00"),
+            "calendar frequencies use the first repeated time and move nonexistent times by the daylight gap");
+        var month = BackupInterval.ForCode("1mo");
+        foreach (var year in new[] { 2024, 2026 })
+        {
+            var january = new DateTimeOffset(year, 1, 31, 18, 0, 0, TimeSpan.Zero);
+            var february = month.Next(january, 31, pacific);
+            var march = month.Next(february, 31, pacific);
+            Require(february.Day == DateTime.DaysInMonth(year, 2) && march.Day == 31 && march.Month == 3,
+                "monthly backup retains the original month-end day across February");
+        }
+    }
+
+    private static DateTimeOffset Instant(string value) =>
+        DateTimeOffset.ParseExact(value, "yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
 
     private static void Require(bool condition, string description)
     {

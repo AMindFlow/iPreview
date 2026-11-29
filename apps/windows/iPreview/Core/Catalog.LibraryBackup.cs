@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace IPreview;
 
 internal sealed record PortableRestoreSource(PortableSource Source, string? RootPath,
@@ -11,12 +13,6 @@ internal sealed record PortableRestorePreview(PortableLibrary Document, IReadOnl
 
 internal sealed partial class Catalog
 {
-    public event Action? LibraryWriteCompleted
-    {
-        add => database.WriteCompleted += value;
-        remove => database.WriteCompleted -= value;
-    }
-
     public bool CanRestorePortableLibrary => database.Query("""
         SELECT NOT EXISTS(SELECT 1 FROM sources)
            AND NOT EXISTS(SELECT 1 FROM media)
@@ -35,30 +31,61 @@ internal sealed partial class Catalog
         PortableLibrary.WriteAtomic(path, PortableSnapshot());
     }
 
-    public string? AutomaticBackupFolder
+    public LibraryBackupSettings ReadBackupSettings()
     {
-        get
+        try
         {
-            try { return File.ReadAllText(BackupPreferencePath); }
-            catch (FileNotFoundException) { return null; }
+            var settings = JsonSerializer.Deserialize<LibraryBackupSettings>(File.ReadAllBytes(BackupSettingsPath))
+                ?? throw new InvalidDataException("无法读取自动备份设置。");
+            BackupInterval.ForCode(settings.Frequency);
+            if (settings.MonthlyAnchorDay is < 1 or > 31)
+                throw new InvalidDataException("自动备份每月日期无效。");
+            return settings;
+        }
+        catch (FileNotFoundException)
+        {
+            var legacyPath = Path.Combine(dataDirectory, "portable-backup-directory.txt");
+            string directory;
+            try { directory = File.ReadAllText(legacyPath); }
+            catch (FileNotFoundException) { return new(); }
+            var lastSuccess = Directory.Exists(directory) ? PortableLibrary.LastSnapshotWrite(directory) : null;
+            return new(directory, LastSuccess: lastSuccess);
         }
     }
 
-    public void SetAutomaticBackupFolder(string? directory)
-    {
-        if (directory is null)
-            File.Delete(BackupPreferencePath);
-        else
-            PortableLibrary.WriteAtomic(BackupPreferencePath, System.Text.Encoding.UTF8.GetBytes(directory));
-    }
+    public void SaveBackupSettings(LibraryBackupSettings settings) =>
+        PortableLibrary.WriteAtomic(BackupSettingsPath, JsonSerializer.SerializeToUtf8Bytes(settings));
 
-    public void SaveAutomaticBackup(string directory, DateOnly day)
+    public (LibraryBackupSettings Settings, string? PruningWarning) SaveAutomaticBackupIfDue(
+        LibraryBackupSettings settings, DateTimeOffset now, TimeZoneInfo zone)
     {
+        if (settings.Directory is not { } directory)
+            return (settings, null);
+        var interval = BackupInterval.ForCode(settings.Frequency);
+        if (settings.LastSuccess is { } previous && now < interval.Next(previous, settings.MonthlyAnchorDay, zone))
+            return (settings, null);
+
         CheckBackupFolder(directory);
-        PortableLibrary.WriteDaily(directory, PortableSnapshot(), day);
+        PortableLibrary.WriteScheduled(directory, PortableSnapshot(), now);
+        var result = settings with
+        {
+            LastSuccess = now,
+            MonthlyAnchorDay = settings.Frequency == "1mo"
+                ? settings.MonthlyAnchorDay ?? TimeZoneInfo.ConvertTime(now, zone).Day : null
+        };
+        SaveBackupSettings(result);
+        try
+        {
+            PortableLibrary.PruneHistory(directory);
+            return (result, null);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return (result, error.Message);
+        }
     }
 
-    private string BackupPreferencePath => Path.Combine(dataDirectory, "portable-backup-directory.txt");
+    private string BackupSettingsPath => Path.Combine(dataDirectory, "portable-backup-settings.json");
 
     private void CheckBackupFolder(string directory)
     {

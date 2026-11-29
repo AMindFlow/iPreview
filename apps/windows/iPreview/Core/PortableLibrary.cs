@@ -212,22 +212,49 @@ internal sealed class PortableLibrary
         }
     }
 
-    internal static void WriteDaily(string directory, byte[] data, DateOnly day)
+    private const string SnapshotNameFormat = "'ipreview-'yyyy-MM-dd'T'HHmmssfff'Z.json'";
+    private const string LegacySnapshotNameFormat = "'ipreview-'yyyy-MM-dd'.json'";
+
+    internal static string SnapshotName(DateTimeOffset instant) =>
+        instant.UtcDateTime.ToString(SnapshotNameFormat, CultureInfo.InvariantCulture);
+
+    internal static DateTimeOffset? LastSnapshotWrite(string directory) =>
+        Snapshots(directory).Select(entry => (DateTimeOffset?)File.GetLastWriteTimeUtc(entry.Path)).Max();
+
+    internal static void WriteScheduled(string directory, byte[] data, DateTimeOffset now)
     {
-        string Name(DateOnly date) => $"ipreview-{date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.json";
-        var dated = Path.Combine(directory, Name(day));
-        if (!File.Exists(dated))
+        var snapshot = Path.Combine(directory, SnapshotName(now));
+        WriteAtomic(snapshot, data, overwrite: false);
+        try
         {
-            try { WriteAtomic(dated, data, overwrite: false); }
-            catch (IOException) when (File.Exists(dated)) { } // Another window created this day's snapshot.
+            WriteAtomic(Path.Combine(directory, "ipreview-latest.json"), data);
         }
-        WriteAtomic(Path.Combine(directory, "ipreview-latest.json"), data);
-        var daily = Directory.EnumerateFiles(directory, "ipreview-????-??-??.json")
-            .Where(path => DateOnly.TryParseExact(Path.GetFileName(path), "'ipreview-'yyyy-MM-dd'.json'",
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) && Name(date) == Path.GetFileName(path))
-            .OrderByDescending(Path.GetFileName, StringComparer.Ordinal)
-            .Skip(7);
-        foreach (var old in daily.ToArray())
+        catch
+        {
+            File.Delete(snapshot);
+            throw;
+        }
+    }
+
+    internal static void PruneHistory(string directory)
+    {
+        var oldest = Snapshots(directory).OrderByDescending(entry => entry.Instant)
+            .Skip(7).Select(entry => entry.Path).ToArray();
+        foreach (var old in oldest)
             File.Delete(old);
+    }
+
+    private static IEnumerable<(string Path, DateTime Instant)> Snapshots(string directory)
+    {
+        foreach (var path in Directory.EnumerateFiles(directory, "ipreview-*.json"))
+        {
+            var name = Path.GetFileName(path);
+            if (DateTime.TryParseExact(name, SnapshotNameFormat, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var timestamp))
+                yield return (path, timestamp);
+            else if (DateOnly.TryParseExact(name, LegacySnapshotNameFormat, CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var day))
+                yield return (path, day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Local).ToUniversalTime());
+        }
     }
 }

@@ -9,9 +9,9 @@ namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private readonly DispatcherTimer backupCalendar = new() { Interval = TimeSpan.FromMinutes(1) };
-    private string? automaticBackupFolder;
-    private DateOnly? lastBackupAttemptDay;
+    private readonly DispatcherTimer backupTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+    private LibraryBackupSettings backupSettings = new();
+    private string? automaticBackupError;
 
     private async Task<string?> PickBackupDestination(string name, string extension, string category)
     {
@@ -25,7 +25,7 @@ public sealed partial class MainWindow
         return (await picker.PickSaveFileAsync())?.Path;
     }
 
-    private async void ExportLibraryBackup(object sender, RoutedEventArgs args)
+    private async Task ExportLibraryBackup()
     {
         if (busy || catalog is null)
             return;
@@ -48,7 +48,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RecoverLibraryBackup(object sender, RoutedEventArgs args)
+    private async Task RecoverLibraryBackup()
     {
         if (busy || catalog is null)
             return;
@@ -192,94 +192,176 @@ public sealed partial class MainWindow
 
     private void StartLibraryBackupUpdates()
     {
-        Database.LibraryWriteCompleted += SaveLibraryAfterWrite;
-        backupCalendar.Tick += (_, _) =>
-        {
-            if (lastBackupAttemptDay != DateOnly.FromDateTime(DateTime.Now))
-                SaveLibraryAfterWrite();
-        };
-        Closed += (_, _) => backupCalendar.Stop();
+        backupTimer.Tick += (_, _) => CheckAutomaticBackup();
         try
         {
-            automaticBackupFolder = Database.AutomaticBackupFolder;
+            backupSettings = Database.ReadBackupSettings();
         }
         catch (Exception error) when (LibraryBackupFailure(error))
         {
             ShowNotice("无法读取自动备份设置", error.Message);
         }
-        EndAutomaticBackup.Visibility = automaticBackupFolder is null ? Visibility.Collapsed : Visibility.Visible;
-        if (automaticBackupFolder is not null)
-        {
-            SaveLibraryAfterWrite();
-            backupCalendar.Start();
-        }
+        if (backupSettings.Directory is not null)
+            backupTimer.Start();
+        CheckAutomaticBackup();
     }
 
-    private void SaveLibraryAfterWrite()
+    private void FinishLibraryBackup()
     {
-        if (automaticBackupFolder is not { } directory || catalog is null)
+        backupTimer.Stop();
+        CheckAutomaticBackup();
+    }
+
+    private void CheckAutomaticBackup()
+    {
+        if (busy || catalog is null || backupSettings.Directory is null)
             return;
-        var day = DateOnly.FromDateTime(DateTime.Now);
-        lastBackupAttemptDay = day;
         try
         {
-            Database.SaveAutomaticBackup(directory, day);
-            ToolTipService.SetToolTip(LibraryBackupButton, "资料库备份");
+            ApplyAutomaticBackupResult(Database.SaveAutomaticBackupIfDue(backupSettings, DateTimeOffset.Now, TimeZoneInfo.Local));
         }
         catch (Exception error) when (LibraryBackupFailure(error))
         {
-            ToolTipService.SetToolTip(LibraryBackupButton, $"自动备份失败。{error.Message}");
-            ShowNotice("自动备份失败", error.Message);
+            if (error.Message != automaticBackupError)
+                ShowNotice("自动备份失败", error.Message);
+            automaticBackupError = error.Message;
         }
     }
 
-    private async void ChooseAutomaticBackupFolder(object sender, RoutedEventArgs args)
+    private void ApplyAutomaticBackupResult((LibraryBackupSettings Settings, string? PruningWarning) result)
+    {
+        if (result.Settings == backupSettings)
+            return;
+        backupSettings = result.Settings;
+        automaticBackupError = result.PruningWarning;
+        if (result.PruningWarning is { } warning)
+            ShowNotice("无法清理旧备份", warning, InfoBarSeverity.Warning);
+    }
+
+    private async void ShowSettings(object sender, RoutedEventArgs args)
     {
         if (busy || catalog is null)
             return;
-        SetBusy(true);
-        try
+        var panel = new StackPanel { Spacing = 14 };
+        var dialog = OrganizationDialog("设置", panel);
+        Func<Task>? manualAction = null;
+        var export = new Button { Content = "导出资料库…" };
+        var restore = new Button { Content = "恢复资料库…" };
+        export.Click += (_, _) => OpenBackupAction(ExportLibraryBackup);
+        restore.Click += (_, _) => OpenBackupAction(RecoverLibraryBackup);
+        var manual = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        manual.Children.Add(export);
+        manual.Children.Add(restore);
+        panel.Children.Add(new TextBlock
         {
-            var picker = new Pickers.FolderPicker(AppWindow.Id);
-            var selected = await picker.PickSingleFolderAsync();
-            if (selected is null)
+            Text = "资料库备份", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        panel.Children.Add(manual);
+        var frequency = new ComboBox
+        {
+            Header = "备份频率",
+            ItemsSource = BackupInterval.Options,
+            DisplayMemberPath = nameof(BackupInterval.Code),
+            SelectedItem = BackupInterval.ForCode(backupSettings.Frequency)
+        };
+        ToolTipService.SetToolTip(frequency, "h 按经过时长，d 和 mo 按本地日历。");
+        panel.Children.Add(frequency);
+        var location = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        panel.Children.Add(location);
+        var choose = new Button { Content = "选择自动备份目录…" };
+        var stop = new Button { Content = "关闭自动备份" };
+        var automatic = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        automatic.Children.Add(choose);
+        automatic.Children.Add(stop);
+        panel.Children.Add(automatic);
+        var feedback = new InfoBar { IsClosable = false };
+        panel.Children.Add(feedback);
+        RenderBackupSettings();
+
+        choose.Click += async (_, _) =>
+        {
+            panel.IsHitTestVisible = false;
+            try
+            {
+                var picker = new Pickers.FolderPicker(AppWindow.Id);
+                if (await picker.PickSingleFolderAsync() is { } selected &&
+                    !string.Equals(selected.Path, backupSettings.Directory, StringComparison.OrdinalIgnoreCase))
+                {
+                    var newDirectory = backupSettings with { Directory = selected.Path, LastSuccess = null, MonthlyAnchorDay = null };
+                    ApplyAutomaticBackupResult(Database.SaveAutomaticBackupIfDue(newDirectory, DateTimeOffset.Now, TimeZoneInfo.Local));
+                    backupTimer.Start();
+                    RenderBackupSettings();
+                }
+            }
+            catch (Exception error) when (LibraryBackupFailure(error))
+            {
+                ShowBackupError(error.Message);
+            }
+            finally
+            {
+                panel.IsHitTestVisible = true;
+            }
+        };
+
+        stop.Click += (_, _) =>
+        {
+            try
+            {
+                var disabled = backupSettings with { Directory = null, LastSuccess = null, MonthlyAnchorDay = null };
+                Database.SaveBackupSettings(disabled);
+                backupSettings = disabled;
+                backupTimer.Stop();
+                automaticBackupError = null;
+                RenderBackupSettings();
+            }
+            catch (Exception error) when (LibraryBackupFailure(error))
+            {
+                ShowBackupError(error.Message);
+            }
+        };
+
+        frequency.SelectionChanged += (_, _) =>
+        {
+            if (frequency.SelectedItem is not BackupInterval interval || interval.Code == backupSettings.Frequency)
                 return;
-            var day = DateOnly.FromDateTime(DateTime.Now);
-            Database.SaveAutomaticBackup(selected.Path, day);
-            Database.SetAutomaticBackupFolder(selected.Path);
-            automaticBackupFolder = selected.Path;
-            lastBackupAttemptDay = day;
-            backupCalendar.Start();
-            EndAutomaticBackup.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(LibraryBackupButton, "资料库备份");
-            ShowNotice("已启用自动备份", selected.Path, InfoBarSeverity.Success);
-        }
-        catch (Exception error) when (LibraryBackupFailure(error))
-        {
-            ShowNotice("无法启用自动备份", error.Message);
-        }
-        finally
-        {
-            SetBusy(false);
-        }
-    }
+            try
+            {
+                var updated = backupSettings.ChangeFrequency(interval.Code, TimeZoneInfo.Local);
+                Database.SaveBackupSettings(updated);
+                backupSettings = updated;
+                CheckAutomaticBackup();
+                RenderBackupSettings();
+            }
+            catch (Exception error) when (LibraryBackupFailure(error))
+            {
+                frequency.SelectedItem = BackupInterval.ForCode(backupSettings.Frequency);
+                ShowBackupError(error.Message);
+            }
+        };
 
-    private void DisableAutomaticBackup(object sender, RoutedEventArgs args)
-    {
-        if (busy || catalog is null)
-            return;
-        try
+        await dialog.ShowAsync();
+        if (manualAction is not null)
+            await manualAction();
+
+        void OpenBackupAction(Func<Task> action)
         {
-            Database.SetAutomaticBackupFolder(null);
-            automaticBackupFolder = null;
-            backupCalendar.Stop();
-            EndAutomaticBackup.Visibility = Visibility.Collapsed;
-            ToolTipService.SetToolTip(LibraryBackupButton, "资料库备份");
-            ShowNotice("自动备份已关闭", "已有备份仍保留。", InfoBarSeverity.Informational);
+            manualAction = action;
+            dialog.Hide();
         }
-        catch (Exception error) when (LibraryBackupFailure(error))
+
+        void RenderBackupSettings()
         {
-            ShowNotice("无法关闭自动备份", error.Message);
+            location.Text = backupSettings.Directory ?? "自动备份未启用";
+            stop.IsEnabled = backupSettings.Directory is not null;
+            ShowBackupError(automaticBackupError);
+        }
+
+        void ShowBackupError(string? message)
+        {
+            feedback.Title = "自动备份";
+            feedback.Message = message ?? "";
+            feedback.Severity = InfoBarSeverity.Error;
+            feedback.IsOpen = message is not null;
         }
     }
 
