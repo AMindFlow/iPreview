@@ -75,11 +75,7 @@ public sealed partial class MainWindow
         var attach = musicPreview is null;
         MusicAlbum album;
         if (musicSession is { } current && ContainsMusicTrack(current, selectedTrack))
-        {
             album = current;
-            if (attach && musicBackground && musicTrack is { } playingTrack)
-                selectedTrack = playingTrack;
-        }
         else
         {
             EndMusicSession();
@@ -375,8 +371,7 @@ public sealed partial class MainWindow
         if (musicPreview is null)
             return false;
 
-        var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
-        if (args.Key == VirtualKey.Enter && (focus is not ButtonBase || ReferenceEquals(focus, MusicLock)))
+        if (args.Key == VirtualKey.Enter)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
