@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -36,8 +38,21 @@ public sealed partial class MainWindow
     private bool comicWheelSettling;
     private bool imageControlsHidden;
     private Point? imagePreviewPointer;
+    private CursorPoint? imagePreviewCursor;
     private long imageControlsLastInput;
     private bool comicPlaybackShortcutHeld;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorPoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out CursorPoint point);
 
     private sealed class ComicSwipe(int index)
     {
@@ -94,6 +109,18 @@ public sealed partial class MainWindow
             // Replacing the preview beneath a stationary pointer can raise a generated move.
             if (args.IsGenerated || !CanFadeImageControls)
                 return;
+            if (args.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+            {
+                // Use the screen cursor so layout changes do not count as mouse movement.
+                if (!GetCursorPos(out var cursor))
+                    return;
+                var threshold = 5 * PreviewOverlay.XamlRoot.RasterizationScale;
+                if (imagePreviewCursor is { } previous &&
+                    Math.Abs(cursor.X - previous.X) < threshold && Math.Abs(cursor.Y - previous.Y) < threshold)
+                    return;
+                ArmImageControls();
+                return;
+            }
             var position = args.GetCurrentPoint(PreviewOverlay).Position;
             if (imagePreviewPointer is Point last && Math.Abs(position.X - last.X) < 5 && Math.Abs(position.Y - last.Y) < 5)
                 return;
@@ -111,6 +138,7 @@ public sealed partial class MainWindow
     private void ArmImageControls()
     {
         imageControlsLastInput = Stopwatch.GetTimestamp();
+        imagePreviewCursor = GetCursorPos(out var cursor) ? cursor : null;
         SetImageControlsHidden(false);
         if (CanFadeImageControls)
         {
