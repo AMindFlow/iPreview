@@ -181,27 +181,32 @@ struct InlineGalleryImage: View {
         let revision: Int
     }
 
+    private struct Artwork {
+        let request: Load
+        let image: CGImage?
+    }
+
     let media: Media
     let revision: Int
-    var audioAlbum: AudioAlbum?
-    @ViewState private var image: CGImage?
-    @ViewState private var failure: Load?
+    @ViewState private var artwork: Artwork?
 
     var body: some View {
         let request = Load(media: media, revision: revision)
+        let current = artwork?.request == request
+        let displayImage = current || (media.kind != .audio && artwork?.request.media.kind != .audio)
         GeometryReader { geometry in
             Group {
-                if failure == request, audioAlbum != nil, media.isAvailable {
+                if displayImage, let image = artwork?.image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                } else if media.kind == .audio, media.isAvailable {
                     AudioAlbumArtwork(image: nil)
-                } else if failure == request {
+                } else if current {
                     Label(media.isAvailable ? "无法显示媒体" : "媒体不可用",
                           systemImage: media.kind.icon)
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                } else if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .scaledToFit()
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -211,10 +216,8 @@ struct InlineGalleryImage: View {
         .background(Color.libraryInk.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityLabel(media.name)
         .task(id: request) {
-            let load = Task.detached(priority: .utility) { () -> CGImage? in
-                guard !Task.isCancelled else { return nil }
-                if let audioAlbum { return await audioAlbum.cover(limit: 1600) }
-                return await MediaImages.thumbnail(for: media, limit: 1600)
+            let load = Task.detached(priority: .utility) {
+                await MediaImages.thumbnail(for: media, limit: 1600)
             }
             let decoded = await withTaskCancellationHandler {
                 await load.value
@@ -222,12 +225,7 @@ struct InlineGalleryImage: View {
                 load.cancel()
             }
             guard !Task.isCancelled else { return }
-            if let decoded {
-                image = decoded
-                failure = nil
-            } else {
-                failure = request
-            }
+            artwork = Artwork(request: request, image: decoded)
         }
     }
 }

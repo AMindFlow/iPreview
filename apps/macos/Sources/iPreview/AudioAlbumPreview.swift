@@ -4,145 +4,165 @@ import iPreviewCore
 struct AudioAlbumPreview: View {
     let session: PreviewSession
     let album: AudioAlbum
+    let audio: AudioPlaybackSession
     let close: (Int64) -> Void
 
-    @ViewState private var playback = VideoPlayback()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var artwork: CGImage?
+    @ViewState private var artworkAlbum: AudioAlbum.ID?
     @ViewState private var timelineKeyboardFocus = false
+    @ViewState private var showsLyrics = false
+    @ViewState private var showsQueue = false
+    @ViewState private var locked = false
     @FocusState private var focus: Focus?
 
     private enum Focus: Hashable { case deck, timeline }
+    private static let keypadEnter = KeyEquivalent("\u{3}")
+    private static let keys: Set<KeyEquivalent> = [
+        .escape, .space, .return, keypadEnter, .leftArrow, .rightArrow, .upArrow, .downArrow,
+    ]
+
+    private struct Selection: Equatable {
+        let track: Media
+        let album: AudioAlbum
+    }
 
     private var track: Media { session.media }
-    private var trackIndex: Int { album.tracks.firstIndex { $0.id == track.id }! }
+    private var playback: VideoPlayback { audio.playback }
+    private var trackTitle: String { URL(fileURLWithPath: track.name).deletingPathExtension().lastPathComponent }
 
     var body: some View {
         GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = geometry.size.height
-            let stacked = width < 730
-            let contentHeight = max(0, height - 115)
-            let jacketWidth = min(stacked ? 108 : 180, width * 0.19)
-            let listWidth = min(318, max(185, width * 0.28))
-            VStack(spacing: 13) {
-                if stacked {
-                    VStack(spacing: 12) {
-                        HStack(spacing: 20) {
-                            jacket(width: jacketWidth)
-                            deck(size: min(width * 0.55, contentHeight * 0.48))
-                        }
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        layoutControls
+                        stage
+                    }
+                    if showsQueue {
+                        Divider()
                         trackList
+                            .frame(width: min(306, max(188, geometry.size.width * 0.23)))
                     }
-                    .frame(height: contentHeight)
-                } else {
-                    HStack(spacing: 22) {
-                        jacket(width: jacketWidth)
-                        deck(size: min(height * 0.69, width - jacketWidth - listWidth - 96))
-                        trackList.frame(width: listWidth)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: contentHeight)
                 }
-                transport.frame(maxWidth: 620)
+                .frame(maxHeight: .infinity)
+                Divider()
+                transport
             }
-            .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.regularMaterial)
         .focusable()
         .focusEffectDisabled()
         .focused($focus, equals: .deck)
-        .onTapGesture { focus = .deck }
-        .onKeyPress(keys: [.escape, .space, .leftArrow, .rightArrow, .tab]) { press in
-            if press.key == .escape {
-                session.dismiss()
-                return .handled
-            }
-            guard focus == .deck else { return .ignored }
-            switch press.key {
-            case .space: togglePlayback()
-            case .leftArrow: moveTrack(by: -1)
-            case .rightArrow: moveTrack(by: 1)
-            case .tab:
-                guard playback.duration > 0, !press.modifiers.contains(.shift) else { return .ignored }
-                timelineKeyboardFocus = true
-                focus = .timeline
-            default: return .ignored
-            }
-            return .handled
-        }
-        .focusedSceneValue(\.previewPlayAction, startOrResume)
+        .onKeyPress(keys: Self.keys, phases: [.down, .repeat], action: handleKey)
+        .focusedSceneValue(\.previewPlayAction, session.closingSelection == nil ? audio.play : nil)
         .task {
             await Task.yield()
-            focus = .deck
+            if session.closingSelection == nil { focus = .deck }
         }
-        .task(id: track.id) {
+        .onChange(of: Selection(track: track, album: album), initial: true) { _, selection in
             guard session.closingSelection == nil else { return }
-            playback.start(track)
+            audio.open(selection.track, in: selection.album)
         }
         .task(id: album) {
-            let load = Task.detached(priority: .userInitiated) { await album.cover(limit: 1000) }
+            let load = Task.detached(priority: .userInitiated) { await album.cover(limit: 1200) }
             let image = await withTaskCancellationHandler { await load.value } onCancel: { load.cancel() }
-            if !Task.isCancelled { artwork = image }
+            if !Task.isCancelled {
+                artwork = image
+                artworkAlbum = album.id
+            }
         }
         .onChange(of: session.closingSelection) { _, selection in
-            guard let selection else { return }
-            playback.stop()
-            close(selection)
+            if let selection { close(selection) }
         }
         .onChange(of: focus) { _, next in
             if next != .timeline { timelineKeyboardFocus = false }
         }
-        .onDisappear { playback.stop() }
         .accessibilityIdentifier("audio-album-preview")
     }
 
-    private func jacket(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            AudioAlbumArtwork(image: artwork)
-                .aspectRatio(1, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 8))
-            Text(album.name)
-                .font(.headline)
-                .lineLimit(2)
-                .accessibilityAddTraits(.isHeader)
+    private var layoutControls: some View {
+        HStack(spacing: 4) {
+            Spacer()
+            AudioTransportButton(label: showsLyrics ? "隐藏歌词" : "显示歌词",
+                                 icon: showsLyrics ? "quote.bubble.fill" : "quote.bubble") {
+                withAnimation(layoutAnimation) { showsLyrics.toggle() }
+                focus = .deck
+            }
+            .accessibilityIdentifier("audio-lyrics-toggle")
+            AudioTransportButton(label: showsQueue ? "收起曲目列表" : "展开曲目列表",
+                                 icon: showsQueue ? "sidebar.right" : "list.bullet") {
+                withAnimation(layoutAnimation) { showsQueue.toggle() }
+                focus = .deck
+            }
+            .accessibilityIdentifier("audio-queue-toggle")
         }
-        .frame(width: width)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
     }
 
-    private func deck(size: CGFloat) -> some View {
-        RecordDeck(artwork: artwork, isPlaying: playback.isPlaying)
-            .frame(width: max(0, size), height: max(0, size))
+    private var layoutAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.22) }
+
+    private var stage: some View {
+        GeometryReader { geometry in
+            if showsLyrics {
+                let deckWidth = min(460, geometry.size.width * 0.49, geometry.size.height * 1.03)
+                HStack(spacing: 11) {
+                    deck.frame(width: deckWidth)
+                    AudioLyricsPane(track: track, playback: playback, onSeek: { focus = .deck })
+                        .id(track.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.horizontal, 17)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let deckWidth = min(850, geometry.size.width * 0.83, geometry.size.height * 1.13)
+                deck.frame(width: deckWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var deck: some View {
+        RecordDeck(artwork: artworkAlbum == album.id ? artwork : nil, isPlaying: playback.isPlaying)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .onTapGesture { focus = .deck }
     }
 
     private var trackList: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("曲目")
+        VStack(alignment: .leading, spacing: 9) {
+            Text("曲目列表")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-
+                .padding(.horizontal, 7)
             ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: 3) {
                         ForEach(Array(album.tracks.enumerated()), id: \.element.id) { offset, media in
                             let selected = media.id == track.id
                             Button {
                                 selectTrack(media)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "waveform")
-                                        .opacity(selected ? 1 : 0)
-                                        .font(.caption)
-                                        .frame(width: 18)
-                                    Text(media.name)
+                                    MediaThumbnail(media: media)
+                                        .frame(width: 32, height: 32)
+                                        .clipShape(.rect(cornerRadius: 5))
+                                    Text(URL(fileURLWithPath: media.name).deletingPathExtension().lastPathComponent)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Spacer(minLength: 0)
+                                    if selected {
+                                        Image(systemName: "waveform")
+                                            .foregroundStyle(Color.accentColor)
+                                            .font(.caption)
+                                            .accessibilityHidden(true)
+                                    }
                                 }
-                                .padding(.horizontal, 7)
-                                .frame(minHeight: 31)
+                                .padding(5)
                                 .background(selected ? Color.accentColor.opacity(0.14) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 6))
+                                            in: RoundedRectangle(cornerRadius: 7))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -157,12 +177,15 @@ struct AudioAlbumPreview: View {
                 .onChange(of: track.id, initial: true) { _, id in scroll.scrollTo(id, anchor: .center) }
             }
         }
-        .padding(12)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 14)
+        .frame(maxHeight: .infinity)
+        .background(.thinMaterial)
+        .accessibilityIdentifier("audio-queue")
     }
 
     private var transport: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 5) {
             if let message = playback.message {
                 Text(message)
                     .font(.caption)
@@ -170,79 +193,104 @@ struct AudioAlbumPreview: View {
                     .lineLimit(2)
                     .accessibilityIdentifier("audio-playback-error")
             }
-            VideoTimeline(video: playback, focus: $focus, control: .timeline, spacing: 10,
-                          showsKeyboardFocus: $timelineKeyboardFocus, seekLabel: "音频进度",
-                          keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                timelineKeyboardFocus = true
-                let backwards = press.key == .leftArrow || press.key == .downArrow
-                playback.seek(playback.elapsed + (backwards ? -0.25 : 0.25))
-                return .handled
-            }
-            .id(track.id)
             HStack(spacing: 12) {
-                transportButton("上一首", icon: "backward.end.fill") { moveTrack(by: -1) }
-                    .disabled(trackIndex == 0)
-                transportButton(playback.isPlaying ? "暂停" : "播放", icon: playback.isPlaying ? "pause.fill" : "play.fill",
-                                action: togglePlayback)
-                transportButton("停止", icon: "stop.fill") {
-                    playback.stop()
-                    focus = .deck
+                HStack(spacing: 3) {
+                    AudioTransportButton(label: "上一首", icon: "backward.end.fill") { moveTrack(by: -1) }
+                        .disabled(audio.neighbor(by: -1) == nil)
+                    AudioTransportButton(label: playback.isPlaying ? "暂停" : "播放",
+                                         icon: playback.isPlaying ? "pause.fill" : "play.fill", action: toggle)
+                    AudioTransportButton(label: "停止", icon: "stop.fill") {
+                        audio.stopTrack()
+                        focus = .deck
+                    }
+                    .disabled(playback.player.currentItem == nil && playback.message == nil && playback.elapsed == 0)
+                    AudioTransportButton(label: "下一首", icon: "forward.end.fill") { moveTrack(by: 1) }
+                        .disabled(audio.neighbor(by: 1) == nil)
                 }
-                .disabled(playback.player.currentItem == nil && playback.message == nil && playback.elapsed == 0)
-                transportButton("下一首", icon: "forward.end.fill") { moveTrack(by: 1) }
-                    .disabled(trackIndex == album.tracks.count - 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(trackTitle).font(.callout.weight(.semibold)).lineLimit(1)
+                    Text(album.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(minWidth: 80, maxWidth: 148, alignment: .leading)
+
+                VideoTimeline(video: playback, focus: $focus, control: .timeline, spacing: 8,
+                              showsKeyboardFocus: $timelineKeyboardFocus, seekLabel: "音频进度",
+                              keys: Self.keys, handleKey: handleKey)
+                    .id(track.id)
+
+                AudioTransportButton(label: locked ? "解除锁定（Enter）" : "锁定音乐（Enter）",
+                                     icon: locked ? "lock.fill" : "lock.open", action: toggleLock)
+                    .foregroundStyle(locked ? Color.accentColor : Color.primary)
+                    .accessibilityValue(locked ? "已锁定" : "未锁定")
+                    .accessibilityIdentifier("audio-playback-lock")
+
+                AudioTransportButton(label: "在后台播放", icon: "rectangle.inset.bottomleft.filled") {
+                    audio.continueInBackground()
+                    session.dismiss()
+                }
+                .accessibilityIdentifier("audio-background-playback")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .previewGlass(in: RoundedRectangle(cornerRadius: 22), interactive: true)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(.bar)
     }
 
-    private func transportButton(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.callout.weight(.semibold))
-                .frame(width: 30, height: 25)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .help(label)
+    private func toggleLock() {
+        locked.toggle()
+        focus = .deck
+    }
+
+    private func toggle() {
+        audio.toggle()
+        focus = .deck
     }
 
     private func moveTrack(by offset: Int) {
-        let next = trackIndex + offset
-        guard album.tracks.indices.contains(next) else { return }
-        selectTrack(album.tracks[next])
+        if let next = audio.neighbor(by: offset) { selectTrack(next) }
     }
 
     private func selectTrack(_ media: Media) {
         guard session.closingSelection == nil else { return }
         if media.id == track.id {
-            startOrResume()
+            audio.play()
         } else {
-            playback.stop()
             session.selectAudioTrack(media)
         }
         focus = .deck
     }
 
-    private func togglePlayback() {
-        if playback.isPlaying {
-            playback.toggle()
-        } else {
-            startOrResume()
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        guard session.closingSelection == nil else { return .handled }
+        switch press.key {
+        case .escape:
+            if press.phase == .down { session.dismiss() }
+        case .return, Self.keypadEnter:
+            guard !press.modifiers.contains(.command) else { return .ignored }
+            if press.phase == .down { toggleLock() }
+        case .space:
+            if press.phase == .down {
+                if locked {
+                    toggle()
+                } else {
+                    session.dismiss()
+                }
+            }
+        default:
+            if locked {
+                switch press.key {
+                case .upArrow: moveTrack(by: -1)
+                case .downArrow: moveTrack(by: 1)
+                case .leftArrow: playback.seek(playback.elapsed - 15)
+                case .rightArrow: playback.seek(playback.elapsed + 15)
+                default: break
+                }
+            } else if let index = session.layout.neighbor(of: session.index, toward: press.key, count: session.items.count) {
+                session.moveFromAudio(to: index)
+            }
         }
-        focus = .deck
-    }
-
-    private func startOrResume() {
-        guard session.closingSelection == nil, !playback.isPlaying else { return }
-        if playback.player.currentItem == nil {
-            playback.start(track)
-        } else {
-            playback.toggle()
-        }
+        return .handled
     }
 }
 

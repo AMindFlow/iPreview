@@ -4,12 +4,19 @@ import ImageIO
 import iPreviewCore
 
 struct AudioAlbum: Hashable, Sendable {
+    struct ID: Hashable, Sendable {
+        let source: Int64
+        let folder: String
+    }
+
+    let id: ID
     let name: String
     let tracks: [Media]
     let images: [Media]
 
     init(track: Media, ordered: [Media], indexed: [Media]) {
         let folder = track.parentRelativePath
+        id = ID(source: track.source.id, folder: folder)
         name = folder.split(separator: "/").last.map(String.init) ?? track.source.name
 
         let members = indexed.filter {
@@ -18,7 +25,11 @@ struct AudioAlbum: Hashable, Sendable {
         }.sorted { compareNaturally($0.name, $1.name) == .orderedAscending }
         images = members.filter { $0.kind == .image }
 
-        let indexedTracks = members.filter { $0.kind == .audio }
+        var indexedTracks = members.filter { $0.kind == .audio }
+        if !indexedTracks.contains(where: { $0.id == track.id }) {
+            indexedTracks.append(track)
+            indexedTracks.sort { compareNaturally($0.name, $1.name) == .orderedAscending }
+        }
         let trackIDs = Set(indexedTracks.map(\.id))
         let shown = ordered.filter { trackIDs.contains($0.id) }
         tracks = shown.count == indexedTracks.count ? shown : indexedTracks

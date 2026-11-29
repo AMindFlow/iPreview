@@ -33,6 +33,8 @@ struct LibraryView: View {
     @ViewState private var albumOrder = AlbumOrderDrag()
     @ViewState private var preview: PreviewSession?
     @ViewState private var videoWorkPreview: VideoWorkPreviewSession?
+    @ViewState private var audio = AudioPlaybackSession()
+    @ViewState private var showsCompactAudioPlayer = false
     @FocusState private var focus: Focus?
     @FocusState private var focusedSidebarFavorite: SourceAlbumKey?
 
@@ -264,13 +266,16 @@ struct LibraryView: View {
             self.videoWorkPreview = nil
             focusBrowser()
         }
+        .onChange(of: preview?.media.kind) { _, kind in
+            if kind != .audio { audio.leavePreview() }
+        }
         .overlayPreferenceValue(PreviewOriginKey.self) { origins in
             if let preview {
                 if preview.media.kind == .audio {
-                    let openingTrack = preview.items[preview.index]
-                    let album = AudioAlbum(track: openingTrack, ordered: preview.items, indexed: model.snapshot.media)
-                    AudioAlbumPreview(session: preview, album: album) { selection in
-                        if searchDomain == nil {
+                    let album = AudioAlbum(track: preview.media, ordered: preview.items, indexed: model.snapshot.media)
+                    AudioAlbumPreview(session: preview, album: album, audio: audio) { selection in
+                        if searchDomain == nil,
+                           model.contentScope(for: page).items.contains(where: { $0.id == selection }) {
                             selected = selection
                             mediaToReveal = selection
                         }
@@ -311,7 +316,23 @@ struct LibraryView: View {
 
     private var sidebarFooter: some View {
         let size = LibraryTitleBarLayout.buttonSize
-        return VStack(spacing: 5) {
+        return VStack(alignment: .leading, spacing: 5) {
+            if audio.playsInBackground, let track = audio.track {
+                if sidebarVisibility == .detailOnly {
+                    AudioTransportButton(label: "后台音乐", icon: "music.note") {
+                        showsCompactAudioPlayer.toggle()
+                    }
+                    .disabled(libraryOverlayShown)
+                    .popover(isPresented: $showsCompactAudioPlayer, arrowEdge: .trailing) {
+                        AudioMiniPlayer(audio: audio, track: track, open: openBackgroundAudio)
+                            .frame(width: 176)
+                            .padding(8)
+                    }
+                } else {
+                    AudioMiniPlayer(audio: audio, track: track, open: openBackgroundAudio)
+                        .disabled(libraryOverlayShown)
+                }
+            }
             sidebarToggle
             Button(action: showSettings) {
                 Image(systemName: "gearshape")
@@ -1070,9 +1091,7 @@ struct LibraryView: View {
         case .gallery:
             VStack(spacing: 10) {
                 if let item = items.first(where: { $0.id == selected }) ?? items.first {
-                    InlineGalleryImage(media: item, revision: model.revision,
-                                       audioAlbum: item.kind == .audio
-                                           ? AudioAlbum(track: item, ordered: [], indexed: model.snapshot.media) : nil)
+                    InlineGalleryImage(media: item, revision: model.revision)
                         .id(page)
                 }
                 ScrollView(.horizontal) {
@@ -1345,6 +1364,12 @@ struct LibraryView: View {
         guard !model.isWorking else { return }
         if searchDomain == nil { selected = item.id }
         preview = PreviewSession(items: items, selection: item.id, layout: layout)
+    }
+
+    private func openBackgroundAudio() {
+        guard canChooseFolder, let track = audio.track, let album = audio.album else { return }
+        showsCompactAudioPlayer = false
+        preview = PreviewSession(items: album.tracks, selection: track.id, layout: .list)
     }
 
     private func openVideoWork(_ work: IndexedVideoWork) {

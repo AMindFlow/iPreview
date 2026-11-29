@@ -31,7 +31,16 @@ final class PreviewSession {
     }
 
     func selectAudioTrack(_ track: Media) {
-        audioSelection = track
+        if let destination = items.firstIndex(where: { $0.id == track.id }) {
+            moveFromAudio(to: destination)
+        } else {
+            audioSelection = track
+        }
+    }
+
+    func moveFromAudio(to destination: Int) {
+        audioSelection = nil
+        index = destination
     }
 
     func restorePresentedComicPage() {
