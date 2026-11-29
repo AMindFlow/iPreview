@@ -50,9 +50,10 @@ internal sealed record SourceAlbumOrganization(bool Favorite, int? RatingHalf, I
 
 internal sealed record SourceAlbumIndex(List<SourceAlbumTag> Tags,
     Dictionary<long, HashSet<SourceAlbumKey>> TaggedAlbums, Dictionary<SourceAlbumKey, long[]> ConfiguredCovers,
-    HashSet<SourceAlbumKey> FavoriteAlbums, Dictionary<SourceAlbumKey, int> RatingsHalf)
+    HashSet<SourceAlbumKey> FavoriteAlbums, Dictionary<SourceAlbumKey, int> RatingsHalf,
+    Dictionary<SourceAlbumKey, string> DisplayNames)
 {
-    public static SourceAlbumIndex Empty { get; } = new([], [], [], [], []);
+    public static SourceAlbumIndex Empty { get; } = new([], [], [], [], [], []);
 
     public IReadOnlySet<SourceAlbumKey>? AlbumsMatchingAnyTagIds(IReadOnlySet<long> tagIds)
     {
@@ -71,7 +72,7 @@ internal sealed record SourceAlbumIndex(List<SourceAlbumTag> Tags,
 
     public IReadOnlyList<Media> Covers(SourceAlbumKey album, IEnumerable<Media> members)
     {
-        var available = members.Where(item => item.Available && !item.IsVideo).ToDictionary(item => item.Id);
+        var available = members.Where(item => item.Available && item.IsImage).ToDictionary(item => item.Id);
         var ids = CoverIds(ConfiguredCovers.GetValueOrDefault(album) ?? [],
             available.Values.Select(item => (item.Id, item.RelativePath)));
         return ids.Select(id => available[id]).ToArray();
@@ -110,15 +111,16 @@ internal sealed partial class Catalog
             ON organization.id = cover.source_album_id ORDER BY cover.position;
             """, row => (Key: new SourceAlbumKey(row.Number(0), row.Text(1)), Id: row.Number(2)));
         var metadata = database.Query("""
-            SELECT source_id, album_path, favorite, rating_half FROM source_album_organization
-            WHERE favorite = 1 OR rating_half IS NOT NULL;
+            SELECT source_id, album_path, favorite, rating_half, display_name FROM source_album_organization
+            WHERE favorite = 1 OR rating_half IS NOT NULL OR display_name IS NOT NULL;
             """, row => (Key: new SourceAlbumKey(row.Number(0), row.Text(1)),
-                Favorite: row.Number(2) == 1, Rating: (int?)row.NullableNumber(3)));
+                Favorite: row.Number(2) == 1, Rating: (int?)row.NullableNumber(3), Name: row.NullableText(4)));
         return new SourceAlbumIndex(ReadAlbumTags(),
             links.GroupBy(link => link.Id).ToDictionary(group => group.Key, group => group.Select(link => link.Key).ToHashSet()),
             covers.GroupBy(cover => cover.Key).ToDictionary(group => group.Key, group => group.Select(cover => cover.Id).ToArray()),
             metadata.Where(entry => entry.Favorite).Select(entry => entry.Key).ToHashSet(),
-            metadata.Where(entry => entry.Rating.HasValue).ToDictionary(entry => entry.Key, entry => entry.Rating!.Value));
+            metadata.Where(entry => entry.Rating.HasValue).ToDictionary(entry => entry.Key, entry => entry.Rating!.Value),
+            metadata.Where(entry => entry.Name is not null).ToDictionary(entry => entry.Key, entry => entry.Name!));
     }, write: false);
 
     public List<SourceAlbumKey> ReadSourceAlbumsForTag(long tagId) => database.Query("""

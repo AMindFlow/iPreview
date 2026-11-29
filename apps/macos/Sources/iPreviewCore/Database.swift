@@ -5,6 +5,17 @@ private let copySQLiteText = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 struct SQLiteError: LocalizedError {
     let message: String
+    let code: Int32?
+
+    init(message: String, code: Int32? = nil) {
+        self.message = message
+        self.code = code
+    }
+
+    var isIncompatible: Bool {
+        guard let code else { return false }
+        return [SQLITE_ERROR, SQLITE_CORRUPT, SQLITE_SCHEMA, SQLITE_CONSTRAINT, SQLITE_NOTADB].contains(code & 0xff)
+    }
 
     var errorDescription: String? { "媒体库数据库错误：\(message)" }
 }
@@ -18,18 +29,17 @@ enum SQLiteValue {
 final class Database {
     private let connection: OpaquePointer
 
-    init(url: URL) throws {
+    init(url: URL, readOnly: Bool = false) throws {
         var connection: OpaquePointer?
-        let result = sqlite3_open_v2(
-            url.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil
-        )
+        let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let result = sqlite3_open_v2(url.path, &connection, access | SQLITE_OPEN_FULLMUTEX, nil)
         guard let connection else {
-            throw SQLiteError(message: "无法打开数据库（\(result)）")
+            throw SQLiteError(message: "无法打开数据库（\(result)）", code: result)
         }
         guard result == SQLITE_OK else {
             let message = String(cString: sqlite3_errmsg(connection))
             sqlite3_close(connection)
-            throw SQLiteError(message: message)
+            throw SQLiteError(message: message, code: result)
         }
         self.connection = connection
         sqlite3_busy_timeout(connection, 5_000)
@@ -87,6 +97,17 @@ final class Database {
         }
     }
 
+    func backup(to destination: Database) throws {
+        guard let backup = sqlite3_backup_init(destination.connection, "main", connection, "main") else {
+            try destination.check(sqlite3_errcode(destination.connection))
+            preconditionFailure("SQLite backup initialization failed without an error")
+        }
+        let copied = sqlite3_backup_step(backup, -1)
+        let finished = sqlite3_backup_finish(backup)
+        try destination.check(copied, expected: SQLITE_DONE)
+        try destination.check(finished)
+    }
+
     var insertedID: Int64 { sqlite3_last_insert_rowid(connection) }
 
     private func statement<T>(_ sql: String, _ values: [SQLiteValue], operation: (OpaquePointer) throws -> T) throws -> T {
@@ -115,7 +136,7 @@ final class Database {
 
     private func check(_ result: Int32, expected: Int32 = SQLITE_OK) throws {
         guard result == expected else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)), code: result)
         }
     }
 }

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "exportedAt": "2026-11-29T04:00:00.000Z",
+  "artists": [
+    {
+      "sourceId": "22df341a-49cc-4e5f-a38a-d6b5aec1d8c2",
+      "displayName": "旧来源别名",
+      "rootBasename": "Original-Artist",
+      "albums": [
+        {
+          "relativePath": "Album 2",
+          "name": "旧专辑别名",
+          "rating": 3.5,
+          "favorite": true,
+          "imageRelativePaths": ["Album 2/2.jpg", "Album 2/10.png"],
+          "tags": ["Ｔｒａｖｅｌ", "照片"],
+          "cover": {"mode": "collage", "imageRelativePaths": ["Album 2/10.png", "Album 2/2.jpg"]}
+        }
+      ]
+    },
+    {
+      "sourceId": "3ade74ca-2cb1-4468-a893-3d6086bdb82a",
+      "displayName": "另一来源",
+      "rootBasename": "Another-Artist",
+      "albums": [
+        {
+          "relativePath": "Album 2",
+          "name": "同名目录的另一专辑",
+          "rating": null,
+          "favorite": false,
+          "imageRelativePaths": ["Album 2/2.jpg"],
+          "tags": ["travel"],
+          "cover": {"mode": "natural", "imageRelativePaths": []}
+        }
+      ]
+    }
+  ],
+  "collections": [
+    {
+      "id": "43a8299f-cd96-42cb-ada1-fcf66f3b3736",
+      "name": "跨来源合集",
+      "items": [
+        {"sourceId": "22df341a-49cc-4e5f-a38a-d6b5aec1d8c2", "albumRelativePath": "Album 2", "imageRelativePath": "Album 2/10.png", "position": 0},
+        {"sourceId": "3ade74ca-2cb1-4468-a893-3d6086bdb82a", "albumRelativePath": "Album 2", "imageRelativePath": "Album 2/2.jpg", "position": 1},
+        {"sourceId": "22df341a-49cc-4e5f-a38a-d6b5aec1d8c2", "albumRelativePath": "Album 2", "imageRelativePath": "Album 2/2.jpg", "position": 2}
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct IPreviewApp: App {
+    @NSApplicationDelegateAdaptor(LibraryBackupQuitGuard.self) private var backupQuitGuard
     @AppStorage("libraryTheme") private var theme = LibraryTheme.system
 
     var body: some Scene {
@@ -19,6 +20,7 @@ struct IPreviewApp: App {
             LibraryBrowseCommands()
             LibraryImportCommands()
             LibrarySearchCommands()
+            MediaPreviewCommands()
         }
     }
 }
@@ -27,21 +29,77 @@ private struct LibraryImportActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
 
+private struct LibraryBackupActionKey: FocusedValueKey {
+    typealias Value = @MainActor () -> Void
+}
+
+private struct LibraryMetadataActionKey: FocusedValueKey {
+    typealias Value = @MainActor () -> Void
+}
+
+private struct PreviewPlayActionKey: FocusedValueKey {
+    typealias Value = @MainActor () -> Void
+}
+
+private struct PreviewPlayLabelKey: FocusedValueKey {
+    typealias Value = String
+}
+
 extension FocusedValues {
     var libraryImportAction: (@MainActor () -> Void)? {
         get { self[LibraryImportActionKey.self] }
         set { self[LibraryImportActionKey.self] = newValue }
     }
+
+    var libraryBackupAction: (@MainActor () -> Void)? {
+        get { self[LibraryBackupActionKey.self] }
+        set { self[LibraryBackupActionKey.self] = newValue }
+    }
+
+    var libraryMetadataAction: (@MainActor () -> Void)? {
+        get { self[LibraryMetadataActionKey.self] }
+        set { self[LibraryMetadataActionKey.self] = newValue }
+    }
+
+    var previewPlayAction: (@MainActor () -> Void)? {
+        get { self[PreviewPlayActionKey.self] }
+        set { self[PreviewPlayActionKey.self] = newValue }
+    }
+
+    var previewPlayLabel: String? {
+        get { self[PreviewPlayLabelKey.self] }
+        set { self[PreviewPlayLabelKey.self] = newValue }
+    }
+}
+
+private struct MediaPreviewCommands: Commands {
+    @FocusedValue(\.libraryMetadataAction) private var showMetadata
+    @FocusedValue(\.previewPlayAction) private var play
+    @FocusedValue(\.previewPlayLabel) private var playLabel
+
+    var body: some Commands {
+        CommandGroup(replacing: .printItem) {
+            Button("媒体元信息") { showMetadata?() }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(showMetadata == nil)
+            Button(playLabel ?? "开始播放") { play?() }
+                .keyboardShortcut("p", modifiers: .command)
+                .disabled(play == nil)
+        }
+    }
 }
 
 private struct LibraryImportCommands: Commands {
     @FocusedValue(\.libraryImportAction) private var importFolder
+    @FocusedValue(\.libraryBackupAction) private var manageBackups
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("导入文件夹…") { importFolder?() }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(importFolder == nil)
+            Button("资料库备份与恢复…") { manageBackups?() }
+                .disabled(manageBackups == nil)
         }
     }
 }

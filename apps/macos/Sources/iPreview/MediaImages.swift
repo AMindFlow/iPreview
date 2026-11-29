@@ -9,7 +9,18 @@ enum MediaImages {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
             return nil
         }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        return image(from: source, limit: limit)
+    }
+
+    static func image(data: Data, limit: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return image(from: source, limit: limit)
+    }
+
+    private static func image(from source: CGImageSource, limit: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: limit,
@@ -17,8 +28,8 @@ enum MediaImages {
         ] as CFDictionary)
     }
 
-    static func cassetteCover(for video: Media, candidates: [Media]) async -> CGImage? {
-        let ranked = candidates.compactMap { media -> (url: URL, distance: Double, area: Double, name: String)? in
+    static func cassetteCover(for work: IndexedVideoWork) async -> CGImage? {
+        let ranked = work.samples.compactMap { media -> (url: URL, distance: Double, area: Double, name: String)? in
             guard !Task.isCancelled, let url = try? media.readableURL(),
                   let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -37,10 +48,11 @@ enum MediaImages {
             if let image = image(at: candidate.url, limit: 1200) { return image }
         }
         guard !Task.isCancelled else { return nil }
-        return await thumbnail(for: video, limit: 1200)
+        return await thumbnail(for: work.video, limit: 1200)
     }
 
     static func thumbnail(for media: Media, limit: Int = 420) async -> CGImage? {
+        if media.kind == .audio { return await AudioArtwork.embedded(in: media, limit: limit) }
         guard let url = try? media.readableURL() else { return nil }
         if media.kind == .image {
             return image(at: url, limit: limit)
@@ -75,7 +87,7 @@ struct MediaThumbnail: View {
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                 } else {
-                    Image(systemName: media.isAvailable ? (media.kind == .video ? "film" : "photo") : "externaldrive.badge.xmark")
+                    Image(systemName: media.isAvailable ? media.kind.icon : "externaldrive.badge.xmark")
                         .font(.title2)
                         .foregroundStyle(.tertiary)
                 }
@@ -101,81 +113,133 @@ struct MediaThumbnail: View {
 struct PhotoCanvas: View {
     let media: Media
     var poster: CGImage?
+    var alignment: Alignment = .center
+    var onResolved: ((Int64) -> Void)?
     @ViewState private var loadedID: Int64?
-    @ViewState private var photo: CGImage?
-    @ViewState private var animation: NSImage?
-    @ViewState private var error: String?
+    @ViewState private var photo: PreviewPhoto?
+    @ViewState private var failure: PreviewPhoto?
 
     var body: some View {
         GeometryReader { geometry in
             Group {
-                if loadedID == media.id, let error {
-                    PreviewError(message: error)
+                if loadedID == media.id, let failure {
+                    failure.view(alignment: alignment)
                 } else if loadedID != media.id, let poster {
-                    stillImage(poster)
-                } else if let animation {
-                    AnimatedPhoto(image: animation)
-                } else if let still = photo ?? poster {
-                    stillImage(still)
+                    PreviewPhoto.still(poster).view(alignment: alignment)
+                } else if let photo {
+                    photo.view(alignment: alignment)
                 } else {
                     ProgressView()
                         .controlSize(.small)
                         .accessibilityLabel("正在读取图片")
                 }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: alignment)
         }
         .task(id: media.id) {
-            let media = media
-            let load = Task.detached(priority: .userInitiated) { () -> Picture in
-                try Task.checkCancellation()
-                let url = try media.readableURL()
-                if url.pathExtension.lowercased() == "gif" {
-                    return try Picture.animation(Data(contentsOf: url, options: .mappedIfSafe))
-                }
-                guard let image = MediaImages.image(at: url, limit: 4096) else {
-                    throw PreviewFailure.unreadablePhoto
-                }
-                return .still(image)
+            let id = media.id
+            let result = await PreviewPhoto.load(media)
+            guard !Task.isCancelled else { return }
+            if result.failed {
+                failure = result
+            } else {
+                photo = result
+                failure = nil
             }
-            do {
-                let content = try await withTaskCancellationHandler {
-                    try await load.value
-                } onCancel: {
-                    load.cancel()
-                }
-                try Task.checkCancellation()
-                switch content {
-                case .still(let image):
-                    photo = image
-                    animation = nil
-                case .animation(let data):
-                    guard let image = NSImage(data: data), image.isValid else {
-                        throw PreviewFailure.unreadablePhoto
-                    }
-                    photo = nil
-                    animation = image
-                }
-                error = nil
-                loadedID = media.id
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
-                loadedID = media.id
-            }
+            loadedID = id
+            onResolved?(id)
         }
-    }
-
-    private func stillImage(_ image: CGImage) -> some View {
-        Image(decorative: image, scale: 1)
-            .resizable()
-            .scaledToFit()
     }
 }
 
-private enum Picture: Sendable {
+@MainActor
+enum PreviewPhoto {
     case still(CGImage)
-    case animation(Data)
+    case animation(NSImage)
+    case error(String)
+
+    private enum Picture: Sendable {
+        case still(CGImage)
+        case animation(Data)
+        case error(String)
+    }
+
+    nonisolated var failed: Bool {
+        if case .error = self { return true }
+        return false
+    }
+
+    var aspectRatio: CGFloat? {
+        switch self {
+        case .still(let image): CGFloat(image.width) / CGFloat(image.height)
+        case .animation(let image): image.size.width / image.size.height
+        case .error: nil
+        }
+    }
+
+    static func load(_ media: Media) async -> Self {
+        resolve(await read(media))
+    }
+
+    static func loadSpread(first: Media, second: Media?) async -> (Self, Self?) {
+        guard let second else { return (await load(first), nil) }
+        async let left = read(first)
+        async let right = read(second)
+        return await (resolve(left), resolve(right))
+    }
+
+    private nonisolated static func read(_ media: Media) async -> Picture {
+        let load = Task.detached(priority: .userInitiated) { () -> Picture in
+            try Task.checkCancellation()
+            let url = try media.readableURL()
+            if url.pathExtension.lowercased() == "gif" {
+                return try .animation(Data(contentsOf: url, options: .mappedIfSafe))
+            }
+            guard let image = MediaImages.image(at: url, limit: 4096) else {
+                throw PreviewFailure.unreadablePhoto
+            }
+            return .still(image)
+        }
+        do {
+            return try await withTaskCancellationHandler {
+                try await load.value
+            } onCancel: {
+                load.cancel()
+            }
+        } catch {
+            return .error(error.localizedDescription)
+        }
+    }
+
+    private static func resolve(_ picture: Picture) -> Self {
+        switch picture {
+        case .still(let image): return .still(image)
+        case .animation(let data):
+            guard let image = NSImage(data: data), image.isValid else {
+                return .error(PreviewFailure.unreadablePhoto.localizedDescription)
+            }
+            return .animation(image)
+        case .error(let error): return .error(error)
+        }
+    }
+
+    @ViewBuilder
+    func view(alignment: Alignment = .center) -> some View {
+        switch self {
+        case .still(let image):
+            Image(decorative: image, scale: 1).resizable().scaledToFit()
+        case .animation(let image):
+            AnimatedPhoto(image: image, alignment: imageAlignment(alignment))
+        case .error(let error):
+            PreviewError(message: error)
+        }
+    }
+
+    private func imageAlignment(_ alignment: Alignment) -> NSImageAlignment {
+        if alignment.horizontal == .leading { return .alignLeft }
+        if alignment.horizontal == .trailing { return .alignRight }
+        return .alignCenter
+    }
 }
 
 enum PreviewFailure: LocalizedError {
@@ -204,6 +268,7 @@ struct PreviewError: View {
 
 private struct AnimatedPhoto: NSViewRepresentable {
     let image: NSImage
+    let alignment: NSImageAlignment
 
     func makeNSView(context: Context) -> NSImageView {
         let view = NSImageView()
@@ -218,5 +283,6 @@ private struct AnimatedPhoto: NSViewRepresentable {
 
     func updateNSView(_ view: NSImageView, context: Context) {
         if view.image !== image { view.image = image }
+        view.imageAlignment = alignment
     }
 }

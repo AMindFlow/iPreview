@@ -9,39 +9,64 @@ public enum CatalogResourceError: LocalizedError {
     }
 }
 
+public struct CatalogCompatibilityError: LocalizedError {
+    public let file: URL
+    public let reason: String
+
+    public init(file: URL, reason: String) {
+        self.file = file
+        self.reason = reason
+    }
+
+    public var errorDescription: String? { reason }
+}
+
 public actor Catalog {
-    private let database: Database
+    private static let migrations = [
+        "001-initial", "002-pending-rename", "003-album-organization", "004-video-works",
+        "005-source-media-identities", "006-audio-media", "007-library-display-names",
+    ]
+    let database: Database
     public nonisolated let renameRecoveryNotice: String?
+
+    public static func catalogFile(in directory: URL) -> URL {
+        directory.appendingPathComponent("catalog.sqlite3")
+    }
 
     public init(directory: URL, appBundle: Bundle = .main) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let database = try Database(url: directory.appendingPathComponent("catalog.sqlite3"))
-        try database.script("PRAGMA foreign_keys = ON")
-        try database.transaction {
-            let version = try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!
-            guard (0...5).contains(version) else {
-                throw SQLiteError(message: "数据库版本 \(version) 需要更新版本的 iPreview")
+        let file = Self.catalogFile(in: directory)
+        let exists = FileManager.default.fileExists(atPath: file.path)
+        let schemaURL = try Self.migrationURL(named: "verify-catalog", in: appBundle)
+        let schema = try String(contentsOf: schemaURL, encoding: .utf8)
+        let database: Database
+        do {
+            if exists {
+                let old = try Database(url: file, readOnly: true)
+                try old.transaction(write: false) {
+                    _ = try Self.catalogVersion(in: old, file: file, schema: schema)
+                }
             }
-            if version == 0 {
-                let initial = try Self.migrationURL(named: "001-initial", in: appBundle)
-                try database.script(String(contentsOf: initial, encoding: .utf8))
+            database = try Database(url: file)
+            // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
+            try database.script("PRAGMA foreign_keys = OFF")
+            try database.transaction {
+                let version = try Self.catalogVersion(in: database, file: file, schema: schema)
+                for name in Self.migrations.dropFirst(version) {
+                    let migration = try Self.migrationURL(named: name, in: appBundle)
+                    try database.script(String(contentsOf: migration, encoding: .utf8))
+                }
+                if version < Self.migrations.count {
+                    _ = try Self.catalogVersion(in: database, file: file, schema: schema)
+                }
+                if version < Self.migrations.count,
+                   try !database.select("PRAGMA foreign_key_check", row: { _ in true }).isEmpty {
+                    throw CatalogCompatibilityError(file: file, reason: "升级检查发现资料库中有失效的数据库引用。")
+                }
             }
-            if version < 2 {
-                let rename = try Self.migrationURL(named: "002-pending-rename", in: appBundle)
-                try database.script(String(contentsOf: rename, encoding: .utf8))
-            }
-            if version < 3 {
-                let organization = try Self.migrationURL(named: "003-album-organization", in: appBundle)
-                try database.script(String(contentsOf: organization, encoding: .utf8))
-            }
-            if version < 4 {
-                let videoWorks = try Self.migrationURL(named: "004-video-works", in: appBundle)
-                try database.script(String(contentsOf: videoWorks, encoding: .utf8))
-            }
-            if version < 5 {
-                let identities = try Self.migrationURL(named: "005-source-media-identities", in: appBundle)
-                try database.script(String(contentsOf: identities, encoding: .utf8))
-            }
+            try database.script("PRAGMA foreign_keys = ON")
+        } catch let error as SQLiteError where exists && error.isIncompatible {
+            throw CatalogCompatibilityError(file: file, reason: error.localizedDescription)
         }
         self.database = database
         let rename = SourceRename(database: database)
@@ -50,6 +75,50 @@ public actor Catalog {
             renameRecoveryNotice = nil
         } catch {
             renameRecoveryNotice = try rename.recoveryNotice() ?? error.localizedDescription
+        }
+    }
+
+    private static func catalogVersion(in database: Database, file: URL, schema: String) throws -> Int {
+        let version = Int(try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!)
+        guard (0...migrations.count).contains(version) else {
+            throw CatalogCompatibilityError(file: file, reason: "当前版本无法读取数据库版本 \(version)。")
+        }
+        if version == 0, try !database.select(
+            "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1", row: { _ in true }
+        ).isEmpty {
+            throw CatalogCompatibilityError(file: file, reason: "此资料库使用当前版本无法升级的表结构。")
+        }
+        var checks = ""
+        for line in schema.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("-- ") {
+                guard Int(line.dropFirst(3))! <= version else { break }
+            } else {
+                checks += line + "\n"
+            }
+        }
+        try database.script(checks)
+        return version
+    }
+
+    public static func saveCompatibilityBackup(from source: URL, to destination: URL) throws {
+        let manager = FileManager.default
+        let temporaryDirectory = destination.deletingLastPathComponent()
+            .appendingPathComponent(".ipreview-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: temporaryDirectory) }
+
+        let temporaryFile = temporaryDirectory.appendingPathComponent("snapshot.sqlite3")
+        try writeSQLiteSnapshot(from: source, to: temporaryFile)
+        try manager.moveItem(at: temporaryFile, to: destination)
+    }
+
+    private static func writeSQLiteSnapshot(from source: URL, to file: URL) throws {
+        let original = try Database(url: source, readOnly: true)
+        let snapshot = try Database(url: file)
+        try original.backup(to: snapshot)
+        try snapshot.script("PRAGMA journal_mode = DELETE")
+        guard try snapshot.select("PRAGMA quick_check", row: { textColumn($0, 0) }) == ["ok"] else {
+            throw SQLiteError(message: "备份的 SQLite 完整性检查未通过。")
         }
     }
 
@@ -73,12 +142,13 @@ public actor Catalog {
 
     public func snapshot() throws -> LibrarySnapshot {
         try database.transaction(write: false) {
-            let sources = try database.select("SELECT id, path, layout, available FROM sources") { row in
+            let sources = try database.select("SELECT id, path, layout, available, display_name FROM sources") { row in
                 Source(
                     id: sqlite3_column_int64(row, 0),
                     path: textColumn(row, 1),
                     layout: Layout(rawValue: textColumn(row, 2))!,
-                    isAvailable: sqlite3_column_int(row, 3) == 1
+                    isAvailable: sqlite3_column_int(row, 3) == 1,
+                    displayName: sqlite3_column_type(row, 4) == SQLITE_NULL ? nil : textColumn(row, 4)
                 )
             }.sorted { compareNaturally($0.path, $1.path) == .orderedAscending }
             let sourceByID = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
@@ -314,12 +384,13 @@ extension Catalog {
                  id: sqlite3_column_int64(row, 2))
             }
             let metadata = try database.select("""
-                SELECT source_id, album_path, favorite, rating_half FROM source_album_organization
-                WHERE favorite = 1 OR rating_half IS NOT NULL
+                SELECT source_id, album_path, favorite, rating_half, display_name FROM source_album_organization
+                WHERE favorite = 1 OR rating_half IS NOT NULL OR display_name IS NOT NULL
                 """) { row in
                 (key: SourceAlbumKey(sourceID: sqlite3_column_int64(row, 0), relativePath: textColumn(row, 1)),
                  favorite: sqlite3_column_int(row, 2) == 1,
-                 rating: sqlite3_column_type(row, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int(row, 3)))
+                 rating: sqlite3_column_type(row, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int(row, 3)),
+                 name: sqlite3_column_type(row, 4) == SQLITE_NULL ? nil : textColumn(row, 4))
             }
             return SourceAlbumIndex(tags: try albumTags(),
                                     taggedAlbums: Dictionary(grouping: links, by: \.id).mapValues { Set($0.map(\.key)) },
@@ -327,6 +398,9 @@ extension Catalog {
                                     favoriteAlbums: Set(metadata.filter(\.favorite).map(\.key)),
                                     ratingsHalf: Dictionary(uniqueKeysWithValues: metadata.compactMap { entry in
                                         entry.rating.map { (entry.key, $0) }
+                                    }),
+                                    displayNames: Dictionary(uniqueKeysWithValues: metadata.compactMap { entry in
+                                        entry.name.map { (entry.key, $0) }
                                     }))
         }
     }

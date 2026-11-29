@@ -134,9 +134,10 @@ internal sealed partial class Catalog
                 """, pending.After, pending.Before, pending.Source, pending.Before, pending.Before);
             database.Execute("""
                 UPDATE source_album_organization
-                SET album_path = ? || substr(album_path, length(?) + 1)
+                SET album_path = ? || substr(album_path, length(?) + 1),
+                    display_name = CASE WHEN album_path = ? THEN NULL ELSE display_name END
                 WHERE source_id = ? AND (album_path = ? OR substr(album_path, 1, length(?) + 1) = ? || '/');
-                """, pending.After, pending.Before, pending.Source, pending.Before, pending.Before, pending.Before);
+                """, pending.After, pending.Before, pending.Before, pending.Source, pending.Before, pending.Before, pending.Before);
         }
         else
         {

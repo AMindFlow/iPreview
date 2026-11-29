@@ -12,12 +12,18 @@ internal sealed class AlbumOrderChangedException() :
 internal sealed class AlbumDeletionChangedException() :
     InvalidOperationException("媒体库已在其他窗口更新。请核对合集后重试。");
 
+internal sealed class CatalogCompatibilityException(string databasePath, string reason) : IOException(reason)
+{
+    public string DatabasePath { get; } = databasePath;
+}
+
 internal sealed partial class Catalog : IDisposable
 {
     private static readonly string[] Migrations =
     [
         "001-initial.sql", "002-pending-rename.sql", "003-album-organization.sql",
-        "004-video-works.sql", "005-source-media-identities.sql"
+        "004-video-works.sql", "005-source-media-identities.sql", "006-audio-media.sql",
+        "007-library-display-names.sql"
     ];
     private readonly Sqlite database;
     private readonly string dataDirectory;
@@ -26,30 +32,105 @@ internal sealed partial class Catalog : IDisposable
     {
         this.dataDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
         Directory.CreateDirectory(this.dataDirectory);
-        database = new Sqlite(Path.Combine(this.dataDirectory, "library.sqlite3"));
+        var file = GetCatalogPath(this.dataDirectory);
+        var exists = File.Exists(file);
+        var schema = ReadSchemaResource("verify-catalog.sql");
+        Sqlite? opened = null;
         try
         {
+            if (exists)
+            {
+                using var old = new Sqlite(file, readOnly: true);
+                old.InTransaction(() => ReadCatalogVersion(old, file, schema), write: false);
+            }
+            opened = new Sqlite(file);
+            database = opened;
+            // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
+            database.ExecuteScript("PRAGMA foreign_keys = OFF;");
             database.InTransaction(() =>
             {
-                var version = database.Query("PRAGMA user_version;", row => row.Number(0)).Single();
-                if (version < 0 || version > Migrations.Length)
-                    throw new InvalidDataException("该媒体库由更高版本的 iPreview 创建。");
-
+                var version = ReadCatalogVersion(database, file, schema);
                 foreach (var migration in Migrations.Skip((int)version))
-                {
-                    using var resource = Assembly.GetExecutingAssembly()
-                        .GetManifestResourceStream("iPreview.Migrations." + migration)
-                        ?? throw new InvalidOperationException("The shared catalog migration was not embedded: " + migration);
-                    using var reader = new StreamReader(resource);
-                    database.ExecuteScript(reader.ReadToEnd());
-                }
+                    database.ExecuteScript(ReadSchemaResource(migration));
+                if (version < Migrations.Length)
+                    ReadCatalogVersion(database, file, schema);
+                if (version < Migrations.Length && database.Query("PRAGMA foreign_key_check;", _ => true).Count != 0)
+                    throw new CatalogCompatibilityException(file, "升级检查发现资料库中有失效的数据库引用。");
             });
+            database.ExecuteScript("PRAGMA foreign_keys = ON;");
             RecoverSourceRename();
+        }
+        catch (Sqlite.Failure error) when (exists && error.IsIncompatible)
+        {
+            opened?.Dispose();
+            throw new CatalogCompatibilityException(file, error.Message);
         }
         catch
         {
-            database.Dispose();
+            opened?.Dispose();
             throw;
+        }
+    }
+
+    public static string GetCatalogPath(string directory) => Path.Combine(directory, "library.sqlite3");
+
+    private static string ReadSchemaResource(string name)
+    {
+        using var resource = Assembly.GetExecutingAssembly()
+            .GetManifestResourceStream("iPreview.Migrations." + name)
+            ?? throw new InvalidOperationException("The shared catalog resource was not embedded: " + name);
+        using var reader = new StreamReader(resource);
+        return reader.ReadToEnd();
+    }
+
+    private static int ReadCatalogVersion(Sqlite database, string file, string schema)
+    {
+        var version = database.Query("PRAGMA user_version;", row => row.Number(0)).Single();
+        if (version < 0 || version > Migrations.Length)
+            throw new CatalogCompatibilityException(file, $"当前版本无法读取数据库版本 {version}。");
+        if (version == 0 && database.Query(
+            "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1;", _ => true).Count != 0)
+            throw new CatalogCompatibilityException(file, "此资料库使用当前版本无法升级的表结构。");
+
+        var checks = new System.Text.StringBuilder();
+        using var reader = new StringReader(schema);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.StartsWith("-- ", StringComparison.Ordinal))
+            {
+                if (int.Parse(line.AsSpan(3), System.Globalization.CultureInfo.InvariantCulture) > version)
+                    break;
+            }
+            else
+            {
+                checks.AppendLine(line);
+            }
+        }
+        database.ExecuteScript(checks.ToString());
+        return (int)version;
+    }
+
+    public static void SaveCompatibilityBackup(string source, string destination)
+    {
+        var temporaryDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(destination))!,
+            ".ipreview-snapshot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryDirectory);
+        try
+        {
+            var temporaryFile = Path.Combine(temporaryDirectory, "snapshot.sqlite3");
+            using (var original = new Sqlite(source, readOnly: true))
+            using (var snapshot = new Sqlite(temporaryFile))
+            {
+                original.BackupTo(snapshot);
+                snapshot.ExecuteScript("PRAGMA journal_mode = DELETE;");
+                if (!snapshot.Query("PRAGMA quick_check;", row => row.Text(0)).SequenceEqual(["ok"]))
+                    throw new InvalidDataException("备份的 SQLite 完整性检查未通过。");
+            }
+            File.Move(temporaryFile, destination);
+        }
+        finally
+        {
+            Directory.Delete(temporaryDirectory, recursive: true);
         }
     }
 
@@ -73,14 +154,14 @@ internal sealed partial class Catalog : IDisposable
         CatalogSnapshot? snapshot = null;
         database.InTransaction(() =>
         {
-            var sources = database.Query("SELECT id, path, layout, available FROM sources;", row =>
+            var sources = database.Query("SELECT id, path, layout, available, display_name FROM sources;", row =>
             {
                 var path = row.Text(1);
                 return new Source(row.Number(0), path, MediaFiles.DecodeLayout(row.Text(2)),
-                    row.Number(3) != 0 && MediaFiles.IsLocalRootAvailable(path));
+                    row.Number(3) != 0 && MediaFiles.IsLocalRootAvailable(path), row.NullableText(4));
             }).ToDictionary(source => source.Id);
             var media = database.Query("SELECT id, source_id, relative_path, kind, available FROM media;", row =>
-                new Media(row.Number(0), sources[row.Number(1)], row.Text(2), row.Text(3) == "video", row.Number(4) != 0));
+                new Media(row.Number(0), sources[row.Number(1)], row.Text(2), MediaFiles.DecodeKind(row.Text(3)), row.Number(4) != 0));
             var albums = database.Query("SELECT id, name FROM albums ORDER BY name COLLATE NOCASE, id;",
                 row => new Album(row.Number(0), row.Text(1)));
             var videoWorks = ReadVideoWorks(media);
@@ -152,12 +233,11 @@ internal sealed partial class Catalog : IDisposable
         database.Execute("UPDATE media SET available = 0 WHERE source_id = ?;", source);
         foreach (var file in files)
         {
-            var kind = file.IsVideo ? "video" : "image";
             database.Execute("""
                 INSERT INTO media (id, source_id, relative_path, kind)
                 SELECT last_id + 1, ?, ?, ? FROM catalog_identity_sequence WHERE entity = 'media'
                 ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1;
-                """, source, file.RelativePath, kind);
+                """, source, file.RelativePath, MediaFiles.StoreKind(file.Kind));
         }
         ReplaceVideoWorks(source, files);
     }

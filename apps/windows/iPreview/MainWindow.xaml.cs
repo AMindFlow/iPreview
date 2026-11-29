@@ -21,7 +21,7 @@ public sealed partial class MainWindow : Window
 {
     private sealed record Navigation(string Label, long? Source = null, string? Folder = null,
         long? Album = null, string Glyph = "\uE8B7", string Help = "", IReadOnlyList<Media>? Cover = null,
-        string Caption = "", SidebarAlbumFavorite? Favorite = null)
+        string Caption = "", SidebarAlbumFavorite? Favorite = null, MusicAlbum? Music = null)
     {
         public Thickness SidebarIndent => Folder is null ? new() : new(14, 0, 0, 0);
         public Visibility FavoriteVisibility => Favorite is null ? Visibility.Collapsed : Visibility.Visible;
@@ -48,13 +48,25 @@ public sealed partial class MainWindow : Window
     private MediaPlayer? player;
     private MediaSource? videoSource;
     private readonly DispatcherTimer playbackClock = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private readonly VideoSeek videoSeek = new();
     private bool settingPosition;
+    private uint? timelinePointer;
+    private double? timelineDraft;
+    private long timelineInputRevision;
 
     public MainWindow()
     {
         InitializeComponent();
+        InitializeImagePreviewControls();
+        Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelinePointerPressed), true);
+        Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelinePointerEnded), true);
+        Timeline.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TimelinePointerEnded), true);
+        Timeline.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(TimelinePointerCanceled), true);
         SetBrowseMode(browseMode);
         InitializeMediaSort();
+        DetailsList.ContainerContentChanging += MediaMetadataContainerChanging;
+        Filmstrip.ContainerContentChanging += MediaMetadataContainerChanging;
+        Gallery.ContainerContentChanging += MediaMetadataContainerChanging;
         PreviewWorkspace.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(WorkPanePointerPressed), true);
         workMotionSettings.AnimationsEnabledChanged += WorkAnimationsChanged;
         InitializeSourceAlbumStars();
@@ -66,6 +78,9 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(CommitTitleOnOutsideClick), true);
         playbackClock.Tick += (_, _) => UpdateTime();
+        musicClock.Tick += (_, _) => RenderMusic();
+        imageSlideClock.Tick += (_, _) => AdvanceImageSlideshow();
+        ImageSlideSeconds.ValueChanged += SetCustomImageSlideInterval;
         previewCopyTimer.Tick += (_, _) => ResetPreviewCopyFeedback();
         Closed += (_, _) =>
         {
@@ -82,9 +97,16 @@ public sealed partial class MainWindow : Window
             sidebarAnimation?.Stop();
             sidebarAnimation = null;
             previewCopyTimer.Stop();
+            imageSlideClock.Stop();
+            imageControlsClock.Stop();
+            comicPageLoad?.Cancel();
+            ClearComicImages();
             previewGeneration++;
             filmstripGeneration++;
+            ResetMusicPreview();
+            EndMusicSession();
             StopVideo();
+            FinishLibraryBackup();
             catalog?.Dispose();
         };
     }
@@ -92,26 +114,36 @@ public sealed partial class MainWindow : Window
     private Catalog Database => catalog ?? throw new InvalidOperationException("媒体库尚未打开。");
     private Tile? Selection => ActiveMediaBrowser.SelectedItem as Tile;
 
-    private void OpenCatalog(object sender, RoutedEventArgs args)
+    private async void OpenCatalog(object sender, RoutedEventArgs args)
     {
         Root.Loaded -= OpenCatalog;
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var isolated = Environment.GetEnvironmentVariable("IPREVIEW_DATA_DIR");
         try
         {
-            var dataDirectory = Environment.GetEnvironmentVariable("IPREVIEW_DATA_DIR");
-            dataDirectory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iPreview");
+            var dataDirectory = isolated ?? Path.Combine(localAppData, "iPreview");
             catalog = new Catalog(dataDirectory);
             Reload();
             LibraryHomeButton.Focus(FocusState.Programmatic);
             if (catalog.RenameRecoveryNotice is { } warning)
                 ShowNotice("有待恢复的重命名", warning, InfoBarSeverity.Warning);
+            StartLibraryBackupUpdates();
+            if (isolated is null && catalog.CanRestorePortableLibrary &&
+                PicosmicBackup.FindDefaultDatabase(localAppData) is { } oldLibrary)
+                await ShowCompatibilityBackup(oldLibrary, "发现旧版 picosmic 资料库。", picosmic: true);
+        }
+        catch (CatalogCompatibilityException error)
+        {
+            SetBusy(false);
+            await BeginCompatibilityRecovery(error);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             ShowNotice("无法打开媒体库", error.Message);
-            ImportButton.IsEnabled = false;
             AddSourceButton.IsEnabled = false;
             CreateAlbumButton.IsEnabled = false;
             Rescan.IsEnabled = false;
+            SettingsButton.IsEnabled = false;
         }
     }
 
@@ -141,6 +173,7 @@ public sealed partial class MainWindow : Window
         UpdateNavigationSelection();
         ShowItems(selected);
         RefreshSearchTagsFromCatalog();
+        RefreshMusicSessionFromCatalog();
     }
 
     private void UpdateNavigationSelection()
@@ -183,8 +216,8 @@ public sealed partial class MainWindow : Window
             foreach (var favorite in nestedFavorites[source.Id])
             {
                 var path = favorite.RelativePath + "/";
-                var title = current.Source == source.Id && current.Folder == path
-                    ? current.Label : SourceRename.SplitPath(favorite.RelativePath).Leaf;
+                var title = sourceAlbumIndex.DisplayNames.GetValueOrDefault(favorite)
+                    ?? SourceRename.SplitPath(favorite.RelativePath).Leaf;
                 yield return new Navigation(title, Source: source.Id, Folder: path, Help: favorite.RelativePath,
                     Favorite: SidebarFavoriteFor(favorite, title, sidebarFavorites));
             }
@@ -273,7 +306,8 @@ public sealed partial class MainWindow : Window
         var (parent, _) = SourceRename.SplitPath(path.TrimEnd('/'));
         var target = parent.Length == 0
             ? new Navigation(source.Name, Source: source.Id)
-            : new Navigation(SourceRename.SplitPath(parent).Leaf, Source: source.Id, Folder: parent + "/");
+            : new Navigation(sourceAlbumIndex.DisplayNames.GetValueOrDefault(new(source.Id, parent))
+                ?? SourceRename.SplitPath(parent).Leaf, Source: source.Id, Folder: parent + "/");
         NavigateTo(target);
         if (browsingFolders)
             FocusSourceFolder(path);
@@ -331,10 +365,12 @@ public sealed partial class MainWindow : Window
                     ? group.Select(item => item.RelativePath[folder.Length..].Split('/')[0]).Distinct().Count()
                     : group.Count();
                 var key = new SourceAlbumKey(source!.Id, albumPath);
+                var title = sourceAlbumIndex.DisplayNames.GetValueOrDefault(key) ?? group.Key;
+                var music = isCreator ? null : MusicAlbumFrom(title, group, albumPath);
                 IReadOnlyList<Media> cover = isCreator ? [group.First()]
-                    : sourceAlbumIndex.Covers(key, SourceAlbumMembers(key, group));
-                return new Navigation(group.Key, Source: source!.Id, Folder: folder,
-                    Cover: cover, Caption: $"{count} {(isCreator ? "个专辑" : "项")}");
+                    : LibraryCover(key, SourceAlbumMembers(key, group), music);
+                return new Navigation(title, Source: source!.Id, Folder: folder,
+                    Cover: cover, Caption: $"{count} {(isCreator ? "个专辑" : "项")}", Music: music);
             }).ToList();
         SourceFolders.ItemsSource = folders;
         if (SourceFolders.Items.Count > 0)
@@ -375,6 +411,10 @@ public sealed partial class MainWindow : Window
             : $"{tiles.Count} 项";
         var work = WorkAt(current);
         PreviewWorkButton.Visibility = work is null ? Visibility.Collapsed : Visibility.Visible;
+        currentAlbumTrack = browsingFolders || current.Source is null ? null :
+            displayed.Where(item => item.IsAudio && item.ParentRelativePath == (current.Folder ?? "").TrimEnd('/'))
+                .OrderBy(item => item.FileName, MediaSearch.NaturalName).FirstOrDefault();
+        PreviewMusicButton.Visibility = currentAlbumTrack is null ? Visibility.Collapsed : Visibility.Visible;
         if (VisibleSource is { } visibleSource)
             CountLabel.Text = (work is null ? MediaFiles.Display(visibleSource.Layout) : "视频作品") + " · " + CountLabel.Text;
         if (current.Source is long source && !sources[source].Available)
@@ -386,7 +426,7 @@ public sealed partial class MainWindow : Window
         SelectAlbumMembersButton.Visibility = AlbumPickerButton.Visibility;
         EmptyAlbumPicker.Visibility = isEmptyAlbum ? Visibility.Visible : Visibility.Collapsed;
         EmptyLabel.Text = sources.Count == 0
-                ? "导入文件夹后，图片和视频会显示在这里。" : "此处没有媒体项目。";
+                ? "导入文件夹后，媒体会显示在这里。" : "此处没有媒体项目。";
         if (browsingFolders)
             EmptyLabel.Text = choosingCreator ? "没有已索引的创作者。" : "没有已索引的专辑。";
         var visibleItemCount = browsingFolders ? SourceFolders.Items.Count : tiles.Count;
@@ -529,8 +569,8 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool value)
     {
         busy = value;
-        ImportButton.IsEnabled = !value && catalog is not null;
-        AddSourceButton.IsEnabled = ImportButton.IsEnabled;
+        AddSourceButton.IsEnabled = !value && catalog is not null;
+        SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
         CreateAlbumButton.IsEnabled = !value && catalog is not null;
         DeleteAlbumButton.IsEnabled = !value && catalog is not null;
         ManageAlbumTags.IsEnabled = !value && catalog is not null;
@@ -671,9 +711,12 @@ public sealed partial class MainWindow : Window
             return;
         try
         {
-            var thumbnail = tile.Media.IsVideo
-                ? await DecodeVideoThumbnail(tile.Media)
-                : await DecodeImage(tile.Media, 320, false);
+            var thumbnail = tile.Media.Kind switch
+            {
+                MediaKind.Audio => await (tile.MusicArtworkRequest ??= ReadTrackMusicCover(tile.Media, 320)),
+                MediaKind.Video => await DecodeVideoThumbnail(tile.Media),
+                _ => await DecodeImage(tile.Media, 320, false)
+            };
             if (image.IsLoaded && ReferenceEquals(tile, image.DataContext))
                 image.Source = thumbnail;
         }
@@ -784,7 +827,7 @@ public sealed partial class MainWindow : Window
         LibraryView.IsHitTestVisible = false;
         LibraryHost.IsEnabled = false;
         ShowPreview(selectedIndex, poster ?? thumbnail?.Image);
-        if (!work)
+        if (!work && musicPreview is null)
             AnimatePreview(thumbnail, opening: true, complete: null);
         if (!PreviewCanvas.Focus(FocusState.Programmatic))
             DispatcherQueue.TryEnqueue(() => PreviewCanvas.Focus(FocusState.Programmatic));
@@ -798,16 +841,20 @@ public sealed partial class MainWindow : Window
     {
         if (previewClosing || PreviewOverlay.Visibility != Visibility.Visible)
             return;
+        SetImageSlideState(ImageSlideState.Stopped);
         if (previewMoving)
         {
             afterPreviewMotion = ClosePreview;
             return;
         }
         previewClosing = true;
+        comicPageLoad?.Cancel();
         StopNativeVideoVerification();
         previewSort.Cancel();
         ResetPreviewCopyFeedback();
-        var selectedId = previewTiles[previewIndex].Media.Id;
+        RestoreSettledComicFrame();
+        var selectedId = (musicPreview is null ? null : musicTrack?.Id) ??
+            comicDisplayed?.ActivePage ?? previewTiles[previewIndex].Media.Id;
         if (player?.PlaybackSession.CanPause == true)
             player.Pause();
         if (fallbackVideo?.State == LibVlcNative.State.Playing)
@@ -815,7 +862,7 @@ public sealed partial class MainWindow : Window
         if (!searchOpen && videoWorkSession is null)
         {
             var browser = ActiveMediaBrowser;
-            var selected = tiles.FirstOrDefault(tile => tile.Media.Id == selectedId) ?? tiles.FirstOrDefault();
+            var selected = tiles.FirstOrDefault(tile => tile.Media.Id == selectedId) ?? Selection ?? tiles.FirstOrDefault();
             browser.SelectedItem = selected;
             if (selected is not null)
             {
@@ -823,7 +870,7 @@ public sealed partial class MainWindow : Window
                 browser.UpdateLayout();
             }
         }
-        if (BrowsingVideoWork)
+        if (BrowsingVideoWork || musicPreview is not null)
             FinishClosePreview(selectedId);
         else
             AnimatePreview(ThumbnailOf(selectedId), opening: false, complete: () => FinishClosePreview(selectedId));
@@ -840,12 +887,18 @@ public sealed partial class MainWindow : Window
         if (videoWorkSession is null)
             LibraryHost.IsEnabled = true;
         StopVideo();
+        ResetMusicPreview();
         if (!RestoreVideoWorkAfterMediaPreview() && !RestoreSearchAfterPreview(selectedId))
         {
             FocusSelectedMedia();
             LibraryView.IsHitTestVisible = true;
         }
         MainImage.Source = null;
+        ResetImagePreview();
+        comicCoverSingle = true;
+        ComicCoverToggle.IsChecked = true;
+        ComicCoverLabel.Text = "首页单页";
+        ImageSlideSeconds.Value = 2;
         NeighborLeft.Source = NeighborRight.Source = NeighborTop.Source = NeighborBottom.Source = null;
         previewClosing = false;
     }
@@ -858,7 +911,7 @@ public sealed partial class MainWindow : Window
         var tile = previewTiles[previewIndex];
         ResetPreviewCopyFeedback();
         var content = new DataPackage();
-        content.SetText(tile.FileName);
+        content.SetText(musicPreview is not null && musicTrack is { } track ? track.FileName : tile.FileName);
         args.Handled = true;
         if (!Clipboard.SetContentWithOptions(content, null))
         {
@@ -877,8 +930,9 @@ public sealed partial class MainWindow : Window
             PreviewHint.Text = "剪贴板正忙，请双击文件名重试。";
             return;
         }
-        SetPreviewVideoLock(previewVideoLocked);
-        if (!tile.Media.IsVideo)
+        if (musicPreview is null)
+            SetPreviewVideoLock(previewVideoLocked);
+        if (tile.Media.IsImage)
         {
             PreviewTitle.Visibility = Visibility.Collapsed;
             PreviewCopyFeedback.Visibility = Visibility.Visible;
@@ -896,6 +950,7 @@ public sealed partial class MainWindow : Window
 
     private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        RenewImageControls();
         if (BrowsingVideoWork)
         {
             WorkWorkspaceKeyDown(args);
@@ -908,7 +963,7 @@ public sealed partial class MainWindow : Window
                 ClosePreview();
             return;
         }
-        if (previewIndex < 0 || previewClosing)
+        if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args))
             return;
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
         if (args.Key == VirtualKey.Enter && VideoControls.Visibility == Visibility.Visible)
@@ -956,20 +1011,29 @@ public sealed partial class MainWindow : Window
         MovePreview(arrow);
     }
 
-    private async void ShowPreview(int index, BitmapImage? poster)
+    private async void ShowPreview(int index, BitmapImage? poster, bool? turningForward = null)
     {
         previewIndex = index;
         var generation = ++previewGeneration;
         StopVideo();
         var tile = previewTiles[index];
+        if (tile.Media.IsAudio)
+        {
+            ResetPreviewCopyFeedback();
+            ShowMusicTrack(tile.Media);
+            return;
+        }
+        ResetMusicPreview();
+        var imagePreview = tile.Media.IsImage && !BrowsingVideoWork;
+        var spread = PrepareImagePreview(imagePreview);
         ResetPreviewCopyFeedback();
         PreviewTitle.Text = tile.FileName;
-        IndexLabel.Text = $"{index + 1} / {previewTiles.Count}";
+        UpdateImagePreviewIndex(spread);
         PreviewError.Visibility = Visibility.Collapsed;
         // Hold the last usable frame while the current item is being decoded.
-        if (poster is not null)
+        if (poster is not null && spread is null)
             SetPreviewImage(poster, generation);
-        MainImage.Visibility = Visibility.Visible;
+        MainImage.Visibility = ComicPages.Visibility == Visibility.Collapsed ? Visibility.Visible : Visibility.Collapsed;
         VideoSurface.Visibility = Visibility.Collapsed;
         PlayPause.IsEnabled = false;
         SetPreviewSeekEnabled(false);
@@ -987,6 +1051,12 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
+            if (spread is { } spreadToShow)
+            {
+                await LoadComicSpread(spreadToShow, turningForward, generation);
+                return;
+            }
+
             var image = await DecodeImage(tile.Media, 0, true, (_, error) =>
             {
                 if (CanUpdatePreview(generation))
@@ -1000,6 +1070,14 @@ public sealed partial class MainWindow : Window
             if (CanUpdatePreview(generation))
                 ShowPreviewError(tile.Media.IsVideo ? "无法打开此视频。" : "无法解码此图片。", error.Message);
         }
+        finally
+        {
+            if (imagePreview && CanUpdatePreview(generation))
+            {
+                imageSlideReady = true;
+                RestartImageSlideClock();
+            }
+        }
     }
 
     private bool CanUpdatePreview(int generation) => generation == previewGeneration && !previewClosing;
@@ -1008,6 +1086,8 @@ public sealed partial class MainWindow : Window
     {
         MainImage.Source = image;
         previewImageGeneration = generation;
+        MainImage.Visibility = Visibility.Visible;
+        ClearComicImages();
     }
 
     private async void LoadNeighbor(Image image, BrowseDirection direction, int generation)
@@ -1018,6 +1098,8 @@ public sealed partial class MainWindow : Window
         try
         {
             var media = previewTiles[index].Media;
+            if (media.IsAudio)
+                return;
             var bitmap = media.IsVideo ? await DecodeVideoThumbnail(media) : await DecodeImage(media, 24, false);
             if (generation == previewNeighborGeneration && !previewClosing && previewIndex >= 0)
                 image.Source = bitmap;
@@ -1025,21 +1107,24 @@ public sealed partial class MainWindow : Window
         catch (Exception error) when (MediaFailure(error)) { }
     }
 
-    private void StartVideo(StorageFile file, Media media, int generation)
+    private void StartMedia(StorageFile file, Media media, int generation)
     {
         var mediaPlayer = new MediaPlayer();
         player = mediaPlayer;
-        var canFallback = LibVlcVideoPlayback.Supports(media.RelativePath);
+        var canFallback = media.IsVideo && LibVlcVideoPlayback.Supports(media.RelativePath);
         mediaPlayer.CommandManager.IsEnabled = false;
         mediaPlayer.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (!CanUpdatePreview(generation) || !ReferenceEquals(player, mediaPlayer))
                 return;
-            if (canFallback)
-                awaitingNativeVideo = (media, generation);
-            MainImage.Visibility = Visibility.Collapsed;
-            if (previewImageGeneration != generation)
-                VideoSurface.PosterSource = null;
+            if (media.IsVideo)
+            {
+                if (canFallback)
+                    awaitingNativeVideo = (media, generation);
+                MainImage.Visibility = Visibility.Collapsed;
+                if (previewImageGeneration != generation)
+                    VideoSurface.PosterSource = null;
+            }
             PlayPause.IsEnabled = true;
             UpdateTime();
         });
@@ -1048,8 +1133,9 @@ public sealed partial class MainWindow : Window
             var message = details.ErrorMessage;
             DispatcherQueue.TryEnqueue(async () =>
             {
-                if (CanUpdatePreview(generation) && ReferenceEquals(player, mediaPlayer))
-                    await RecoverSystemVideo(media, generation, "系统无法播放此视频。", message);
+                if (!CanUpdatePreview(generation) || !ReferenceEquals(player, mediaPlayer))
+                    return;
+                await RecoverSystemVideo(media, generation, "系统无法播放此视频。", message);
             });
         };
 
@@ -1062,9 +1148,12 @@ public sealed partial class MainWindow : Window
             });
         }
 
-        VideoSurface.PosterSource = MainImage.Source;
-        VideoSurface.SetMediaPlayer(mediaPlayer);
-        VideoSurface.Visibility = Visibility.Visible;
+        if (media.IsVideo)
+        {
+            VideoSurface.PosterSource = MainImage.Source;
+            VideoSurface.SetMediaPlayer(mediaPlayer);
+            VideoSurface.Visibility = Visibility.Visible;
+        }
         videoSource = MediaSource.CreateFromStorageFile(file);
         mediaPlayer.Source = videoSource;
         mediaPlayer.Play();
@@ -1076,6 +1165,10 @@ public sealed partial class MainWindow : Window
     private void StopVideo()
     {
         playbackClock.Stop();
+        videoSeek.Reset();
+        timelinePointer = null;
+        timelineDraft = null;
+        timelineInputRevision++;
         awaitingNativeVideo = null;
         nativePausedByUser = false;
         deferredNativeVideoRecovery = null;
@@ -1107,6 +1200,7 @@ public sealed partial class MainWindow : Window
     private void ShowPreviewError(string title, string detail)
     {
         StopVideo();
+        ClearComicImages();
         MainImage.Visibility = Visibility.Collapsed;
         VideoSurface.Visibility = Visibility.Collapsed;
         PlayPause.IsEnabled = false;
@@ -1140,18 +1234,30 @@ public sealed partial class MainWindow : Window
 
     private void UpdateVideoTime(TimeSpan position, TimeSpan duration, bool canSeek, bool isPlaying)
     {
-        SetPreviewSeekEnabled(canSeek && duration > TimeSpan.Zero);
-        settingPosition = true;
-        Timeline.Maximum = Math.Max(1, duration.TotalSeconds);
-        Timeline.Value = Math.Max(0, Math.Min(position.TotalSeconds, Timeline.Maximum));
-        settingPosition = false;
-        TimeLabel.Text = FormatTime(position);
-        DurationLabel.Text = FormatTime(duration);
+        var enabled = canSeek && duration > TimeSpan.Zero;
+        SetPreviewSeekEnabled(enabled);
+        if (enabled && videoSeek.Observe(position.TotalSeconds, SeekClock, isPlaying) is double next)
+            SubmitVideoSeek(next);
+        var seconds = timelineDraft ?? (timelinePointer is null ? videoSeek.Target ?? position.TotalSeconds : Timeline.Value);
+        DisplayVideoTime(seconds, duration);
         PlayPause.Content = isPlaying ? "暂停" : "播放";
     }
 
+    private void DisplayVideoTime(double seconds, TimeSpan duration)
+    {
+        var shown = Math.Clamp(seconds, 0, duration.TotalSeconds);
+        settingPosition = true;
+        Timeline.Maximum = duration > TimeSpan.Zero ? duration.TotalSeconds : 1;
+        Timeline.Value = shown;
+        settingPosition = false;
+        TimeLabel.Text = FormatTime(TimeSpan.FromSeconds(shown));
+        DurationLabel.Text = FormatTime(duration);
+    }
+
     private static string FormatTime(TimeSpan time) =>
-        time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
+        time.TotalHours >= 1
+            ? FormattableString.Invariant($"{(long)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}")
+            : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
 
     private const int VideoSeekInterval = 15;
 
@@ -1162,10 +1268,10 @@ public sealed partial class MainWindow : Window
 
     private void MovePreview(BrowseDirection direction)
     {
-        if (previewIndex < 0 || previewVideoLocked || previewMoving || previewClosing ||
-            previewLayout.NeighborOf(previewIndex, previewTiles.Count, direction) is not int next)
+        if (previewIndex < 0 || previewVideoLocked || musicLocked || previewMoving || previewClosing ||
+            PreviewDestination(direction) is not int next)
             return;
-        ShowPreview(next, ThumbnailOf(previewTiles[next].Media.Id)?.Image);
+        ShowPreview(next, ThumbnailOf(previewTiles[next].Media.Id)?.Image, next > previewIndex);
         PreviewCanvas.Focus(FocusState.Programmatic);
     }
 
@@ -1197,7 +1303,7 @@ public sealed partial class MainWindow : Window
                 : "";
             return;
         }
-        var navigation = previewLayout.Mode switch
+        var navigation = ComicReadingActive ? "← / → 翻页" : previewLayout.Mode switch
         {
             BrowseMode.List => "↑ / ↓ 切换媒体",
             BrowseMode.Gallery => "← / → 切换媒体",
@@ -1209,6 +1315,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdatePreviewNavigation()
     {
+        var spread = CurrentComicSpread;
         UpdateDirection(PreviewLeft, NeighborLeft, BrowseDirection.Left);
         UpdateDirection(PreviewRight, NeighborRight, BrowseDirection.Right);
         UpdateDirection(PreviewUp, NeighborTop, BrowseDirection.Up);
@@ -1216,9 +1323,9 @@ public sealed partial class MainWindow : Window
 
         void UpdateDirection(Button button, Image neighbor, BrowseDirection direction)
         {
-            var available = !previewVideoLocked &&
-                previewLayout.NeighborOf(previewIndex, previewTiles.Count, direction) is not null;
-            button.Visibility = neighbor.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            var available = !musicLocked && !previewVideoLocked && PreviewDestination(direction, spread) is not null;
+            button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            neighbor.Visibility = available && musicPreview is null && spread is null ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -1253,35 +1360,102 @@ public sealed partial class MainWindow : Window
         UpdateTime();
     }
 
-    private void SetPreviewSeekEnabled(bool enabled) => VideoBack.IsEnabled = VideoForward.IsEnabled = Timeline.IsEnabled = enabled;
+    private void SetPreviewSeekEnabled(bool enabled)
+    {
+        Timeline.IsEnabled = enabled;
+        VideoBack.IsEnabled = VideoForward.IsEnabled = enabled;
+    }
 
     private void SeekVideoBack(object sender, RoutedEventArgs args) => SeekVideoBy(-VideoSeekInterval);
+
     private void SeekVideoForward(object sender, RoutedEventArgs args) => SeekVideoBy(VideoSeekInterval);
 
     private void SeekVideoBy(int seconds)
     {
         var position = fallbackVideo?.Position ?? player?.PlaybackSession.Position;
         if (position is { } current)
-            SeekVideoTo(current.TotalSeconds + seconds);
+            SeekVideoTo((timelineDraft ?? videoSeek.Target ?? current.TotalSeconds) + seconds);
     }
 
     private void Seek(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs args)
     {
-        if (!settingPosition)
-            SeekVideoTo(args.NewValue);
+        if (settingPosition || !Timeline.IsEnabled)
+            return;
+
+        timelineDraft = args.NewValue;
+        TimeLabel.Text = FormatTime(TimeSpan.FromSeconds(args.NewValue));
+        if (timelinePointer is null)
+            QueueTimelineSeek();
+    }
+
+    private void TimelinePointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (Timeline.IsEnabled && args.GetCurrentPoint(Timeline).Properties.IsLeftButtonPressed)
+            timelinePointer = args.Pointer.PointerId;
+    }
+
+    private void TimelinePointerEnded(object sender, PointerRoutedEventArgs args)
+    {
+        if (timelinePointer != args.Pointer.PointerId)
+            return;
+
+        timelinePointer = null;
+        QueueTimelineSeek();
+    }
+
+    private void TimelinePointerCanceled(object sender, PointerRoutedEventArgs args)
+    {
+        if (timelinePointer != args.Pointer.PointerId)
+            return;
+
+        timelinePointer = null;
+        timelineDraft = null;
+        timelineInputRevision++;
+    }
+
+    private void QueueTimelineSeek()
+    {
+        // A native slider can change value before its pressed or released event bubbles here.
+        var revision = ++timelineInputRevision;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (revision == timelineInputRevision && timelinePointer is null && timelineDraft is double target)
+            {
+                timelineDraft = null;
+                SeekVideoTo(target);
+            }
+        });
     }
 
     private void SeekVideoTo(double seconds)
     {
+        if (!Timeline.IsEnabled)
+            return;
+
+        var duration = fallbackVideo?.Duration ?? player?.PlaybackSession.NaturalDuration ?? TimeSpan.Zero;
+        if (duration <= TimeSpan.Zero)
+            return;
+
+        timelineDraft = null;
+        timelineInputRevision++;
+        var target = Math.Clamp(seconds, 0, duration.TotalSeconds);
+        DisplayVideoTime(target, duration);
+        if (videoSeek.RequestPosition(target, SeekClock) is double first)
+            SubmitVideoSeek(first);
+    }
+
+    private static double SeekClock => Environment.TickCount64 / 1000.0;
+
+    private void SubmitVideoSeek(double seconds)
+    {
+        var position = TimeSpan.FromSeconds(seconds);
         if (fallbackVideo is { } fallback)
         {
-            var duration = fallback.Duration;
-            if (fallback.CanSeek && duration > TimeSpan.Zero)
-                fallback.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, duration.TotalSeconds)));
-            return;
+            fallback.Seek(position);
         }
-        if (player?.PlaybackSession is not { CanSeek: true } session || session.NaturalDuration <= TimeSpan.Zero)
-            return;
-        session.Position = TimeSpan.FromSeconds(Math.Clamp(seconds, 0, session.NaturalDuration.TotalSeconds));
+        else if (player is { } native)
+        {
+            native.PlaybackSession.Position = position;
+        }
     }
 }

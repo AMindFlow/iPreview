@@ -14,8 +14,7 @@ struct VideoWorkWorkspace: View {
     @ViewState private var selectedAlbum: Int
     @ViewState private var selectedPhoto: Int64?
     @ViewState private var sort = MediaSort()
-    @ViewState private var scrubPosition: Double?
-    @ViewState private var scrubbing = false
+    @ViewState private var timelineKeyboardFocus = false
     @FocusState private var focus: Control?
 
     private enum Pane { case video, photos }
@@ -50,6 +49,7 @@ struct VideoWorkWorkspace: View {
                     handle(event, photos: photos, position: position)
                 } onClick: { left in
                     pane = left ? .video : .photos
+                    timelineKeyboardFocus = false
                 }
                 .allowsHitTesting(false)
             }
@@ -84,49 +84,11 @@ struct VideoWorkWorkspace: View {
             .focused($focus, equals: .video)
             .onTapGesture { focus = .video }
 
-            videoTimeline
+            VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 8,
+                          showsKeyboardFocus: $timelineKeyboardFocus)
             videoButtons
         }
         .accessibilityIdentifier("video-work-player")
-    }
-
-    private var videoTimeline: some View {
-        let elapsed = videoTimeLabel(scrubPosition ?? video.elapsed)
-        let duration = videoTimeLabel(video.duration)
-        return HStack(spacing: 8) {
-            Text(elapsed)
-                .monospacedDigit()
-                .accessibilityLabel("播放位置 \(elapsed)")
-            Slider(value: Binding(
-                get: { min(scrubPosition ?? video.elapsed, max(video.duration, 1)) },
-                set: { seconds in
-                    if scrubbing {
-                        scrubPosition = seconds
-                    } else {
-                        video.seek(seconds)
-                    }
-                }
-            ), in: 0...max(video.duration, 1), onEditingChanged: { editing in
-                scrubbing = editing
-                if !editing {
-                    focus = .timeline
-                    if let scrubPosition {
-                        video.seek(scrubPosition)
-                        self.scrubPosition = nil
-                    }
-                }
-            })
-            .labelsHidden()
-            .controlSize(.small)
-            .accessibilityLabel("视频进度")
-            .disabled(!canSeek)
-            .focusable(canSeek, interactions: .edit)
-            .focused($focus, equals: .timeline)
-            Text(duration)
-                .monospacedDigit()
-                .accessibilityLabel("总时长 \(duration)")
-        }
-        .font(.caption)
     }
 
     private var videoButtons: some View {
@@ -244,11 +206,15 @@ struct VideoWorkWorkspace: View {
             case kVK_Space:
                 if !event.isARepeat { video.toggle() }
             case kVK_DownArrow:
-                if focus == .video && canSeek { focus = .timeline }
+                if focus == .video && canSeek {
+                    focus = .timeline
+                    timelineKeyboardFocus = true
+                }
             case kVK_UpArrow:
                 if focus == .timeline { focus = .video }
             case kVK_LeftArrow, kVK_RightArrow:
                 if canSeek {
+                    timelineKeyboardFocus = focus == .timeline
                     let step = focus == .timeline ? 0.25 : 15.0
                     video.seek(video.elapsed + (key == kVK_LeftArrow ? -step : step))
                 }

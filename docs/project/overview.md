@@ -1,6 +1,6 @@
 # iPreview 项目概览
 
-iPreview 是 picosmic 的原生升级，用专辑组织本地图片、视频和音频，并提供类似 macOS「快速查看」的预览体验。首版已在 macOS 和 Windows 交付图片及基础视频功能，音频与 iOS 的后续范围见[完整需求](requirements.md)。
+iPreview 是 picosmic 的原生升级，用专辑组织本地图片、视频和音频，并提供类似 macOS「快速查看」的预览体验。macOS 和 Windows 桌面版涵盖图片、视频和本地音乐专辑。版本进展见[当前状态](current-state.md)，iOS 的后续范围见[完整需求](requirements.md)。
 
 | 平台 | 最低要求 | 技术栈 |
 | --- | --- | --- |

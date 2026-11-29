@@ -160,7 +160,7 @@ struct MediaListRow: View {
     private var kind: String {
         let suffix = URL(fileURLWithPath: media.name).pathExtension.uppercased()
         let format = suffix == "JPG" ? "JPEG" : suffix
-        return "\(format) \(media.kind == .video ? "视频" : "图像")"
+        return "\(format) \(media.kind.title)"
     }
 }
 
@@ -176,21 +176,35 @@ struct MediaSelectionMark: View {
 }
 
 struct InlineGalleryImage: View {
+    private struct Load: Equatable {
+        let media: Media
+        let revision: Int
+    }
+
+    private struct Artwork {
+        let request: Load
+        let image: CGImage?
+    }
+
     let media: Media
     let revision: Int
-    @ViewState private var image: CGImage?
-    @ViewState private var loaded = false
+    @ViewState private var artwork: Artwork?
 
     var body: some View {
+        let request = Load(media: media, revision: revision)
+        let current = artwork?.request == request
+        let displayImage = current || (media.kind != .audio && artwork?.request.media.kind != .audio)
         GeometryReader { geometry in
             Group {
-                if let image {
+                if displayImage, let image = artwork?.image {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFit()
-                } else if loaded {
+                } else if media.kind == .audio, media.isAvailable {
+                    AudioAlbumArtwork(image: nil)
+                } else if current {
                     Label(media.isAvailable ? "无法显示媒体" : "媒体不可用",
-                          systemImage: media.kind == .video ? "film" : "photo")
+                          systemImage: media.kind.icon)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 } else {
@@ -201,15 +215,17 @@ struct InlineGalleryImage: View {
         }
         .background(Color.libraryInk.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityLabel(media.name)
-        .task(id: revision) {
-            image = nil
-            loaded = false
-            let decoded = await Task.detached(priority: .utility) {
+        .task(id: request) {
+            let load = Task.detached(priority: .utility) {
                 await MediaImages.thumbnail(for: media, limit: 1600)
-            }.value
+            }
+            let decoded = await withTaskCancellationHandler {
+                await load.value
+            } onCancel: {
+                load.cancel()
+            }
             guard !Task.isCancelled else { return }
-            image = decoded
-            loaded = true
+            artwork = Artwork(request: request, image: decoded)
         }
     }
 }

@@ -7,6 +7,11 @@ import iPreviewCore
 struct CatalogChecks {
     static func main() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments == ["--check-portable-backup"] {
+            try await checkPortableBackup()
+            print("iPreview macOS portable backup checks passed")
+            return
+        }
         if !arguments.isEmpty {
             try verify(arguments.count == 2)
             let url = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -31,6 +36,8 @@ struct CatalogChecks {
             return
         }
 
+        try checkPhotoSpreads()
+        try checkVideoSeek()
         try checkLayouts()
         try checkUnreadableWorkLookahead()
         try await checkMediaSort()
@@ -41,6 +48,10 @@ struct CatalogChecks {
         try await checkLegacyWorkRolesWithExtraPictures()
         try await checkLegacyWorkAlbumOrganization()
         try await checkVideoFormats()
+        try await checkAudioCatalogUpgrade()
+        try checkBackupIntervals()
+        try checkCatalogCompatibilityBackup()
+        try await checkPortableBackup()
         try await checkPersistence()
         try await checkSourceAlbumOrganization()
         try await checkOrderingAndBatchReferenceRemoval()
@@ -52,6 +63,120 @@ struct CatalogChecks {
         try await checkStaleFolderAnchor()
         try await checkRenameRecovery()
         print("iPreview macOS catalog checks passed")
+    }
+
+    static func checkBackupIntervals() throws {
+        let formatter = ISO8601DateFormatter()
+        func time(_ value: String) -> Date { formatter.date(from: value)! }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+
+        let hour = LibraryBackupInterval.hour
+        let spring = hour.next(after: time("2026-03-08T01:30:00-05:00"), monthlyAnchorDay: nil, calendar: calendar)
+        let autumn = hour.next(after: time("2026-11-01T01:30:00-04:00"), monthlyAnchorDay: nil, calendar: calendar)
+        try verify(spring == time("2026-03-08T03:30:00-04:00"))
+        try verify(autumn == time("2026-11-01T01:30:00-05:00"))
+
+        for (last, elapsedHour, elapsedDay, localDay) in [
+            ("2026-03-07T23:30:00-05:00", "2026-03-08T00:30:00-05:00",
+             "2026-03-09T00:30:00-04:00", "2026-03-08T23:30:00-04:00"),
+            ("2026-10-31T23:30:00-04:00", "2026-11-01T00:30:00-04:00",
+             "2026-11-01T22:30:00-05:00", "2026-11-01T23:30:00-05:00"),
+        ] {
+            try verify(LibraryBackupInterval.hour.next(after: time(last), monthlyAnchorDay: nil, calendar: calendar) == time(elapsedHour))
+            try verify(LibraryBackupInterval.twentyFourHours.next(after: time(last), monthlyAnchorDay: nil, calendar: calendar) == time(elapsedDay))
+            try verify(LibraryBackupInterval.day.next(after: time(last), monthlyAnchorDay: nil, calendar: calendar) == time(localDay))
+        }
+
+        let month = LibraryBackupInterval.month
+        for (january, february, march) in [
+            ("2026-01-31T10:00:00-05:00", "2026-02-28T10:00:00-05:00", "2026-03-31T10:00:00-04:00"),
+            ("2024-01-31T10:00:00-05:00", "2024-02-29T10:00:00-05:00", "2024-03-31T10:00:00-04:00"),
+        ] {
+            let winter = month.next(after: time(january), monthlyAnchorDay: 31, calendar: calendar)
+            try verify(winter == time(february))
+            try verify(month.next(after: winter, monthlyAnchorDay: 31, calendar: calendar) == time(march))
+        }
+    }
+
+    private static func checkVideoSeek() throws {
+        var seek = VideoSeek()
+        let first = try required(seek.request(54, at: 1))
+        try verify(seek.observe(6, at: 1.125, playing: true) == nil && seek.target == 54)
+        try verify(seek.request(12, at: 1.17) == nil && seek.target == 12)
+        try verify(seek.request(21, at: 1.2) == nil && seek.target == 21)
+        let latest = try required(seek.observe(54.2, at: 1.3, playing: true))
+        try verify(latest.seconds == 21 && seek.target == 21)
+        try verify(seek.complete(first, at: 1.33) == nil && seek.target == 21)
+        try verify(seek.observe(54.3, at: 1.4, playing: true) == nil && seek.target == 21)
+        try verify(seek.observe(21, at: 1.5, playing: false) == nil && seek.target == nil)
+
+        _ = seek.request(21.25, at: 2)
+        try verify(seek.observe(21, at: 2.1, playing: false) == nil && seek.target == 21.25)
+        try verify(seek.observe(21.25, at: 2.2, playing: false) == nil && seek.target == nil)
+
+        let tail = try required(seek.request(60, at: 3))
+        try verify(seek.observe(21, at: 3.2, playing: false) == nil && seek.target == 60)
+        try verify(seek.observe(60, at: 3.3, playing: false) == nil && seek.target == nil)
+        seek.reset()
+        _ = seek.request(7, at: 4)
+        try verify(seek.complete(tail, at: 4.1) == nil && seek.target == 7)
+        try verify(seek.observe(60, at: 5.6, playing: false) == nil && seek.target == nil)
+    }
+
+    static func checkCatalogCompatibilityBackup() throws {
+        let manager = FileManager.default
+        let fixtures = try Fixtures()
+        try manager.createDirectory(at: fixtures.databaseDirectory, withIntermediateDirectories: true)
+        let source = Catalog.catalogFile(in: fixtures.databaseDirectory)
+        var connection: OpaquePointer?
+        try verify(sqlite3_open(source.path, &connection) == SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        for version in [0, 5, 7, 99] {
+            try verify(sqlite3_exec(connection, """
+                CREATE TABLE IF NOT EXISTS old_schema (name TEXT);
+                PRAGMA user_version = \(version);
+                """, nil, nil, nil) == SQLITE_OK)
+            let original = try Data(contentsOf: source)
+            let originalTime = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            try expectError(CatalogCompatibilityError.self) { try Catalog(directory: fixtures.databaseDirectory) }
+            let current = try Data(contentsOf: source)
+            let currentTime = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            try verify(current == original && currentTime == originalTime)
+        }
+
+        try verify(sqlite3_exec(connection, """
+            PRAGMA journal_mode = WAL;
+            PRAGMA wal_autocheckpoint = 0;
+            INSERT INTO old_schema VALUES ('WAL-only record');
+            """, nil, nil, nil) == SQLITE_OK)
+        let original = try Data(contentsOf: source)
+        let target = fixtures.directory("backup.sqlite3")
+        try Catalog.saveCompatibilityBackup(from: source, to: target)
+
+        var backup: OpaquePointer?
+        try verify(sqlite3_open_v2(target.path, &backup, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+        defer { sqlite3_close(backup) }
+        var statement: OpaquePointer?
+        try verify(sqlite3_prepare_v2(backup, "SELECT count(*) FROM old_schema WHERE name = 'WAL-only record'",
+                                      -1, &statement, nil) == SQLITE_OK)
+        defer { sqlite3_finalize(statement) }
+        try verify(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1)
+        let current = try Data(contentsOf: source)
+        try verify(current == original)
+        try expectError(CocoaError.self) { try Catalog.saveCompatibilityBackup(from: source, to: target) }
+
+        let broken = fixtures.directory("broken.sqlite3")
+        try Data("not SQLite".utf8).write(to: broken)
+        let failedTarget = fixtures.directory("broken-export.sqlite3")
+        do {
+            try Catalog.saveCompatibilityBackup(from: broken, to: failedTarget)
+            throw CheckFailure(location: "backup of a damaged database succeeded")
+        } catch is CheckFailure {
+            throw CheckFailure(location: "backup of a damaged database succeeded")
+        } catch {
+            try verify(!manager.fileExists(atPath: failedTarget.path))
+        }
     }
 
     static func checkLegacyVideoWorkRescan() async throws {
@@ -350,6 +475,69 @@ struct CatalogChecks {
         }
     }
 
+    static func checkAudioCatalogUpgrade() async throws {
+        let fixtures = try Fixtures()
+        let sourceURL = fixtures.directory("Source")
+        let tracks = ["Music/1.MP3", "Music/2.m4a", "Music/3.FLAC", "Music/10.wav"]
+        let workFiles = ["Work/video.mp4", "Work/官方样张.jpg", "Work/pictures/1.png", "Work/sidecar.wav"]
+        let paths = tracks + workFiles + ["Music/2.jpg", "Work/pictures/cue.mp3"]
+        for path in paths { try fixtures.file("Source/" + path) }
+
+        let root = sourceURL.path.replacingOccurrences(of: "'", with: "''")
+        let migrations = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../shared/migrations").standardizedFileURL
+        try FileManager.default.createDirectory(at: fixtures.databaseDirectory, withIntermediateDirectories: true)
+        try Data().write(to: fixtures.databaseDirectory.appendingPathComponent("catalog.sqlite3"))
+        for migration in ["001-initial.sql", "002-pending-rename.sql", "003-album-organization.sql",
+                          "004-video-works.sql", "005-source-media-identities.sql"] {
+            try fixtures.sql(String(contentsOf: migrations.appendingPathComponent(migration), encoding: .utf8))
+        }
+        try fixtures.sql("""
+            INSERT INTO sources (id, path, layout) VALUES (4, '\(root)', 'creator');
+            INSERT INTO media VALUES (8, 4, 'Work/video.mp4', 'video', 1),
+                (9, 4, 'Work/官方样张.jpg', 'image', 1), (10, 4, 'Work/pictures/1.png', 'image', 1),
+                (11, 4, 'Work/Offline.png', 'image', 0);
+            UPDATE catalog_identity_sequence SET last_id = 50 WHERE entity = 'media';
+            INSERT INTO albums (id, name) VALUES (20, '旧合集');
+            INSERT INTO album_media VALUES (20, 8, 1), (20, 10, 0);
+            INSERT INTO source_album_organization VALUES (30, 4, 'Work', 1, 7);
+            INSERT INTO tags (id, name, normalized_name) VALUES (31, '旧标签', '旧标签');
+            INSERT INTO source_album_tags VALUES (30, 31);
+            INSERT INTO source_album_cover_media VALUES (30, 9, 0), (30, 10, 1);
+            INSERT INTO video_works VALUES (8, 'compact');
+            INSERT INTO video_work_images VALUES (8, 9, 'sample', 0, 0), (8, 10, 'photo', 0, 0);
+            """)
+        let oldVersion = try fixtures.scalar("PRAGMA user_version")
+        try verify(oldVersion == 5)
+
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let newVersion = try fixtures.scalar("PRAGMA user_version")
+        try verify(newVersion == 7)
+        let migrated = try await catalog.snapshot()
+        let source = try required(migrated.sources.first)
+        let work = try required(migrated.videoWorks.first)
+        let albumKey = SourceAlbumKey(sourceID: source.id, relativePath: "Work")
+        let album = try await catalog.sourceAlbumOrganization(for: albumKey)
+        try verify(source.id == 4 && source.layout == .creator)
+        try verify(migrated.media.map(\.id).sorted() == [8, 9, 10, 11])
+        try verify(migrated.media.first { $0.id == 11 }?.isAvailable == false)
+        try verify(migrated.albums.first?.mediaIDs == [10, 8])
+        try verify(album.favorite && album.ratingHalf == 7 && album.tags.map(\.id) == [31] &&
+                   album.configuredCoverIDs == [9, 10] && album.effectiveCoverIDs == [9, 10])
+        try verify(work.video.id == 8 && work.samples.map(\.id) == [9] && work.photoSets.first?.photos.map(\.id) == [10])
+
+        try await catalog.update(source: source, entries: SourceScanner.rescan(source))
+        let rescanned = try await catalog.snapshot()
+        let indexedTracks = rescanned.media.filter { $0.kind == .audio && $0.parentRelativePath == "Music" }
+        try verify(Set(indexedTracks.map(\.relativePath)) == Set(tracks))
+        try verify(indexedTracks.allSatisfy { $0.isAvailable && $0.id > 50 && $0.album == "Music" })
+        try verify(rescanned.videoWorks.first == work && rescanned.albums == migrated.albums)
+        try verify(rescanned.media.first { $0.relativePath == "Work/sidecar.wav" }?.kind == .audio)
+
+        let music = try SourceScanner.inspect(sourceURL.appendingPathComponent("Music"), dataDirectory: fixtures.databaseDirectory)
+        try verify(music.candidates.first?.layout == .flat && music.candidates.first?.entries.filter { $0.kind == .audio }.count == 4)
+    }
+
     static func checkSourceAlbumOrganization() async throws {
         let fixtures = try Fixtures()
         let sourceURL = fixtures.directory("Source")
@@ -504,6 +692,31 @@ struct CatalogChecks {
         try verify(inspection.candidates[0].entries.map(\.relativePath) == ["Maker/Album/keep.jpg"])
     }
 
+    private static func checkPhotoSpreads() throws {
+        let cases: [(count: Int, coverSingle: Bool, pages: [[Int]])] = [
+            (6, true, [[0], [1, 2], [3, 4], [5]]),
+            (6, false, [[0, 1], [2, 3], [4, 5]]),
+            (7, true, [[0], [1, 2], [3, 4], [5, 6]]),
+            (7, false, [[0, 1], [2, 3], [4, 5], [6]]),
+        ]
+        for (count, coverSingle, pages) in cases {
+            for (offset, spread) in pages.enumerated() {
+                for page in spread {
+                    let actual = PhotoSpread(index: page, count: count, coverSingle: coverSingle) { _ in true }
+                    try verify(actual.first == spread[0])
+                    try verify(actual.second == (spread.count == 2 ? spread[1] : nil))
+                    try verify(actual.previous == (offset > 0 ? pages[offset - 1][0] : nil))
+                    try verify(actual.next == (offset + 1 < pages.count ? pages[offset + 1][0] : nil))
+                }
+            }
+        }
+
+        let beforeVideo = PhotoSpread(index: 2, count: 7, coverSingle: false) { $0 != 3 }
+        try verify(beforeVideo.first == 2 && beforeVideo.second == nil && beforeVideo.next == 3)
+        let afterVideo = PhotoSpread(index: 4, count: 7, coverSingle: true) { $0 != 3 }
+        try verify(afterVideo.first == 4 && afterVideo.second == nil && afterVideo.previous == 3 && afterVideo.next == 5)
+    }
+
     static func checkLayouts() throws {
         let fixtures = try Fixtures()
         let root = fixtures.directory("Creators")
@@ -635,6 +848,94 @@ struct CatalogChecks {
             let found = index.search(name.lowercased(), mode: .exact, directories: false, files: true)
             try verify(found.map(\.name) == [name])
         }
+    }
+
+    static func checkPortableBackup() async throws {
+        let fixtures = try Fixtures()
+        try fixtures.file("Original A/Gallery/1.jpg")
+        try fixtures.file("Original A/Gallery/2.jpg")
+        try fixtures.file("Original B/3.flac")
+        try fixtures.file("Original B/4.mp4")
+        try fixtures.file("Original B/5.jpg")
+        let before = try Catalog(directory: fixtures.databaseDirectory)
+        for folder in ["Original A", "Original B"] {
+            let inspection = try SourceScanner.inspect(fixtures.directory(folder), dataDirectory: fixtures.databaseDirectory)
+            try await before.importSource(root: inspection.root, candidate: inspection.candidates[0])
+        }
+        let scanned = try await before.snapshot()
+        let byName = Dictionary(uniqueKeysWithValues: scanned.media.map { ($0.name, $0.id) })
+        let ordered = try ["3.flac", "1.jpg", "2.jpg"].map { try required(byName[$0]) }
+        let albumID = try await before.createAlbum(named: "保留次序")
+        try await before.append(mediaIDs: ordered, to: albumID)
+        let gallery = SourceAlbumKey(sourceID: scanned.sources[0].id, relativePath: "Gallery")
+        try await before.setFavorite(true, for: gallery)
+        try await before.setRatingHalf(7, for: gallery)
+        _ = try await before.addTag(named: "归档", to: gallery)
+
+        let exported = try await before.portableBackup().encoded()
+        let asText = String(decoding: exported, as: UTF8.self)
+        try verify(!asText.contains(fixtures.directory("Original A").deletingLastPathComponent().path))
+        try verify(!asText.contains("/Users/") && !asText.contains("Original A/Gallery"))
+        let exportedFile = fixtures.directory("backup.json")
+        try exported.write(to: exportedFile)
+        let backup = try PortableLibraryBackup.load(exportedFile)
+        try verify(backup.sources.map(\.name) == ["Original A", "Original B"])
+        try fixtures.file("Moved A/Gallery/1.jpg")
+        try fixtures.file("Moved B/3.flac")
+        try fixtures.file("Moved B/4.mp4")
+        try fixtures.file("Moved B/5.jpg")
+        let locations = Dictionary(uniqueKeysWithValues: zip(
+            backup.sources.map(\.id), ["Moved A", "Moved B"].map { fixtures.directory($0).resolvingSymlinksInPath() }
+        ))
+        let data = fixtures.directory("Restored")
+        let restore = try Catalog(directory: data)
+        let partial = try backup.preview(mappings: [:], dataDirectory: data)
+        try verify(partial.sources.allSatisfy { $0.folder == nil })
+        try await expectAsyncError(LibraryBackupError.self) {
+            try await restore.restorePortableBackup(backup, preview: partial, dataDirectory: data)
+        }
+        let sharedRoot = try required(locations[backup.sources[0].id])
+        try expectError(LibraryBackupError.self) {
+            try backup.preview(mappings: Dictionary(uniqueKeysWithValues: backup.sources.map { ($0.id, sharedRoot) }),
+                               dataDirectory: data)
+        }
+        let preview = try backup.preview(mappings: locations, dataDirectory: data)
+        try verify(preview.sources[0].matching == ["Gallery/1.jpg"] && preview.sources[0].missing == ["Gallery/2.jpg"])
+        try verify(preview.collections[0].matching == 2 && preview.collections[0].missing == 1)
+        try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: data)
+        let restored = try await restore.snapshot()
+        try verify(restored.albums.first?.mediaIDs == ordered)
+        try verify(restored.sources.map(\.name).sorted() == ["Original A", "Original B"])
+        try verify(Set(restored.media.map(\.id)) == Set(scanned.media.map(\.id)))
+        try verify(restored.media.first { $0.name == "2.jpg" }?.existsInSource == false)
+        try verify(restored.media.first { $0.name == "3.flac" }?.kind == .audio)
+        let organization = try await restore.sourceAlbumOrganization(for: gallery)
+        try verify(organization.favorite && organization.ratingHalf == 7 && organization.tags.map(\.name) == ["归档"])
+        try await expectAsyncError(LibraryBackupError.self) {
+            try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: data)
+        }
+        let stable = try await restore.snapshot()
+        try verify(restored.sources == stable.sources && restored.media == stable.media)
+
+        var malformed = try required(JSONSerialization.jsonObject(with: exported) as? [String: Any])
+        var tables = try required(malformed["tables"] as? [String: [[Any]]])
+        let malformedFile = fixtures.directory("work-without-photos.json")
+        for name in ["3.flac", "4.mp4"] {
+            tables["video_works"] = [[try required(byName[name]), "compact"]]
+            malformed["tables"] = tables
+            try JSONSerialization.data(withJSONObject: malformed).write(to: malformedFile)
+            try expectError(LibraryBackupError.self) { try PortableLibraryBackup.load(malformedFile) }
+        }
+
+        tables["video_work_images"] = [[try required(byName["4.mp4"]), "photo", 0, 0, try required(byName["5.jpg"])]]
+        malformed["tables"] = tables
+        try JSONSerialization.data(withJSONObject: malformed).write(to: malformedFile)
+        try expectError(LibraryBackupError.self) { try PortableLibraryBackup.load(malformedFile) }
+
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../shared/fixtures/picosmic-backup-v1.json").standardizedFileURL
+        let legacy = try PortableLibraryBackup.load(fixture)
+        try verify(!legacy.sources.isEmpty && legacy.sources[0].displayName != nil)
     }
 
     static func checkPersistence() async throws {
@@ -873,6 +1174,7 @@ struct CatalogChecks {
             DROP TABLE tags;
             DROP TABLE source_album_organization;
             DROP TABLE pending_rename;
+            ALTER TABLE sources DROP COLUMN display_name;
             PRAGMA user_version = 1;
             """)
         let catalog = try Catalog(directory: fixtures.databaseDirectory)

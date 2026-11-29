@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import iPreviewCore
 
 struct LibraryView: View {
@@ -25,10 +26,14 @@ struct LibraryView: View {
     @ViewState private var titleDraft = ""
     @ViewState private var titleSelection: TextSelection?
     @ViewState private var addAlbumMedia: VirtualAlbum?
+    @ViewState private var videoMetadata: Media?
+    @ViewState private var settingsSheet = false
+    @ViewState private var backupSaved = false
     @ViewState private var removalSelection: Set<Int64>?
     @ViewState private var albumOrder = AlbumOrderDrag()
     @ViewState private var preview: PreviewSession?
     @ViewState private var videoWorkPreview: VideoWorkPreviewSession?
+    @ViewState private var audio = AudioPlaybackSession()
     @FocusState private var focus: Focus?
     @FocusState private var focusedSidebarFavorite: SourceAlbumKey?
 
@@ -47,9 +52,9 @@ struct LibraryView: View {
     private var libraryOverlayShown: Bool { preview != nil || videoWorkPreview != nil || searchDomain != nil }
 
     private var canChooseFolder: Bool {
-        !model.isWorking && !libraryOverlayShown && model.inspection == nil && model.error == nil
+        model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
             && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
-            && organizationTarget == nil
+            && organizationTarget == nil && videoMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
 
     private var canChangeBrowseMode: Bool {
@@ -59,7 +64,8 @@ struct LibraryView: View {
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
               !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
-              addAlbumMedia == nil, organizationTarget == nil, model.inspection == nil, model.error == nil else {
+              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !settingsSheet,
+              model.inspection == nil, model.error == nil else {
             return LibrarySearchActions(show: nil)
         }
         return LibrarySearchActions(show: showSearch)
@@ -67,8 +73,11 @@ struct LibraryView: View {
 
     var body: some View {
         @Bindable var model = model
-        libraryContent
-        .task { await model.start() }
+        backupLibraryContent
+        .task {
+            await model.start()
+            await model.monitorAutomaticBackups()
+        }
         .sheet(item: $model.inspection) { inspection in
             ImportSheet(inspection: inspection) { candidate in
                 Task {
@@ -98,6 +107,11 @@ struct LibraryView: View {
         }
         .sheet(item: $addAlbumMedia) { album in
             AlbumMediaPicker(album: album, model: model)
+        }
+        .sheet(item: $videoMetadata, onDismiss: {
+            if preview == nil, videoWorkPreview == nil { focusBrowser() }
+        }) { media in
+            VideoMetadataSheet(media: media)
         }
         .alert("删除合集", isPresented: Binding(
             get: { albumDeletion != nil },
@@ -145,21 +159,52 @@ struct LibraryView: View {
         }
     }
 
-    private var libraryContent: some View {
-        let scope = model.contentScope(for: page)
+    private var backupLibraryContent: some View {
+        libraryContent
+            .sheet(isPresented: $settingsSheet, onDismiss: focusBrowser) {
+                LibrarySettingsSheet(model: model)
+            }
+            .alert("旧版资料库", isPresented: Binding(
+                get: { model.compatibilityNotice != nil },
+                set: { if !$0 { model.compatibilityNotice = nil } }
+            ), presenting: model.compatibilityNotice) { notice in
+                Button("备份旧库…") { saveOldCatalog(notice) }
+                Button("关闭", role: .cancel) { }
+            } message: { notice in
+                Text(compatibilityInstructions(notice))
+            }
+            .alert("旧库快照已保存", isPresented: $backupSaved) {
+                Button("好") { }
+            }
+    }
 
-        return NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            sidebar(scope)
-                .accessibilityHidden(libraryOverlayShown)
-                .disabled(videoWorkPreview != nil)
-                .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 260)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
-                .toolbar(removing: .sidebarToggle)
+    private func libraryNavigation(_ scope: ContentScope) -> some View {
+        NavigationSplitView(columnVisibility: $sidebarVisibility) {
+            VStack(spacing: 0) {
+                sidebar(scope)
+                    .frame(maxHeight: .infinity)
+                sidebarFooter
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityHidden(libraryOverlayShown)
+            .disabled(videoWorkPreview != nil)
+            .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 260)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+            .toolbar(removing: .sidebarToggle)
         } detail: {
-            VStack(alignment: .leading, spacing: 0) {
-                header(scope)
-                content(scope)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                if sidebarVisibility == .detailOnly {
+                    sidebarFooter
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .background(.bar)
+                    Divider()
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    header(scope)
+                    content(scope)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .accessibilityHidden(libraryOverlayShown)
             .disabled(videoWorkPreview != nil)
@@ -170,6 +215,12 @@ struct LibraryView: View {
         .focusedSceneValue(\.libraryImmersiveAction, immersiveAction(in: scope))
         .focusedSceneValue(\.librarySearchActions, searchActions)
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
+        .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
+    }
+
+    private var libraryContent: some View {
+        libraryNavigation(model.contentScope(for: page))
+        .focusedSceneValue(\.libraryBackupAction, canChooseFolder ? showSettings : nil)
         .toolbarBackgroundVisibility(preview == nil ? .automatic : .hidden, for: .windowToolbar)
         .background {
             LibraryTitleBarControls(sidebarWidth: sidebarVisibility == .detailOnly ? nil : sidebarWidth,
@@ -214,50 +265,91 @@ struct LibraryView: View {
             self.videoWorkPreview = nil
             focusBrowser()
         }
+        .onChange(of: model.revision) { _, _ in
+            audio.refreshCatalog(model.snapshot.media)
+        }
+        .onChange(of: preview?.media.kind) { _, kind in
+            if kind != .audio { audio.leavePreview() }
+        }
         .overlayPreferenceValue(PreviewOriginKey.self) { origins in
             if let preview {
-                GeometryReader { geometry in
-                    let thumbnail: (Int64) -> PreviewThumbnail? = { id in
-                        guard searchDomain == nil else { return nil }
-                        return origins.thumbnail(for: id, in: geometry)
-                    }
-                    MediaPreview(session: preview, thumbnail: thumbnail) { selection, hasThumbnail in
-                        if searchDomain == nil {
+                if preview.media.kind == .audio {
+                    let album = AudioAlbum(track: preview.media, ordered: preview.items, indexed: model.snapshot.media)
+                    AudioAlbumPreview(session: preview, album: album, audio: audio) { selection in
+                        if searchDomain == nil,
+                           model.contentScope(for: page).items.contains(where: { $0.id == selection }) {
                             selected = selection
-                            if !hasThumbnail { mediaToReveal = selection }
+                            mediaToReveal = selection
                         }
-                    } close: {
                         self.preview = nil
                         focus = searchDomain == nil ? .browser : .searchResults
                     }
                     .id(preview.selection)
+                } else {
+                    GeometryReader { geometry in
+                        let thumbnail: (Int64) -> PreviewThumbnail? = { id in
+                            guard searchDomain == nil else { return nil }
+                            return origins.thumbnail(for: id, in: geometry)
+                        }
+                        MediaPreview(session: preview, thumbnail: thumbnail) { selection, hasThumbnail in
+                            if searchDomain == nil {
+                                selected = selection
+                                if !hasThumbnail { mediaToReveal = selection }
+                            }
+                        } close: {
+                            self.preview = nil
+                            focus = searchDomain == nil ? .browser : .searchResults
+                        }
+                        .id(preview.selection)
+                    }
                 }
             }
         }
     }
 
     private var windowControls: some View {
-        let size = LibraryTitleBarLayout.buttonSize
-        return HStack(spacing: 0) {
-            sidebarToggle
-            Spacer(minLength: LibraryTitleBarLayout.groupSpacing)
-            HStack(spacing: LibraryTitleBarLayout.buttonSpacing) {
-                Button(action: chooseFolder) {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: size, height: size)
-                }
-                .buttonStyle(LibraryIconButtonStyle())
-                .accessibilityLabel("导入文件夹")
-                .help("导入文件夹")
-                .disabled(!canChooseFolder)
-                LibraryThemeButton(theme: $theme)
-                    .disabled(libraryOverlayShown)
+        LibraryThemeButton(theme: $theme)
+            .disabled(libraryOverlayShown)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(height: LibraryTitleBarLayout.buttonSize)
+            .opacity(preview == nil ? 1 : 0)
+            .accessibilityHidden(libraryOverlayShown)
+    }
+
+    private var sidebarFooter: some View {
+        let collapsed = sidebarVisibility == .detailOnly
+        return HStack(alignment: .bottom, spacing: 8) {
+            VStack(spacing: 5) {
+                if collapsed { backgroundAudioPlayer(collapsed: true) }
+                sidebarToggle
+                settingsButton
             }
+            if !collapsed { backgroundAudioPlayer(collapsed: false) }
         }
-        .frame(height: size)
-        .opacity(preview == nil ? 1 : 0)
-        .accessibilityHidden(libraryOverlayShown)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func backgroundAudioPlayer(collapsed: Bool) -> some View {
+        if audio.playsInBackground, let track = audio.track, let album = audio.album {
+            AudioMiniPlayer(audio: audio, track: track, album: album, collapsed: collapsed, open: openBackgroundAudio)
+                .disabled(libraryOverlayShown)
+        }
+    }
+
+    private var settingsButton: some View {
+        let size = LibraryTitleBarLayout.buttonSize
+        return Button(action: showSettings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: size, height: size)
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .accessibilityLabel("设置")
+        .accessibilityIdentifier("library-settings")
+        .help("设置")
+        .disabled(!canChooseFolder)
     }
 
     private var sidebarToggle: some View {
@@ -282,6 +374,7 @@ struct LibraryView: View {
         }
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel(title)
+        .accessibilityIdentifier("sidebar-toggle")
         .help(title)
         .disabled(libraryOverlayShown)
     }
@@ -350,7 +443,8 @@ struct LibraryView: View {
                         }
                         ForEach(rows, id: \.self) { album in
                             let active = album == child
-                            let title = String(album.relativePath.split(separator: "/").last!)
+                            let title = model.sourceAlbumIndex.displayNames[album]
+                                ?? String(album.relativePath.split(separator: "/").last!)
                             sidebarRow(title, icon: workAlbums.contains(album) ? "film" : "photo.on.rectangle",
                                        active: active, album: album) {
                                 if !active {
@@ -770,7 +864,7 @@ struct LibraryView: View {
             ContentUnavailableView {
                 Label("媒体库为空", systemImage: "photo.on.rectangle")
             } description: {
-                Text("导入包含图片或视频的文件夹。")
+                Text("导入包含图片、视频或音频的文件夹。")
             } actions: {
                 Button("导入文件夹", action: chooseFolder)
                     .buttonStyle(.borderedProminent)
@@ -835,9 +929,7 @@ struct LibraryView: View {
         let isSelected = selectedFolder == folder.page
         return Button { navigate(folder.page) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                AlbumCoverArtwork(media: folder.page.sourceAlbum(in: folder.cover.source, workAlbumPath: folder.cover.workAlbumPath).map {
-                    model.sourceAlbumIndex.covers(for: $0, members: folder.members)
-                } ?? [folder.cover], revision: model.revision)
+                folderArtwork(folder)
                     .aspectRatio(1.47, contentMode: .fit)
                     .clipShape(.rect(cornerRadius: 12))
                     .overlay {
@@ -858,6 +950,24 @@ struct LibraryView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .id(folder.page)
+    }
+
+    @ViewBuilder
+    private func folderArtwork(_ folder: LibraryFolder) -> some View {
+        let key = folder.page.sourceAlbum(in: folder.cover.source, workAlbumPath: folder.cover.workAlbumPath)
+        let index = model.sourceAlbumIndex
+        let covers = key.map { index.covers(for: $0, members: folder.members) } ?? [folder.cover]
+        let configured = key.flatMap { index.configuredCovers[$0] } ?? []
+        let usesConfiguredCover = !configured.isEmpty && covers.map(\.id) == configured
+
+        if !usesConfiguredCover, case .folder(_, let path) = folder.page,
+           let track = folder.members.first(where: { $0.kind == .audio && $0.parentRelativePath == path }),
+           folder.members.allSatisfy({ $0.kind != .video }) {
+            AudioAlbumCardArtwork(album: AudioAlbum(track: track, ordered: [], indexed: folder.members),
+                                  revision: model.revision)
+        } else {
+            AlbumCoverArtwork(media: covers, revision: model.revision)
+        }
     }
 
     private func mediaGallery(_ items: [Media], in album: VirtualAlbum?, sourceLayout: iPreviewCore.Layout?) -> some View {
@@ -985,7 +1095,7 @@ struct LibraryView: View {
             VStack(spacing: 10) {
                 if let item = items.first(where: { $0.id == selected }) ?? items.first {
                     InlineGalleryImage(media: item, revision: model.revision)
-                        .id(item.id)
+                        .id(page)
                 }
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 9) {
@@ -1032,6 +1142,9 @@ struct LibraryView: View {
                 }
             }
             .contextMenu {
+                if item.kind == .video, !adjusting {
+                    Button("媒体元信息") { videoMetadata = item }
+                }
                 if let album, removalSelection == nil {
                     Button("从合集移除", role: .destructive) {
                         Task { await model.remove(mediaID: item.id, from: album.id) }
@@ -1099,6 +1212,35 @@ struct LibraryView: View {
 
     private func columns(for width: CGFloat) -> [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 148), spacing: 15), count: max(1, Int((width - 33) / 230)))
+    }
+
+    private func showSettings() {
+        settingsSheet = true
+    }
+
+    private func compatibilityInstructions(_ notice: CatalogCompatibilityError) -> String {
+        if model.canManageBackups {
+            return notice.reason + "请在原 picosmic 导出组织 JSON，再回到 iPreview 的空资料库中恢复。"
+        }
+        return notice.reason + "\n\n"
+            + "如果原版本支持导出组织 JSON，请在原版本导出，再回到 iPreview 的空资料库中恢复。"
+            + "\n退出本版本后，可将旧资料库目录移到保留位置，再启动 iPreview 打开空资料库。"
+            + "\n\(notice.file.deletingLastPathComponent().path)"
+    }
+
+    private func saveOldCatalog(_ notice: CatalogCompatibilityError) {
+        let type = UTType(filenameExtension: notice.file.pathExtension) ?? .data
+        guard let destination = LibraryBackupPicker.save(name: "旧资料库-快照", type: type) else {
+            return
+        }
+        Task {
+            do {
+                try await model.saveCompatibilityBackup(from: notice.file, to: destination)
+                backupSaved = true
+            } catch {
+                model.error = error.localizedDescription
+            }
+        }
     }
 
     private func chooseFolder() {
@@ -1227,16 +1369,15 @@ struct LibraryView: View {
         preview = PreviewSession(items: items, selection: item.id, layout: layout)
     }
 
+    private func openBackgroundAudio() {
+        guard canChooseFolder, let track = audio.track, let album = audio.album else { return }
+        preview = PreviewSession(items: album.tracks, selection: track.id, layout: .list)
+    }
+
     private func openVideoWork(_ work: IndexedVideoWork) {
         guard !model.isWorking else { return }
-        let video = work.video
-        let parent = (video.relativePath as NSString).deletingLastPathComponent
-        let candidates = model.snapshot.media.filter { image in
-            image.kind == .image && image.isAvailable && image.source.id == video.source.id
-                && (image.relativePath as NSString).deletingLastPathComponent.utf8.elementsEqual(parent.utf8)
-        }
         focus = nil
-        videoWorkPreview = VideoWorkPreviewSession(work: work, coverCandidates: candidates)
+        videoWorkPreview = VideoWorkPreviewSession(work: work)
     }
 
     private func immersiveAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
@@ -1251,6 +1392,21 @@ struct LibraryView: View {
             await Task.yield()
             focus = .browser
         }
+    }
+
+    private func metadataAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
+        guard videoMetadata == nil else { return nil }
+        let item: Media?
+        if let preview {
+            item = preview.closingSelection == nil ? preview.media : nil
+        } else if let videoWorkPreview {
+            item = videoWorkPreview.browsing ? videoWorkPreview.work.video : nil
+        } else {
+            guard canChooseFolder, titleEdit == nil, removalSelection == nil else { return nil }
+            item = scope.items.first { $0.id == selected }
+        }
+        guard let item, item.kind == .video else { return nil }
+        return { videoMetadata = item }
     }
 }
 
@@ -1352,7 +1508,7 @@ struct ContentScope {
     let virtualAlbum: VirtualAlbum?
     let videoWork: IndexedVideoWork?
 
-    init(page: LibraryPage, snapshot: LibrarySnapshot) {
+    init(page: LibraryPage, snapshot: LibrarySnapshot, albumNames: [SourceAlbumKey: String]) {
         let active = snapshot.media.filter(\.existsInSource)
         let source = page.sourceID.flatMap { id in snapshot.sources.first { $0.id == id } }
         self.source = source
@@ -1373,11 +1529,12 @@ struct ContentScope {
                     let page = LibraryPage.directory(in: members[0].source, path: name, workPaths: workPaths)
                     let caption = workPaths.contains(name)
                         ? "视频作品 · \(members.count) 项" : "\(Set(members.map(Self.folderKey)).count) 个专辑"
-                    return LibraryFolder(page: page, name: name, members: members, caption: caption)
+                    let key = SourceAlbumKey(sourceID: id, relativePath: name)
+                    return LibraryFolder(page: page, name: albumNames[key] ?? name, members: members, caption: caption)
                 }
                 items = []
             case (.creator, true):
-                folders = Self.albumFolders(sourceItems)
+                folders = Self.albumFolders(sourceItems, albumNames: albumNames)
                 items = []
             default:
                 folders = []
@@ -1387,11 +1544,12 @@ struct ContentScope {
         case .creator(_, let creator):
             title = creator
             items = []
-            folders = Self.albumFolders(active.filter { page.contains($0) })
+            folders = Self.albumFolders(active.filter { page.contains($0) }, albumNames: albumNames)
             virtualAlbum = nil
-        case .folder(_, let key):
+        case .folder(let id, let key):
             items = active.filter { page.contains($0) }
-            title = key.split(separator: "/").last.map(String.init) ?? key
+            title = albumNames[SourceAlbumKey(sourceID: id, relativePath: key)]
+                ?? key.split(separator: "/").last.map(String.init) ?? key
             folders = []
             virtualAlbum = nil
         case .virtual(let id):
@@ -1431,10 +1589,11 @@ struct ContentScope {
         }
     }
 
-    private static func albumFolders(_ items: [Media]) -> [LibraryFolder] {
+    private static func albumFolders(_ items: [Media], albumNames: [SourceAlbumKey: String]) -> [LibraryFolder] {
         groupFolders(items, by: folderKey) { key, members in
             let cover = members[0]
-            let name = key.split(separator: "/").last.map(String.init) ?? cover.source.name
+            let albumKey = SourceAlbumKey(sourceID: cover.source.id, relativePath: key)
+            let name = albumNames[albumKey] ?? key.split(separator: "/").last.map(String.init) ?? cover.source.name
             return LibraryFolder(page: .folder(cover.source.id, key), name: name, members: members,
                                  caption: "\(cover.creator) · \(members.count) 项")
         }

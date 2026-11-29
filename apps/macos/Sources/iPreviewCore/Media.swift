@@ -24,12 +24,13 @@ public enum Layout: String, Sendable, CaseIterable, Identifiable {
 }
 
 public enum MediaKind: String, Sendable {
-    case image, video
+    case image, video, audio
 
     init?(extension pathExtension: String) {
         switch pathExtension.lowercased() {
         case "jpg", "jpeg", "png", "webp", "gif", "heic": self = .image
         case "mp4", "mov", "ts", "mkv", "webm", "avi": self = .video
+        case "mp3", "m4a", "flac", "wav": self = .audio
         default: return nil
         }
     }
@@ -41,8 +42,18 @@ public struct Source: Sendable, Identifiable, Hashable {
     public let layout: Layout
     public let isAvailable: Bool
 
+    public let displayName: String?
+
+    public init(id: Int64, path: String, layout: Layout, isAvailable: Bool, displayName: String? = nil) {
+        self.id = id
+        self.path = path
+        self.layout = layout
+        self.isAvailable = isAvailable
+        self.displayName = displayName
+    }
+
     public var url: URL { URL(fileURLWithPath: path, isDirectory: true) }
-    public var name: String { url.lastPathComponent }
+    public var name: String { displayName ?? url.lastPathComponent }
 }
 
 public struct Media: Sendable, Identifiable, Hashable {
@@ -56,6 +67,7 @@ public struct Media: Sendable, Identifiable, Hashable {
     public var isAvailable: Bool { source.isAvailable && existsInSource }
     public var components: [String] { relativePath.components(separatedBy: "/") }
     public var name: String { components.last! }
+    public var parentRelativePath: String { components.dropLast().joined(separator: "/") }
     public var directories: [String] { [source.name] + components.dropLast() }
 
     public var creator: String { source.layout == .multiCreator ? components[0] : source.name }

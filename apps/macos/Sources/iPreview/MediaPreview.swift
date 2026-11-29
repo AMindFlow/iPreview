@@ -11,8 +11,13 @@ final class PreviewSession {
     let layout: BrowseLayout
     var index: Int
     private(set) var closingSelection: Int64?
+    var presentedComicSelection: Int64?
+    var imageControlsHidden = false
+    var imageControlsActivity: Date?
+    private var audioSelection: Media?
 
-    var media: Media { items[index] }
+    var media: Media { audioSelection ?? items[index] }
+    var hidesImageControls: Bool { media.kind == .image && imageControlsHidden }
 
     init(items: [Media], selection: Int64, layout: BrowseLayout) {
         originalItems = items
@@ -23,13 +28,47 @@ final class PreviewSession {
     }
 
     func applyOrder(_ ordered: [Media]) {
-        let currentID = media.id
+        let currentID = items[index].id
         items = ordered
         index = ordered.firstIndex { $0.id == currentID }!
     }
 
+    func selectAudioTrack(_ track: Media) {
+        if let destination = items.firstIndex(where: { $0.id == track.id }) {
+            moveFromAudio(to: destination)
+        } else {
+            audioSelection = track
+        }
+    }
+
+    func moveFromAudio(to destination: Int) {
+        audioSelection = nil
+        index = destination
+    }
+
+    func recordImageControlsActivity() {
+        guard let lastActivity = imageControlsActivity else { return }
+        if imageControlsHidden || lastActivity.timeIntervalSinceNow < -0.1 {
+            imageControlsActivity = .now
+        }
+    }
+
+    func restorePresentedComicPage() {
+        if let presentedComicSelection,
+           let presentedIndex = items.firstIndex(where: { $0.id == presentedComicSelection }) {
+            index = presentedIndex
+        }
+        presentedComicSelection = nil
+    }
+
     func dismiss() {
-        if closingSelection == nil { closingSelection = media.id }
+        guard closingSelection == nil else { return }
+        restorePresentedComicPage()
+        if let audioSelection, items.contains(where: { $0.id == audioSelection.id }) {
+            closingSelection = audioSelection.id
+        } else {
+            closingSelection = items[index].id
+        }
     }
 }
 
@@ -95,8 +134,16 @@ struct MediaPreview: View {
     @ViewState private var closingThumbnail: PreviewThumbnail?
     @ViewState private var video = VideoPlayback()
     @ViewState private var videoLocked = false
-    @ViewState private var scrubPosition: Double?
-    @ViewState private var scrubbing = false
+    @ViewState private var timelineKeyboardFocus = false
+    @ViewState private var comic = false
+    @ViewState private var coverSingle = true
+    @ViewState private var comicTurnTarget: Int64?
+    @ViewState private var comicGestureActive = false
+    @ViewState private var slideState = ImageSlideState.stopped
+    @ViewState private var slideInterval = 2.0
+    @ViewState private var resolvedImage: Int64?
+    @ViewState private var resolvedLeftPage: Int64?
+    @ViewState private var resolvedRightPage: Int64?
     @FocusState private var focus: Focus?
 
     private enum Focus: Hashable { case canvas, timeline }
@@ -107,15 +154,96 @@ struct MediaPreview: View {
 
     private var media: Media { session.media }
 
+    private var comicSpread: PhotoSpread? {
+        guard comic, media.kind == .image else { return nil }
+        return PhotoSpread(index: session.index, count: session.items.count, coverSingle: coverSingle) {
+            session.items[$0].kind == .image
+        }
+    }
+
+    private func comicTarget(startingAt index: Int) -> ComicPhotoSpread.Target? {
+        guard session.items[index].kind == .image else { return nil }
+        let spread = PhotoSpread(index: index, count: session.items.count, coverSingle: coverSingle) {
+            session.items[$0].kind == .image
+        }
+        return ComicPhotoSpread.Target(first: session.items[spread.first],
+                                      second: spread.second.map { session.items[$0] },
+                                      position: spread.first, activePage: session.items[index].id)
+    }
+
+    private var shouldFadeImageControls: Bool {
+        media.kind == .image && slideState == .playing && !comicGestureActive && session.closingSelection == nil
+    }
+
+    private func revealImageControls() {
+        if shouldFadeImageControls { session.recordImageControlsActivity() }
+    }
+
+    private var imageControlsAnimation: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.22)
+    }
+
+    private struct SlideStep: Equatable {
+        let current: Int64
+        let next: Int64?
+        let seconds: Double
+        let comic: Bool
+        let coverSingle: Bool
+    }
+
+    private var slideStep: SlideStep? {
+        guard slideState == .playing, media.kind == .image, session.closingSelection == nil else { return nil }
+        if let spread = comicSpread {
+            guard !comicGestureActive, comicPagesAreReady(spread) else { return nil }
+        } else {
+            guard resolvedImage == media.id else { return nil }
+        }
+        return SlideStep(current: media.id, next: nextSlide.map { session.items[$0].id },
+                         seconds: slideInterval, comic: comic, coverSingle: coverSingle)
+    }
+
+    private var comicReadingSetting: Binding<Bool> {
+        Binding(get: { comic }, set: { reading in
+            if !reading {
+                session.restorePresentedComicPage()
+                comicTurnTarget = nil
+                comicGestureActive = false
+                resolvedLeftPage = nil
+                resolvedRightPage = nil
+            }
+            comic = reading
+        })
+    }
+
+    private var comicCoverSetting: Binding<Bool> {
+        Binding(get: { coverSingle }, set: { single in
+            comicTurnTarget = nil
+            coverSingle = single
+        })
+    }
+
+    private func comicPagesAreReady(_ spread: PhotoSpread) -> Bool {
+        resolvedLeftPage == session.items[spread.first].id &&
+            (spread.second.map { resolvedRightPage == session.items[$0].id } ?? true)
+    }
+
+    private var nextSlide: Int? {
+        let next = comicSpread.map { $0.next ?? session.items.count } ?? session.index + 1
+        guard next < session.items.count, session.items[next].kind == .image else { return nil }
+        return next
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let sideInset: CGFloat = 30
             let topInset: CGFloat = 30
-            let bottomInset: CGFloat = media.kind == .video ? 86 : 30
+            let bottomInset: CGFloat = 86
+            let spread = session.closingSelection == nil ? comicSpread : nil
             let destination = CGRect(x: sideInset, y: topInset, width: max(0, size.width - 2 * sideInset),
                                      height: max(0, size.height - topInset - bottomInset))
             let origin = session.closingSelection == nil ? thumbnail(session.selection) : closingThumbnail
+            let showChrome = expanded && !session.hidesImageControls
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
             ZStack {
@@ -128,19 +256,46 @@ struct MediaPreview: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .opacity(expanded ? 1 : 0)
                     .allowsHitTesting(false)
-                neighbors(in: size)
-                    .opacity(expanded ? 1 : 0)
+                if spread == nil {
+                    neighbors(in: size)
+                        .opacity(expanded ? 1 : 0)
+                }
                 PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source, destination: destination,
-                             aspectRatio: displayedThumbnail?.aspectRatio) {
-                    stage(poster: displayedThumbnail?.image)
+                             aspectRatio: spread == nil ? displayedThumbnail?.aspectRatio : nil) {
+                    if let spread, let target = comicTarget(startingAt: session.index) {
+                        ComicPhotoSpread(target: target,
+                                         previous: spread.previous.flatMap(comicTarget(startingAt:)),
+                                         next: spread.next.flatMap(comicTarget(startingAt:)),
+                                         shouldTurn: comicTurnTarget == media.id,
+                                         reduceMotion: reduceMotion,
+                                         poster: { thumbnail($0)?.image },
+                                         presented: { session.presentedComicSelection = $0 },
+                                         resolved: { first, second in
+                                             resolvedLeftPage = first
+                                             resolvedRightPage = second
+                                         },
+                                         navigate: { target in
+                                             if let index = session.items.firstIndex(where: { $0.id == target.activePage }) {
+                                                 move(to: index)
+                                             }
+                                         },
+                                         trackpadActivity: { active in
+                                             comicGestureActive = active
+                                             revealImageControls()
+                                         })
+                    } else {
+                        stage(poster: displayedThumbnail?.image)
+                    }
                 }
                 .opacity(expanded || source != nil ? 1 : 0)
                 .accessibilityLabel(media.name)
                 .onTapGesture { focus = .canvas }
                 if !videoLocked {
                     navigation
-                        .opacity(expanded ? 1 : 0)
-                        .disabled(session.closingSelection != nil)
+                        .opacity(showChrome ? 1 : 0)
+                        .allowsHitTesting(showChrome)
+                        .accessibilityHidden(!showChrome)
+                        .disabled(!showChrome || session.closingSelection != nil)
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -155,10 +310,65 @@ struct MediaPreview: View {
                         .padding(.bottom, 16)
                         .opacity(expanded ? 1 : 0)
                         .disabled(session.closingSelection != nil)
+                } else if media.kind == .image {
+                    ImagePreviewControls(comic: comicReadingSetting, coverSingle: comicCoverSetting, slideState: $slideState,
+                                         interval: $slideInterval, focusCanvas: {
+                                             revealImageControls()
+                                             focus = .canvas
+                                         })
+                        .padding(.bottom, 16)
+                        .opacity(showChrome ? 1 : 0)
+                        .allowsHitTesting(showChrome)
+                        .accessibilityHidden(!showChrome)
+                        .disabled(!showChrome || session.closingSelection != nil)
                 }
             }
+            .onContinuousHover { phase in
+                if case .active = phase { revealImageControls() }
+            }
+            .simultaneousGesture(TapGesture().onEnded { revealImageControls() })
         }
         .foregroundStyle(.primary)
+        .onChange(of: shouldFadeImageControls) { _, active in
+            if active { session.imageControlsActivity = .now }
+            else {
+                session.imageControlsActivity = nil
+                withAnimation(imageControlsAnimation) { session.imageControlsHidden = false }
+            }
+        }
+        .onChange(of: session.imageControlsActivity) { _, _ in
+            if session.imageControlsHidden {
+                withAnimation(imageControlsAnimation) { session.imageControlsHidden = false }
+            }
+        }
+        .task(id: session.imageControlsActivity) {
+            guard shouldFadeImageControls, session.imageControlsActivity != nil else { return }
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, shouldFadeImageControls else { return }
+            withAnimation(imageControlsAnimation) { session.imageControlsHidden = true }
+            focus = .canvas
+        }
+        .task(id: slideStep) {
+            guard let step = slideStep else { return }
+            do {
+                try await Task.sleep(for: .seconds(step.seconds))
+                try Task.checkCancellation()
+            } catch is CancellationError {
+                return
+            } catch {
+                preconditionFailure("Unexpected slideshow timer failure: \(error)")
+            }
+            guard step == slideStep else { return }
+            if let next = nextSlide {
+                move(to: next)
+            } else {
+                slideState = .stopped
+            }
+        }
         .task {
             await Task.yield()
             guard session.closingSelection == nil else { return }
@@ -168,8 +378,11 @@ struct MediaPreview: View {
         .task(id: media.id) {
             guard session.closingSelection == nil else { return }
             videoLocked = false
-            scrubPosition = nil
-            scrubbing = false
+            timelineKeyboardFocus = false
+            if media.kind != .image {
+                slideState = .stopped
+                comic = false
+            }
             if media.kind == .video {
                 video.start(media)
             } else {
@@ -182,10 +395,17 @@ struct MediaPreview: View {
                 focus = .canvas
             }
         }
+        .onChange(of: session.sort) { _, _ in revealImageControls() }
         .onChange(of: session.closingSelection) { _, selection in
             if let selection { dismiss(returningTo: selection) }
         }
-        .onDisappear { video.stop() }
+        .onDisappear {
+            session.imageControlsActivity = nil
+            session.imageControlsHidden = false
+            video.stop()
+        }
+        .focusedSceneValue(\.previewPlayAction, media.kind == .image && session.closingSelection == nil ? toggleSlideshowFromCommand : nil)
+        .focusedSceneValue(\.previewPlayLabel, media.kind == .image ? slideState.action : nil)
         .accessibilityIdentifier("media-preview")
     }
 
@@ -206,6 +426,7 @@ struct MediaPreview: View {
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         if session.closingSelection != nil { return .handled }
+        revealImageControls()
         switch press.key {
         case .escape:
             if press.phase == .down { session.dismiss() }
@@ -222,17 +443,22 @@ struct MediaPreview: View {
                 if press.phase == .down { session.dismiss() }
             }
         case .tab:
-            guard media.kind == .video, video.message == nil, video.duration > 0 else { return .handled }
-            if press.phase == .down { focus = focus == .timeline ? .canvas : .timeline }
+            if media.kind == .image { return .ignored }
+            guard video.message == nil, video.duration > 0 else { return .handled }
+            if press.phase == .down {
+                focus = focus == .timeline ? .canvas : .timeline
+                timelineKeyboardFocus = focus == .timeline
+            }
         default:
             if videoLocked {
                 if press.key == .leftArrow { video.seek(video.elapsed - 15) }
                 if press.key == .rightArrow { video.seek(video.elapsed + 15) }
             } else if focus == .timeline {
+                timelineKeyboardFocus = true
                 let backward = press.key == .leftArrow || press.key == .downArrow
                 video.seek(video.elapsed + (backward ? -0.25 : 0.25))
             } else if let destination = neighbor(toward: press.key) {
-                session.index = destination
+                move(to: destination)
             }
         }
         return .handled
@@ -241,6 +467,11 @@ struct MediaPreview: View {
     private func toggleVideoLock() {
         videoLocked.toggle()
         focus = .canvas
+    }
+
+    private func toggleSlideshowFromCommand() {
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        slideState.togglePlayback()
     }
 
     @ViewBuilder
@@ -258,8 +489,8 @@ struct MediaPreview: View {
                         }
                     }
             }
-        } else {
-            PhotoCanvas(media: media, poster: poster)
+        } else if media.kind == .image {
+            PhotoCanvas(media: media, poster: poster, onResolved: { resolvedImage = $0 })
         }
     }
 
@@ -277,7 +508,7 @@ struct MediaPreview: View {
                 navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体")
             }
             .padding(.top, 3)
-            .padding(.bottom, media.kind == .video ? 57 : 3)
+            .padding(.bottom, 57)
         }
     }
 
@@ -285,7 +516,7 @@ struct MediaPreview: View {
     private func navigationButton(toward key: KeyEquivalent, icon: String, label: String) -> some View {
         if let destination = neighbor(toward: key) {
             Button {
-                session.index = destination
+                move(to: destination)
                 focus = .canvas
             } label: {
                 Image(systemName: icon)
@@ -300,7 +531,25 @@ struct MediaPreview: View {
     }
 
     private func neighbor(toward key: KeyEquivalent) -> Int? {
-        session.layout.neighbor(of: session.index, toward: key, count: session.items.count)
+        if let spread = comicSpread {
+            switch key {
+            case .leftArrow: return spread.previous
+            case .rightArrow: return spread.next
+            default: return nil
+            }
+        }
+        return session.layout.neighbor(of: session.index, toward: key, count: session.items.count)
+    }
+
+    private func move(to index: Int) {
+        let turningPage = comicSpread != nil && session.items[index].kind == .image
+        if turningPage {
+            comicTurnTarget = session.items[index].id
+        } else {
+            comicTurnTarget = nil
+            session.presentedComicSelection = nil
+        }
+        session.index = index
     }
 
     @ViewBuilder
@@ -349,40 +598,10 @@ struct MediaPreview: View {
 
             skipButton(seconds: 15, icon: "goforward.15", label: "前进 15 秒")
 
-            Text(videoTimeLabel(scrubPosition ?? video.elapsed))
-                .monospacedDigit()
-                .accessibilityLabel("播放位置 \(videoTimeLabel(scrubPosition ?? video.elapsed))")
-
-            Slider(value: Binding(
-                get: { min(scrubPosition ?? video.elapsed, max(video.duration, 1)) },
-                set: { position in
-                    if scrubbing {
-                        scrubPosition = position
-                    } else {
-                        video.seek(position)
-                    }
-                }
-            ), in: 0...max(video.duration, 1), onEditingChanged: { editing in
-                scrubbing = editing
-                if !editing {
-                    focus = .timeline
-                    if let scrubPosition {
-                        video.seek(scrubPosition)
-                        self.scrubPosition = nil
-                    }
-                }
-            })
-            .labelsHidden()
-            .controlSize(.small)
-            .accessibilityLabel("视频进度")
-            .disabled(video.duration <= 0)
-            .focusable(video.duration > 0, interactions: .edit)
-            .focused($focus, equals: .timeline)
-            .onKeyPress(keys: Self.previewKeys, phases: [.down, .repeat], action: handleKey)
-
-            Text(videoTimeLabel(video.duration))
-                .monospacedDigit()
-                .accessibilityLabel("总时长 \(videoTimeLabel(video.duration))")
+            VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 12,
+                          showsKeyboardFocus: $timelineKeyboardFocus,
+                          keys: Self.previewKeys, handleKey: handleKey)
+                .id(media.id)
 
             Button(action: toggleVideoLock) {
                 Label(videoLocked ? "已锁定" : "锁定", systemImage: videoLocked ? "lock.fill" : "lock.open")
@@ -430,8 +649,25 @@ private struct PreviewTitleBar: View {
     private var didCopy: Bool { feedback?.mediaID == session.media.id }
 
     var body: some View {
+        ZStack {
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture { session.recordImageControlsActivity() }
+                .accessibilityHidden(true)
+            titleControls
+                .opacity(session.hidesImageControls ? 0 : 1)
+                .allowsHitTesting(!session.hidesImageControls)
+                .accessibilityHidden(session.hidesImageControls)
+                .disabled(session.hidesImageControls)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.hidesImageControls)
+        .onContinuousHover { phase in
+            if case .active = phase { session.recordImageControlsActivity() }
+        }
+    }
+
+    private var titleControls: some View {
         @Bindable var session = session
-        Group {
+        return Group {
             if didCopy {
                 Label("已复制", systemImage: "checkmark.circle.fill")
                     .transition(.opacity)
@@ -475,11 +711,14 @@ private struct PreviewTitleBar: View {
                 .padding(.leading, 12)
             }
             .overlay(alignment: .trailing) {
-                MediaSortMenu(sort: $session.sort)
-                    .disabled(session.items.count < 2 || session.closingSelection != nil)
-                    .padding(.trailing, 12)
+                if session.media.kind != .audio {
+                    MediaSortMenu(sort: $session.sort)
+                        .disabled(session.items.count < 2 || session.closingSelection != nil)
+                        .padding(.trailing, 12)
+                }
             }
             .task(id: session.sort) {
+                guard session.media.kind != .audio else { return }
                 let request = MediaSortRequest(items: session.originalItems, sort: session.sort)
                 let ordered = await request.ordered()
                 if !Task.isCancelled, session.closingSelection == nil { session.applyOrder(ordered) }
@@ -508,11 +747,14 @@ struct PreviewWindowChrome: NSViewRepresentable {
     }
 
     final class WindowChromeView: NSView {
+        private let session: PreviewSession
         private let titleBar: TitleBarHost
+        private var wheelActivityMonitor: Any?
         private var hiddenButtons: [(button: NSButton, wasHidden: Bool)] = []
         private var layoutObservation: NSKeyValueObservation?
 
         init(session: PreviewSession) {
+            self.session = session
             titleBar = TitleBarHost(rootView: PreviewTitleBar(session: session))
             super.init(frame: .zero)
             titleBar.sizingOptions = []
@@ -541,6 +783,12 @@ struct PreviewWindowChrome: NSViewRepresentable {
             frameView.addSubview(titleBar, positioned: .above, relativeTo: nil)
             titleBar.autoresizingMask = frameView.isFlipped ? [.width, .maxYMargin] : [.width, .minYMargin]
             updateTitleBarFrame()
+            wheelActivityMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                if let self, event.window === self.window, event.momentumPhase.isEmpty {
+                    session.recordImageControlsActivity()
+                }
+                return event
+            }
             layoutObservation = window.observe(\.contentLayoutRect) { [weak self] _, _ in
                 Task { @MainActor [weak self] in self?.updateTitleBarFrame() }
             }
@@ -557,6 +805,8 @@ struct PreviewWindowChrome: NSViewRepresentable {
         }
 
         func uninstallTitleBar() {
+            if let wheelActivityMonitor { NSEvent.removeMonitor(wheelActivityMonitor) }
+            wheelActivityMonitor = nil
             layoutObservation = nil
             titleBar.removeFromSuperview()
             for (button, wasHidden) in hiddenButtons { button.isHidden = wasHidden }
