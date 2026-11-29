@@ -37,6 +37,7 @@ struct CatalogChecks {
         }
 
         try checkPhotoSpreads()
+        try checkVideoSeek()
         try checkLayouts()
         try checkUnreadableWorkLookahead()
         try await checkMediaSort()
@@ -96,6 +97,31 @@ struct CatalogChecks {
             try verify(winter == time(february))
             try verify(month.next(after: winter, monthlyAnchorDay: 31, calendar: calendar) == time(march))
         }
+    }
+
+    private static func checkVideoSeek() throws {
+        var seek = VideoSeek()
+        let first = try required(seek.request(54, at: 1))
+        try verify(seek.observe(6, at: 1.125, playing: true) == nil && seek.target == 54)
+        try verify(seek.request(12, at: 1.17) == nil && seek.target == 12)
+        try verify(seek.request(21, at: 1.2) == nil && seek.target == 21)
+        let latest = try required(seek.observe(54.2, at: 1.3, playing: true))
+        try verify(latest.seconds == 21 && seek.target == 21)
+        try verify(seek.complete(first, at: 1.33) == nil && seek.target == 21)
+        try verify(seek.observe(54.3, at: 1.4, playing: true) == nil && seek.target == 21)
+        try verify(seek.observe(21, at: 1.5, playing: false) == nil && seek.target == nil)
+
+        _ = seek.request(21.25, at: 2)
+        try verify(seek.observe(21, at: 2.1, playing: false) == nil && seek.target == 21.25)
+        try verify(seek.observe(21.25, at: 2.2, playing: false) == nil && seek.target == nil)
+
+        let tail = try required(seek.request(60, at: 3))
+        try verify(seek.observe(21, at: 3.2, playing: false) == nil && seek.target == 60)
+        try verify(seek.observe(60, at: 3.3, playing: false) == nil && seek.target == nil)
+        seek.reset()
+        _ = seek.request(7, at: 4)
+        try verify(seek.complete(tail, at: 4.1) == nil && seek.target == 7)
+        try verify(seek.observe(60, at: 5.6, playing: false) == nil && seek.target == nil)
     }
 
     static func checkCatalogCompatibilityBackup() throws {

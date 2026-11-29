@@ -48,11 +48,19 @@ public sealed partial class MainWindow : Window
     private MediaPlayer? player;
     private MediaSource? videoSource;
     private readonly DispatcherTimer playbackClock = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private readonly VideoSeek videoSeek = new();
     private bool settingPosition;
+    private uint? timelinePointer;
+    private double? timelineDraft;
+    private long timelineInputRevision;
 
     public MainWindow()
     {
         InitializeComponent();
+        Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelinePointerPressed), true);
+        Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelinePointerEnded), true);
+        Timeline.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TimelinePointerEnded), true);
+        Timeline.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(TimelinePointerCanceled), true);
         SetBrowseMode(browseMode);
         InitializeMediaSort();
         DetailsList.ContainerContentChanging += MediaMetadataContainerChanging;
@@ -1152,6 +1160,10 @@ public sealed partial class MainWindow : Window
     private void StopVideo()
     {
         playbackClock.Stop();
+        videoSeek.Reset();
+        timelinePointer = null;
+        timelineDraft = null;
+        timelineInputRevision++;
         awaitingNativeVideo = null;
         nativePausedByUser = false;
         deferredNativeVideoRecovery = null;
@@ -1217,20 +1229,32 @@ public sealed partial class MainWindow : Window
 
     private void UpdateVideoTime(TimeSpan position, TimeSpan duration, bool canSeek, bool isPlaying)
     {
-        SetPreviewSeekEnabled(canSeek && duration > TimeSpan.Zero);
-        settingPosition = true;
-        Timeline.Maximum = Math.Max(1, duration.TotalSeconds);
-        Timeline.Value = Math.Max(0, Math.Min(position.TotalSeconds, Timeline.Maximum));
-        settingPosition = false;
-        TimeLabel.Text = FormatTime(position);
-        DurationLabel.Text = FormatTime(duration);
+        var enabled = canSeek && duration > TimeSpan.Zero;
+        SetPreviewSeekEnabled(enabled);
+        if (enabled && videoSeek.Observe(position.TotalSeconds, SeekClock, isPlaying) is double next)
+            SubmitVideoSeek(next);
+        var seconds = timelineDraft ?? (timelinePointer is null ? videoSeek.Target ?? position.TotalSeconds : Timeline.Value);
+        DisplayVideoTime(seconds, duration);
         PlayPause.Content = isPlaying ? "暂停" : "播放";
         if (musicPreview is not null)
             MusicDeck.IsPlaying = isPlaying;
     }
 
+    private void DisplayVideoTime(double seconds, TimeSpan duration)
+    {
+        var shown = Math.Clamp(seconds, 0, duration.TotalSeconds);
+        settingPosition = true;
+        Timeline.Maximum = duration > TimeSpan.Zero ? duration.TotalSeconds : 1;
+        Timeline.Value = shown;
+        settingPosition = false;
+        TimeLabel.Text = FormatTime(TimeSpan.FromSeconds(shown));
+        DurationLabel.Text = FormatTime(duration);
+    }
+
     private static string FormatTime(TimeSpan time) =>
-        time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
+        time.TotalHours >= 1
+            ? FormattableString.Invariant($"{(long)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}")
+            : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
 
     private const int VideoSeekInterval = 15;
 
@@ -1360,26 +1384,88 @@ public sealed partial class MainWindow : Window
     {
         var position = fallbackVideo?.Position ?? player?.PlaybackSession.Position;
         if (position is { } current)
-            SeekVideoTo(current.TotalSeconds + seconds);
+            SeekVideoTo((timelineDraft ?? videoSeek.Target ?? current.TotalSeconds) + seconds);
     }
 
     private void Seek(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs args)
     {
-        if (!settingPosition)
-            SeekVideoTo(args.NewValue);
+        if (settingPosition || !Timeline.IsEnabled)
+            return;
+
+        timelineDraft = args.NewValue;
+        TimeLabel.Text = FormatTime(TimeSpan.FromSeconds(args.NewValue));
+        if (timelinePointer is null)
+            QueueTimelineSeek();
+    }
+
+    private void TimelinePointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (Timeline.IsEnabled && args.GetCurrentPoint(Timeline).Properties.IsLeftButtonPressed)
+            timelinePointer = args.Pointer.PointerId;
+    }
+
+    private void TimelinePointerEnded(object sender, PointerRoutedEventArgs args)
+    {
+        if (timelinePointer != args.Pointer.PointerId)
+            return;
+
+        timelinePointer = null;
+        QueueTimelineSeek();
+    }
+
+    private void TimelinePointerCanceled(object sender, PointerRoutedEventArgs args)
+    {
+        if (timelinePointer != args.Pointer.PointerId)
+            return;
+
+        timelinePointer = null;
+        timelineDraft = null;
+        timelineInputRevision++;
+    }
+
+    private void QueueTimelineSeek()
+    {
+        // A native slider can change value before its pressed or released event bubbles here.
+        var revision = ++timelineInputRevision;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (revision == timelineInputRevision && timelinePointer is null && timelineDraft is double target)
+            {
+                timelineDraft = null;
+                SeekVideoTo(target);
+            }
+        });
     }
 
     private void SeekVideoTo(double seconds)
     {
+        if (!Timeline.IsEnabled)
+            return;
+
+        var duration = fallbackVideo?.Duration ?? player?.PlaybackSession.NaturalDuration ?? TimeSpan.Zero;
+        if (duration <= TimeSpan.Zero)
+            return;
+
+        timelineDraft = null;
+        timelineInputRevision++;
+        var target = Math.Clamp(seconds, 0, duration.TotalSeconds);
+        DisplayVideoTime(target, duration);
+        if (videoSeek.RequestPosition(target, SeekClock) is double first)
+            SubmitVideoSeek(first);
+    }
+
+    private static double SeekClock => Environment.TickCount64 / 1000.0;
+
+    private void SubmitVideoSeek(double seconds)
+    {
+        var position = TimeSpan.FromSeconds(seconds);
         if (fallbackVideo is { } fallback)
         {
-            var duration = fallback.Duration;
-            if (fallback.CanSeek && duration > TimeSpan.Zero)
-                fallback.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, duration.TotalSeconds)));
-            return;
+            fallback.Seek(position);
         }
-        if (player?.PlaybackSession is not { CanSeek: true } session || session.NaturalDuration <= TimeSpan.Zero)
-            return;
-        session.Position = TimeSpan.FromSeconds(Math.Clamp(seconds, 0, session.NaturalDuration.TotalSeconds));
+        else if (player is { } native)
+        {
+            native.PlaybackSession.Position = position;
+        }
     }
 }

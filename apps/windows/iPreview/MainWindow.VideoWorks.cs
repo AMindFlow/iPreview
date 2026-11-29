@@ -569,8 +569,8 @@ public sealed partial class MainWindow
         VideoControlBar.ColumnSpacing = compact ? 2 : 7;
         VideoControlBar.Padding = compact ? new Thickness(4, 3, 4, 3) : new Thickness(10, 3, 10, 3);
         VideoBack.MinWidth = VideoForward.MinWidth = PlayPause.MinWidth = compact ? 32 : 44;
-        Grid.SetRow(TimeLabel, compact ? 1 : 0);
-        Grid.SetColumn(TimeLabel, compact ? 0 : 3);
+        Grid.SetRow(VideoElapsed, compact ? 1 : 0);
+        Grid.SetColumn(VideoElapsed, compact ? 0 : 3);
         Grid.SetRow(Timeline, compact ? 1 : 0);
         Grid.SetColumn(Timeline, compact ? 1 : 4);
         Grid.SetColumnSpan(Timeline, compact ? 4 : 1);

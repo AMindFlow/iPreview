@@ -11,36 +11,42 @@ struct VideoTimeline<Control: Hashable>: View {
     var handleKey: (KeyPress) -> KeyPress.Result = { _ in .ignored }
 
     @ViewState private var scrubPosition: Double?
-    @ViewState private var scrubbing = false
+    @ViewState private var scrubOrigin: Double?
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var canSeek: Bool { video.duration > 0 && video.message == nil }
+    private var position: Double { scrubPosition ?? scrubOrigin ?? video.elapsed }
 
     var body: some View {
-        let elapsed = videoTimeLabel(scrubPosition ?? video.elapsed)
+        let elapsed = videoTimeLabel(position)
         let duration = videoTimeLabel(video.duration)
+        let upperBound = canSeek ? video.duration : 1
         HStack(spacing: spacing) {
-            Text(elapsed)
-                .monospacedDigit()
-                .accessibilityLabel("播放位置 \(elapsed)")
+            ZStack(alignment: .trailing) {
+                Text(duration).hidden().accessibilityHidden(true)
+                Text(elapsed).accessibilityLabel("播放位置 \(elapsed)")
+            }
+            .monospacedDigit()
 
             Slider(value: Binding(
-                get: { min(scrubPosition ?? video.elapsed, max(video.duration, 1)) },
+                get: { min(position, upperBound) },
                 set: { position in
-                    if scrubbing {
+                    if scrubOrigin != nil {
                         scrubPosition = position
                     } else {
                         video.seek(position)
                     }
                 }
-            ), in: 0...max(video.duration, 1), onEditingChanged: { editing in
-                scrubbing = editing
+            ), in: 0...upperBound, onEditingChanged: { editing in
                 showsKeyboardFocus = false
-                if !editing {
+                if editing {
+                    scrubOrigin = position
+                } else {
                     if let scrubPosition {
                         video.seek(scrubPosition)
                         self.scrubPosition = nil
                     }
+                    scrubOrigin = nil
                     focus.wrappedValue = control
                 }
             })
@@ -56,10 +62,13 @@ struct VideoTimeline<Control: Hashable>: View {
                 if canSeek, showsKeyboardFocus, focus.wrappedValue == control {
                     Capsule()
                         .strokeBorder(contrast == .increased ? Color.primary : Color.accentColor, lineWidth: 2)
-                        .padding(-3)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+            }
+            .transaction {
+                $0.animation = nil
+                $0.disablesAnimations = true
             }
 
             Text(duration)
@@ -67,5 +76,11 @@ struct VideoTimeline<Control: Hashable>: View {
                 .accessibilityLabel("总时长 \(duration)")
         }
         .font(.caption)
+        .onChange(of: canSeek) { _, enabled in
+            if !enabled {
+                scrubOrigin = nil
+                scrubPosition = nil
+            }
+        }
     }
 }

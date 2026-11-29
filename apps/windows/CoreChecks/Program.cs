@@ -4,6 +4,26 @@ using IPreview;
 
 await Mp3ArtworkChecks.Run();
 
+var seek = new VideoSeek();
+Check(seek.RequestPosition(54, 1) == 54, "send the first seek to the engine");
+Check(seek.Observe(6, 1.125, playing: true) is null && seek.Target == 54, "hold the far target over an old clock");
+Check(seek.RequestPosition(12, 1.17) is null && seek.Target == 12, "display a queued reversal immediately");
+Check(seek.RequestPosition(21, 1.2) is null && seek.Target == 21, "keep only the latest queued position");
+Check(seek.Observe(54.2, 1.3, playing: true) == 21 && seek.Target == 21, "send the latest target after the old seek arrives");
+Check(seek.Observe(54.3, 1.4, playing: true) is null && seek.Target == 21, "drop old time while the latest seek runs");
+Check(seek.Observe(21, 1.5, playing: false) is null && seek.Target is null, "resume polling after a paused seek");
+seek.RequestPosition(21.25, 2);
+Check(seek.Observe(21, 2.1, playing: false) is null && seek.Target == 21.25, "hold a paused keyboard step over the old tick");
+Check(seek.Observe(21.25, 2.2, playing: false) is null && seek.Target is null, "accept the reached keyboard step");
+Check(seek.RequestPosition(60, 3) == 60 && seek.Observe(21, 3.2, playing: false) is null && seek.Target == 60,
+    "hold an endpoint seek until it arrives");
+Check(seek.Observe(60, 3.3, playing: false) is null && seek.Target is null, "accept the reached endpoint");
+seek.RequestPosition(7, 4);
+seek.Reset();
+Check(seek.Observe(60, 4.2, playing: false) is null && seek.Target is null, "drop previous intent on media change");
+seek.RequestPosition(7, 5);
+Check(seek.Observe(60, 6.6, playing: false) is null && seek.Target is null, "recover from an unacknowledged seek");
+
 var list = new BrowseLayout(BrowseMode.List, 1);
 Check(list.NeighborOf(1, 3, BrowseDirection.Up) == 0 &&
       list.NeighborOf(1, 3, BrowseDirection.Down) == 2 &&

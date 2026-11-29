@@ -20,6 +20,7 @@ final class VideoPlayback {
     private var failureObserver: NSObjectProtocol?
     private var fallbackClock: Task<Void, Never>?
     private var session: UUID?
+    @ObservationIgnored private var videoSeek = VideoSeek()
 
     func start(_ media: Media) {
         stop()
@@ -66,13 +67,14 @@ final class VideoPlayback {
         }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 8), queue: .main
-        ) { [weak self] time in
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.session == id else { return }
-                if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
-                if let seconds = self.player.currentItem?.duration.seconds, seconds.isFinite {
-                    self.duration = max(0, seconds)
+                if let seconds = self.player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 {
+                    self.duration = seconds
                 }
+                // Read the active player now, rather than applying a time delivered before a seek.
+                self.updateElapsed(self.player.currentTime().seconds)
             }
         }
         player.play()
@@ -121,7 +123,12 @@ final class VideoPlayback {
                     }
                     let length = fallback.duration
                     if length > 0 { self.duration = length }
-                    self.elapsed = state == .ended ? self.duration : position
+                    let reported = state == .ended ? self.duration : position
+                    if let next = self.videoSeek.observe(reported, at: ProcessInfo.processInfo.systemUptime,
+                                                         playing: state == .playing) {
+                        fallback.seek(next.seconds)
+                    }
+                    self.updateElapsed(reported)
                     self.isPlaying = state.isPlaying
                 }
             }
@@ -160,10 +167,33 @@ final class VideoPlayback {
     func seek(_ seconds: Double) {
         guard message == nil, seconds.isFinite, duration > 0 else { return }
         elapsed = min(max(seconds, 0), duration)
+        if let request = videoSeek.request(elapsed, at: ProcessInfo.processInfo.systemUptime) {
+            submitSeek(request)
+        }
+    }
+
+    private func submitSeek(_ request: VideoSeek.Request) {
         if let fallback {
-            fallback.seek(elapsed)
-        } else {
-            player.seek(to: CMTime(seconds: elapsed, preferredTimescale: 600))
+            fallback.seek(request.seconds)
+        } else if let id = session {
+            let time = CMTime(seconds: request.seconds, preferredTimescale: 600)
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.session == id else { return }
+                    if let next = self.videoSeek.complete(request, at: ProcessInfo.processInfo.systemUptime) {
+                        self.submitSeek(next)
+                    }
+                    self.updateElapsed(self.player.currentTime().seconds)
+                }
+            }
+        }
+    }
+
+    private func updateElapsed(_ seconds: Double) {
+        if let target = videoSeek.target {
+            elapsed = target
+        } else if seconds.isFinite {
+            elapsed = min(max(0, seconds), max(0, duration))
         }
     }
 
@@ -178,6 +208,7 @@ final class VideoPlayback {
 
     private func stopNative() {
         session = nil
+        videoSeek.reset()
         itemStatus = nil
         playStatus = nil
         if let observer = timeObserver { player.removeTimeObserver(observer) }
@@ -189,6 +220,7 @@ final class VideoPlayback {
     }
 
     private func stopFallback() {
+        videoSeek.reset()
         fallbackClock?.cancel()
         fallbackClock = nil
         fallback?.stop()
