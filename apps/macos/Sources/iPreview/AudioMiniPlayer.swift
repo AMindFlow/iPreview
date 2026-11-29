@@ -1,66 +1,55 @@
 import SwiftUI
 import iPreviewCore
 
-struct AudioMiniPlayerButton: View {
+struct AudioMiniPlayer: View {
     let audio: AudioPlaybackSession
     let track: Media
     let album: AudioAlbum
+    let collapsed: Bool
     let open: () -> Void
 
-    private struct ArtworkRequest: Equatable {
-        let track: Media
-        let album: AudioAlbum
-    }
-
     @State private var showsControls = false
-    @State private var cover: (request: ArtworkRequest, image: CGImage?)?
-    @State private var albumCover: (album: AudioAlbum, image: CGImage?)?
 
     var body: some View {
-        let request = ArtworkRequest(track: track, album: album)
-        Button { showsControls.toggle() } label: {
-            AudioAlbumArtwork(image: cover?.request == request ? cover?.image : nil)
-                .frame(width: 30, height: 30)
-                .clipShape(.rect(cornerRadius: 5))
-        }
-        .buttonStyle(LibraryIconButtonStyle())
-        .accessibilityLabel("后台音乐，\(track.name)")
-        .accessibilityIdentifier("audio-mini-player-toggle")
-        .help("后台音乐")
-        .popover(isPresented: $showsControls, arrowEdge: .trailing) {
-            AudioMiniPlayer(audio: audio, track: track) {
-                showsControls = false
-                open()
+        AudioTrackArtwork(track: track, album: album, limit: 96) { cover in
+            if collapsed {
+                Button { showsControls.toggle() } label: {
+                    AudioMiniCover(image: cover)
+                }
+                .buttonStyle(LibraryIconButtonStyle())
+                .accessibilityLabel("后台音乐，\(track.name)")
+                .accessibilityIdentifier("audio-mini-player-toggle")
+                .help("后台音乐")
+                .popover(isPresented: $showsControls, arrowEdge: .trailing) {
+                    AudioMiniControls(audio: audio, track: track, cover: cover, showsTimeLabels: true) {
+                        showsControls = false
+                        open()
+                    }
+                    .frame(width: 176)
+                    .padding(8)
+                }
+            } else {
+                AudioMiniControls(audio: audio, track: track, cover: cover, showsTimeLabels: false, open: open)
             }
-            .frame(width: 176)
-            .padding(8)
         }
-        .task(id: request) { await loadCover(request) }
-    }
-
-    private func loadCover(_ request: ArtworkRequest) async {
-        let trackLoad = Task.detached(priority: .utility) {
-            await AudioArtwork.embedded(in: request.track, limit: 96)
-        }
-        let trackCover = await withTaskCancellationHandler { await trackLoad.value } onCancel: { trackLoad.cancel() }
-        guard !Task.isCancelled else { return }
-        if let trackCover {
-            cover = (request, trackCover)
-            return
-        }
-        if albumCover?.album != request.album {
-            let albumLoad = Task.detached(priority: .utility) { await request.album.cover(limit: 96) }
-            let image = await withTaskCancellationHandler { await albumLoad.value } onCancel: { albumLoad.cancel() }
-            guard !Task.isCancelled else { return }
-            albumCover = (request.album, image)
-        }
-        cover = (request, albumCover?.image)
     }
 }
 
-private struct AudioMiniPlayer: View {
+private struct AudioMiniCover: View {
+    let image: CGImage?
+
+    var body: some View {
+        AudioAlbumArtwork(image: image)
+            .frame(width: 30, height: 30)
+            .clipShape(.rect(cornerRadius: 5))
+    }
+}
+
+private struct AudioMiniControls: View {
     let audio: AudioPlaybackSession
     let track: Media
+    let cover: CGImage?
+    let showsTimeLabels: Bool
     let open: () -> Void
 
     @FocusState private var focus: Bool?
@@ -70,11 +59,12 @@ private struct AudioMiniPlayer: View {
         VStack(spacing: 5) {
             Button(action: open) {
                 HStack(spacing: 6) {
-                    Image(systemName: "music.note")
                     Text(URL(fileURLWithPath: track.name).deletingPathExtension().lastPathComponent)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: "arrow.up.forward")
+                        .foregroundStyle(.secondary)
+                    AudioMiniCover(image: cover)
                 }
                 .font(.caption.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,7 +74,7 @@ private struct AudioMiniPlayer: View {
             .help("打开音乐预览")
             .accessibilityLabel("打开音乐预览，\(track.name)")
 
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 AudioTransportButton(label: "上一首", icon: "backward.end.fill") { audio.move(by: -1) }
                     .disabled(audio.neighbor(by: -1) == nil)
                 AudioTransportButton(label: audio.playback.isPlaying ? "暂停" : "播放",
@@ -96,7 +86,7 @@ private struct AudioMiniPlayer: View {
 
             VideoTimeline(video: audio.playback, focus: $focus, control: true, spacing: 4,
                           showsKeyboardFocus: $timelineKeyboardFocus, seekLabel: "后台音乐进度",
-                          keys: [.leftArrow, .rightArrow]) { press in
+                          showsTimeLabels: showsTimeLabels, keys: [.leftArrow, .rightArrow]) { press in
                 timelineKeyboardFocus = true
                 audio.playback.seek(audio.playback.elapsed + (press.key == .leftArrow ? -0.25 : 0.25))
                 return .handled
@@ -111,7 +101,7 @@ private struct AudioMiniPlayer: View {
                     .help(message)
             }
         }
-        .padding(8)
+        .padding(6)
         .background(Color.libraryInk.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
         .accessibilityIdentifier("audio-mini-player")
     }

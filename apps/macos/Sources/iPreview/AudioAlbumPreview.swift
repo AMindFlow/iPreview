@@ -8,8 +8,6 @@ struct AudioAlbumPreview: View {
     let close: (Int64) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var artwork: CGImage?
-    @ViewState private var artworkAlbum: AudioAlbum.ID?
     @ViewState private var timelineKeyboardFocus = false
     @ViewState private var showsLyrics = false
     @ViewState private var showsQueue = false
@@ -65,14 +63,6 @@ struct AudioAlbumPreview: View {
             guard session.closingSelection == nil else { return }
             audio.open(selection.track, in: selection.album)
         }
-        .task(id: album) {
-            let load = Task.detached(priority: .userInitiated) { await album.cover(limit: 1200) }
-            let image = await withTaskCancellationHandler { await load.value } onCancel: { load.cancel() }
-            if !Task.isCancelled {
-                artwork = image
-                artworkAlbum = album.id
-            }
-        }
         .onChange(of: session.closingSelection) { _, selection in
             if let selection { close(selection) }
         }
@@ -92,10 +82,7 @@ struct AudioAlbumPreview: View {
             }
             .accessibilityIdentifier("audio-lyrics-toggle")
             if !showsQueue {
-                AudioTransportButton(label: "展开曲目列表", icon: "sidebar.right") {
-                    setQueueVisible(true)
-                }
-                .accessibilityIdentifier("audio-queue-toggle")
+                queueToggle
             }
         }
         .padding(.horizontal, 14)
@@ -104,37 +91,51 @@ struct AudioAlbumPreview: View {
 
     private var layoutAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.22) }
 
-    private func setQueueVisible(_ visible: Bool) {
-        withAnimation(layoutAnimation) { showsQueue = visible }
-        focus = .deck
+    private var queueToggle: some View {
+        let label = showsQueue ? "收起曲目列表" : "展开曲目列表"
+        return Button {
+            withAnimation(layoutAnimation) { showsQueue.toggle() }
+            focus = .deck
+        } label: {
+            AudioQueueIcon(showsArrow: showsQueue)
+                .frame(width: 30, height: 26)
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .accessibilityIdentifier("audio-queue-toggle")
+        .accessibilityLabel(label)
+        .help(label)
     }
 
     private var stage: some View {
-        GeometryReader { geometry in
-            if showsLyrics {
-                let sidePadding: CGFloat = 17
-                let gap: CGFloat = 11
-                let columnWidth = max(0, (geometry.size.width - 2 * sidePadding - gap) / 2)
-                let deckWidth = min(460, columnWidth, geometry.size.height * 1.03)
-                HStack(spacing: gap) {
-                    deck.frame(width: deckWidth)
-                        .frame(width: columnWidth, height: geometry.size.height)
-                    AudioLyricsPane(track: track, playback: playback, onSeek: { focus = .deck })
-                        .id(track.id)
-                        .frame(width: columnWidth, height: geometry.size.height)
-                }
-                .padding(.horizontal, sidePadding)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                let deckWidth = min(850, geometry.size.width * 0.83, geometry.size.height * 1.13)
-                deck.frame(width: deckWidth)
+        AudioTrackArtwork(track: track, album: album, limit: 1200) { artwork in
+            GeometryReader { geometry in
+                if showsLyrics {
+                    let sidePadding: CGFloat = 17
+                    let gap: CGFloat = 11
+                    let columnWidth = max(0, (geometry.size.width - 2 * sidePadding - gap) / 2)
+                    let deckWidth = min(460, columnWidth, geometry.size.height * 1.03)
+                    HStack(spacing: gap) {
+                        deck(artwork: artwork)
+                            .frame(width: deckWidth)
+                            .frame(width: columnWidth, height: geometry.size.height)
+                        AudioLyricsPane(track: track, playback: playback, onSeek: { focus = .deck })
+                            .id(track.id)
+                            .frame(width: columnWidth, height: geometry.size.height)
+                    }
+                    .padding(.horizontal, sidePadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    let deckWidth = min(850, geometry.size.width * 0.83, geometry.size.height * 1.13)
+                    deck(artwork: artwork)
+                        .frame(width: deckWidth)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
     }
 
-    private var deck: some View {
-        RecordDeck(artwork: artworkAlbum == album.id ? artwork : nil, isPlaying: playback.isPlaying)
+    private func deck(artwork: CGImage?) -> some View {
+        RecordDeck(artwork: artwork, isPlaying: playback.isPlaying)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture { focus = .deck }
@@ -148,19 +149,7 @@ struct AudioAlbumPreview: View {
                     .accessibilityAddTraits(.isHeader)
                     .padding(.leading, 7)
                 Spacer()
-                Button { setQueueVisible(false) } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "sidebar.right")
-                        Image(systemName: "arrow.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.callout.weight(.semibold))
-                    .frame(width: 30, height: 26)
-                }
-                .buttonStyle(LibraryIconButtonStyle())
-                .accessibilityIdentifier("audio-queue-toggle")
-                .accessibilityLabel("收起曲目列表")
-                .help("收起曲目列表")
+                queueToggle
             }
             ScrollViewReader { scroll in
                 ScrollView {
@@ -317,6 +306,71 @@ struct AudioAlbumPreview: View {
             }
         }
         return .handled
+    }
+}
+
+private struct AudioQueueIcon: View {
+    let showsArrow: Bool
+
+    var body: some View {
+        Path { path in
+            path.addRoundedRect(in: CGRect(x: 1, y: 1, width: 17, height: 12),
+                                cornerSize: CGSize(width: 2, height: 2))
+            path.move(to: CGPoint(x: 13, y: 1))
+            path.addLine(to: CGPoint(x: 13, y: 13))
+            if showsArrow {
+                path.move(to: CGPoint(x: 4, y: 7))
+                path.addLine(to: CGPoint(x: 10, y: 7))
+                path.move(to: CGPoint(x: 7.5, y: 4.5))
+                path.addLine(to: CGPoint(x: 10, y: 7))
+                path.addLine(to: CGPoint(x: 7.5, y: 9.5))
+            }
+        }
+        .stroke(style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+        .frame(width: 19, height: 14)
+        .accessibilityHidden(true)
+    }
+}
+
+struct AudioTrackArtwork<Content: View>: View {
+    let track: Media
+    let album: AudioAlbum
+    let limit: Int
+    @ViewBuilder let content: (CGImage?) -> Content
+
+    private struct Request: Equatable {
+        let track: Media
+        let album: AudioAlbum
+    }
+
+    @State private var cover: (request: Request, image: CGImage?)?
+    @State private var albumCover: (album: AudioAlbum, image: CGImage?)?
+
+    var body: some View {
+        let request = Request(track: track, album: album)
+        content(cover?.request == request ? cover?.image : nil)
+            .task(id: request) { await loadCover(request) }
+    }
+
+    private func loadCover(_ request: Request) async {
+        let trackLoad = Task.detached(priority: .utility) { [track = request.track, limit] in
+            await AudioArtwork.embedded(in: track, limit: limit)
+        }
+        let trackCover = await withTaskCancellationHandler { await trackLoad.value } onCancel: { trackLoad.cancel() }
+        guard !Task.isCancelled else { return }
+        if let trackCover {
+            cover = (request, trackCover)
+            return
+        }
+        if albumCover?.album != request.album {
+            let albumLoad = Task.detached(priority: .utility) { [album = request.album, limit] in
+                await album.cover(limit: limit)
+            }
+            let image = await withTaskCancellationHandler { await albumLoad.value } onCancel: { albumLoad.cancel() }
+            guard !Task.isCancelled else { return }
+            albumCover = (request.album, image)
+        }
+        cover = (request, albumCover?.image)
     }
 }
 

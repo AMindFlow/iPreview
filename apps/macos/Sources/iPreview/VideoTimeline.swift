@@ -7,6 +7,7 @@ struct VideoTimeline<Control: Hashable>: View {
     let spacing: CGFloat
     @Binding var showsKeyboardFocus: Bool
     var seekLabel = "视频进度"
+    var showsTimeLabels = true
     var keys: Set<KeyEquivalent> = []
     var handleKey: (KeyPress) -> KeyPress.Result = { _ in .ignored }
 
@@ -22,11 +23,13 @@ struct VideoTimeline<Control: Hashable>: View {
         let duration = videoTimeLabel(video.duration)
         let upperBound = canSeek ? video.duration : 1
         HStack(spacing: spacing) {
-            ZStack(alignment: .trailing) {
-                Text(duration).hidden().accessibilityHidden(true)
-                Text(elapsed).accessibilityLabel("播放位置 \(elapsed)")
+            if showsTimeLabels {
+                ZStack(alignment: .trailing) {
+                    Text(duration).hidden().accessibilityHidden(true)
+                    Text(elapsed).accessibilityLabel("播放位置 \(elapsed)")
+                }
+                .monospacedDigit()
             }
-            .monospacedDigit()
 
             Slider(value: Binding(
                 get: { min(position, upperBound) },
@@ -71,9 +74,11 @@ struct VideoTimeline<Control: Hashable>: View {
                 $0.disablesAnimations = true
             }
 
-            Text(duration)
-                .monospacedDigit()
-                .accessibilityLabel("总时长 \(duration)")
+            if showsTimeLabels {
+                Text(duration)
+                    .monospacedDigit()
+                    .accessibilityLabel("总时长 \(duration)")
+            }
         }
         .font(.caption)
         .onChange(of: canSeek) { _, enabled in

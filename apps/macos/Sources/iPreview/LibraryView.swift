@@ -317,20 +317,25 @@ struct LibraryView: View {
     }
 
     private var sidebarFooter: some View {
-        let hasBackgroundAudio = audio.playsInBackground && audio.track != nil && audio.album != nil
-        let horizontal = hasBackgroundAudio && sidebarVisibility != .detailOnly
-        let layout = horizontal ? AnyLayout(HStackLayout(spacing: 5)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
-        return layout {
-            sidebarToggle
-            settingsButton
-            if hasBackgroundAudio, let track = audio.track, let album = audio.album {
-                if horizontal { Spacer(minLength: 0) }
-                AudioMiniPlayerButton(audio: audio, track: track, album: album, open: openBackgroundAudio)
-                    .disabled(libraryOverlayShown)
+        let collapsed = sidebarVisibility == .detailOnly
+        return HStack(alignment: .bottom, spacing: 8) {
+            VStack(spacing: 5) {
+                if collapsed { backgroundAudioPlayer(collapsed: true) }
+                sidebarToggle
+                settingsButton
             }
+            if !collapsed { backgroundAudioPlayer(collapsed: false) }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func backgroundAudioPlayer(collapsed: Bool) -> some View {
+        if audio.playsInBackground, let track = audio.track, let album = audio.album {
+            AudioMiniPlayer(audio: audio, track: track, album: album, collapsed: collapsed, open: openBackgroundAudio)
+                .disabled(libraryOverlayShown)
+        }
     }
 
     private var settingsButton: some View {
