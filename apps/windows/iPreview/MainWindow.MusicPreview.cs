@@ -19,7 +19,6 @@ public sealed partial class MainWindow
     private sealed record MusicAlbum(string Name, Media[] Tracks, Media[] Covers);
 
     private MusicAlbum? musicPreview;
-    private CancellationTokenSource? musicCoverLoad;
     private Media? currentAlbumTrack;
     private MusicAlbum? musicSession;
     private Media? musicTrack;
@@ -29,9 +28,9 @@ public sealed partial class MainWindow
     private readonly DispatcherTimer musicClock = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private readonly VideoSeek musicSeek = new();
     private readonly Dictionary<long, Task<BitmapImage?>> musicQueueArtwork = [];
-    private (MusicAlbum Album, Media Track)? miniMusicArtworkFor;
-    private CancellationTokenSource? miniMusicArtworkLoad;
-    private (MusicAlbum Album, BitmapImage? Cover)? miniMusicAlbumArtwork;
+    private (MusicAlbum Album, Media Track)? musicArtworkFor;
+    private CancellationTokenSource? musicArtworkLoad;
+    private (MusicAlbum Album, BitmapImage? Cover)? musicAlbumArtwork;
     private bool musicBackground;
     private bool musicQueueShown;
     private bool musicLocked;
@@ -112,12 +111,9 @@ public sealed partial class MainWindow
         if (ReferenceEquals(musicPreview, album))
             return;
         musicPreview = album;
-        musicCoverLoad?.Cancel();
         musicQueueArtwork.Clear();
-        MusicDeck.Artwork = null;
         MusicAlbumTitle.Text = album.Name;
         MusicTracks.ItemsSource = album.Tracks;
-        _ = LoadMusicPreviewCover(album);
     }
 
     private void RefreshMusicSessionFromCatalog()
@@ -399,7 +395,7 @@ public sealed partial class MainWindow
             index = CurrentMusicIndex;
             layout = new(BrowseMode.List, 1);
         }
-        MiniMusicCoverButton.Flyout.Hide();
+        MiniMusicFlyout.Hide();
         OpenPreview(items, index, layout);
     }
 
@@ -554,7 +550,13 @@ public sealed partial class MainWindow
 
         MusicDeck.IsPlaying = playing && musicPreview is not null;
         var mini = musicBackground && musicPreview is null;
-        UpdateMiniMusicArtwork(mini);
+        var miniVisibility = mini ? Visibility.Visible : Visibility.Collapsed;
+        if (MiniMusicPanel.Visibility != miniVisibility)
+        {
+            MiniMusicPanel.Visibility = miniVisibility;
+            UpdateSidebarFooterLayout();
+        }
+        UpdateMusicArtwork();
         if (musicPreview is not null)
         {
             MusicPrevious.IsEnabled = index > 0;
@@ -591,69 +593,57 @@ public sealed partial class MainWindow
         }
     }
 
-    private void UpdateMiniMusicArtwork(bool visible)
+    private void UpdateMusicArtwork()
     {
-        if (visible && musicSession is { } album && musicTrack is { } track)
-        {
-            if (MiniMusicCoverButton.Visibility != Visibility.Visible)
-            {
-                MiniMusicCoverButton.Visibility = Visibility.Visible;
-                UpdateSidebarFooterLayout();
-            }
-            if (miniMusicArtworkFor is not { } artwork ||
-                !ReferenceEquals(artwork.Album, album) || artwork.Track != track)
-            {
-                miniMusicArtworkFor = (album, track);
-                MiniMusicCover.ImageSource = null;
-                MiniMusicCoverPlaceholder.Visibility = Visibility.Visible;
-                miniMusicArtworkLoad?.Cancel();
-                _ = ReadMiniMusicArtwork(album, track);
-            }
-        }
-        else if (MiniMusicCoverButton.Visibility == Visibility.Visible)
-        {
-            MiniMusicCoverButton.Flyout.Hide();
-            MiniMusicCoverButton.Visibility = Visibility.Collapsed;
-            UpdateSidebarFooterLayout();
-            MiniMusicCover.ImageSource = null;
-            miniMusicArtworkFor = null;
-            miniMusicArtworkLoad?.Cancel();
-        }
+        if (musicAlbumArtwork is { } cached && !ReferenceEquals(cached.Album, musicSession))
+            musicAlbumArtwork = null;
 
-        if (miniMusicAlbumArtwork is { } cached && !ReferenceEquals(cached.Album, musicSession))
-            miniMusicAlbumArtwork = null;
+        if (musicSession is not { } album || musicTrack is not { } track)
+        {
+            if (musicArtworkFor is not null)
+            {
+                musicArtworkFor = null;
+                musicArtworkLoad?.Cancel();
+                ShowMusicArtwork(null);
+            }
+            return;
+        }
+        if (musicArtworkFor is { } artwork && ReferenceEquals(artwork.Album, album) && artwork.Track == track)
+            return;
+
+        musicArtworkFor = (album, track);
+        musicArtworkLoad?.Cancel();
+        ShowMusicArtwork(null);
+        _ = ReadMusicArtwork(album, track);
     }
 
-    private async Task ReadMiniMusicArtwork(MusicAlbum album, Media track)
+    private async Task ReadMusicArtwork(MusicAlbum album, Media track)
     {
         using var request = new CancellationTokenSource();
-        miniMusicArtworkLoad = request;
+        musicArtworkLoad = request;
         try
         {
-            const int width = 96;
+            const int width = 720;
             var cover = track.Available ? await ReadTrackMusicCover(track, width, request.Token) : null;
             if (cover is null && !request.IsCancellationRequested)
             {
-                if (miniMusicAlbumArtwork is { } cached && ReferenceEquals(cached.Album, album))
+                if (musicAlbumArtwork is { } cached && ReferenceEquals(cached.Album, album))
                     cover = cached.Cover;
                 else
                 {
                     cover = await ReadMusicCover(album, width, request.Token);
                     request.Token.ThrowIfCancellationRequested();
-                    miniMusicAlbumArtwork = (album, cover);
+                    musicAlbumArtwork = (album, cover);
                 }
             }
             if (!request.IsCancellationRequested)
-            {
-                MiniMusicCover.ImageSource = cover;
-                MiniMusicCoverPlaceholder.Visibility = cover is null ? Visibility.Visible : Visibility.Collapsed;
-            }
+                ShowMusicArtwork(cover);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         finally
         {
-            if (ReferenceEquals(miniMusicArtworkLoad, request))
-                miniMusicArtworkLoad = null;
+            if (ReferenceEquals(musicArtworkLoad, request))
+                musicArtworkLoad = null;
         }
     }
 
@@ -663,11 +653,9 @@ public sealed partial class MainWindow
             return;
         musicPreview = null;
         musicLocked = false;
-        musicCoverLoad?.Cancel();
         MusicStage.Visibility = MusicControls.Visibility = Visibility.Collapsed;
         MusicTracks.ItemsSource = null;
         musicQueueArtwork.Clear();
-        MusicDeck.Artwork = null;
         MusicDeck.IsPlaying = false;
         if (!musicBackground)
             EndMusicSession();
@@ -675,24 +663,11 @@ public sealed partial class MainWindow
             RenderMusic();
     }
 
-    private async Task LoadMusicPreviewCover(MusicAlbum album)
+    private void ShowMusicArtwork(BitmapImage? cover)
     {
-        using var request = new CancellationTokenSource();
-        musicCoverLoad = request;
-        try
-        {
-            var cover = await ReadMusicCover(album, 720, request.Token);
-            if (ReferenceEquals(album, musicPreview) && !request.IsCancellationRequested)
-            {
-                MusicDeck.Artwork = cover;
-            }
-        }
-        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
-        finally
-        {
-            if (ReferenceEquals(musicCoverLoad, request))
-                musicCoverLoad = null;
-        }
+        MusicDeck.Artwork = MiniMusicCover.ImageSource = MiniMusicRailCover.ImageSource = cover;
+        MiniMusicCoverPlaceholder.Visibility = MiniMusicRailCoverPlaceholder.Visibility =
+            cover is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static async Task<BitmapImage?> ReadMusicCover(MusicAlbum album, int width, CancellationToken cancellationToken = default)

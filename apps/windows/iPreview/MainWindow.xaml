@@ -24,6 +24,9 @@
                     <Rectangle Width="1.25" RadiusX="0.625" RadiusY="0.625"
                                HorizontalAlignment="Right" Margin="0,0,4.5,0"
                                Fill="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ContentPresenter Content="{TemplateBinding Content}" Width="8" Height="8" Margin="1.5,0,0,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
                 </Grid>
             </ControlTemplate>
             <Style x:Key="LibraryCardStyle" TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
@@ -241,74 +244,95 @@
                     </StackPanel>
                 </ScrollViewer>
                 <Grid Grid.Row="1" Margin="12,4,9,12">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Button x:Name="SidebarToggleButton" Click="ToggleSidebar" Style="{StaticResource LibraryIconButton}"
-                            VerticalAlignment="Center" AutomationProperties.Name="收起侧边栏" ToolTipService.ToolTip="收起侧边栏">
-                        <Grid Width="16" Height="12">
-                            <Border BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" BorderThickness="1.25" CornerRadius="2.5" />
-                            <Rectangle x:Name="SidebarToggleDivider" Width="1.25" Height="12" RadiusX="0.625" RadiusY="0.625"
-                                       HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4.5,0,0,0"
-                                       Fill="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Grid>
-                    </Button>
-                    <Button x:Name="SettingsButton" Grid.Row="1" Margin="0,4,0,0" Click="ShowSettings" Style="{StaticResource LibraryIconButton}"
-                            VerticalAlignment="Center" AutomationProperties.Name="设置" ToolTipService.ToolTip="设置">
-                        <FontIcon Glyph="&#xE713;" FontSize="15" />
-                    </Button>
-                    <Button x:Name="MiniMusicCoverButton" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Right"
-                            Style="{StaticResource LibraryIconButton}" Width="30" Height="30"
-                            AutomationProperties.Name="展开后台播放控制" ToolTipService.ToolTip="展开后台播放控制">
-                        <Border Width="28" Height="28" CornerRadius="4"
-                                Background="{ThemeResource ControlFillColorSecondaryBrush}">
-                            <Grid AutomationProperties.AccessibilityView="Raw">
-                                <FontIcon x:Name="MiniMusicCoverPlaceholder" Glyph="&#xE8D6;" FontSize="15" />
-                                <Border CornerRadius="4">
-                                    <Border.Background>
-                                        <ImageBrush x:Name="MiniMusicCover" Stretch="UniformToFill" />
-                                    </Border.Background>
-                                </Border>
+                    <StackPanel VerticalAlignment="Bottom" Spacing="4">
+                        <Button x:Name="MiniMusicCoverButton" Visibility="Collapsed"
+                                Style="{StaticResource LibraryIconButton}" Width="30" Height="30"
+                                AutomationProperties.Name="展开后台播放控制" ToolTipService.ToolTip="展开后台播放控制">
+                            <Border Width="28" Height="28" CornerRadius="4" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                    AutomationProperties.AccessibilityView="Raw">
+                                <Grid>
+                                    <FontIcon x:Name="MiniMusicRailCoverPlaceholder" Glyph="&#xE8D6;" FontSize="15" />
+                                    <Border CornerRadius="4">
+                                        <Border.Background>
+                                            <ImageBrush x:Name="MiniMusicRailCover" Stretch="UniformToFill" />
+                                        </Border.Background>
+                                    </Border>
+                                </Grid>
+                            </Border>
+                            <Button.Flyout>
+                                <Flyout x:Name="MiniMusicFlyout" Placement="Top">
+                                    <Border x:Name="MiniMusicFlyoutHost" Width="164" />
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="SidebarToggleButton" Click="ToggleSidebar" Style="{StaticResource LibraryIconButton}"
+                                AutomationProperties.Name="收起侧边栏" ToolTipService.ToolTip="收起侧边栏">
+                            <Grid Width="16" Height="12">
+                                <Border BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" BorderThickness="1.25" CornerRadius="2.5" />
+                                <Rectangle x:Name="SidebarToggleDivider" Width="1.25" Height="12" RadiusX="0.625" RadiusY="0.625"
+                                           HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4.5,0,0,0"
+                                           Fill="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Grid>
-                        </Border>
-                        <Button.Flyout>
-                            <Flyout Placement="Top">
-                                <StackPanel Width="174" Spacing="4">
-                                    <Button Click="OpenMiniMusic" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                            Padding="6,4" AutomationProperties.Name="打开音乐播放">
-                                        <TextBlock x:Name="MiniMusicTrack" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
-                                    </Button>
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
-                                        <Button x:Name="MiniMusicPrevious" Style="{StaticResource LibraryIconButton}" Click="PreviousMusic"
-                                                AutomationProperties.Name="上一曲" ToolTipService.ToolTip="上一曲">
-                                            <FontIcon Glyph="&#xE892;" FontSize="13" />
-                                        </Button>
-                                        <Button x:Name="MiniMusicPlayPause" Style="{StaticResource LibraryIconButton}" Click="PlayPauseMusic"
-                                                AutomationProperties.Name="播放或暂停" ToolTipService.ToolTip="播放或暂停">
-                                            <FontIcon x:Name="MiniMusicPlayPauseIcon" Glyph="&#xE768;" FontSize="14" />
-                                        </Button>
-                                        <Button x:Name="MiniMusicNext" Style="{StaticResource LibraryIconButton}" Click="NextMusic"
-                                                AutomationProperties.Name="下一曲" ToolTipService.ToolTip="下一曲">
-                                            <FontIcon Glyph="&#xE893;" FontSize="13" />
-                                        </Button>
-                                    </StackPanel>
-                                    <Slider x:Name="MiniMusicTimeline" Minimum="0" Maximum="1" StepFrequency=".25" SmallChange="1"
-                                            IsThumbToolTipEnabled="False" ValueChanged="MusicProgressChanged"
-                                            AutomationProperties.Name="后台曲目进度" />
-                                    <TextBlock x:Name="MiniMusicError" Visibility="Collapsed" MaxLines="2" TextWrapping="Wrap"
-                                               TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"
-                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" FontSize="12" />
-                                </StackPanel>
-                            </Flyout>
-                        </Button.Flyout>
-                    </Button>
+                        </Button>
+                        <Button x:Name="SettingsButton" Click="ShowSettings" Style="{StaticResource LibraryIconButton}"
+                                AutomationProperties.Name="设置" ToolTipService.ToolTip="设置">
+                            <FontIcon Glyph="&#xE713;" FontSize="15" />
+                        </Button>
+                    </StackPanel>
+                    <Border x:Name="MiniMusicInlineHost" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Bottom"
+                            Visibility="Collapsed">
+                        <StackPanel x:Name="MiniMusicPanel" Visibility="Collapsed" Spacing="2">
+                            <Button Click="OpenMiniMusic" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Style="{StaticResource LibrarySubtleButton}" Padding="3,2"
+                                    AutomationProperties.Name="打开音乐播放" ToolTipService.ToolTip="打开音乐播放">
+                                <Grid ColumnSpacing="5">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="28" Height="28" CornerRadius="4" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                            AutomationProperties.AccessibilityView="Raw">
+                                        <Grid>
+                                            <FontIcon x:Name="MiniMusicCoverPlaceholder" Glyph="&#xE8D6;" FontSize="15" />
+                                            <Border CornerRadius="4">
+                                                <Border.Background>
+                                                    <ImageBrush x:Name="MiniMusicCover" Stretch="UniformToFill" />
+                                                </Border.Background>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="MiniMusicTrack" Grid.Column="1" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" FontSize="12" FontWeight="SemiBold" />
+                                    <FontIcon Grid.Column="2" Glyph="&#xE8A7;" FontSize="11" />
+                                </Grid>
+                            </Button>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4">
+                                <Button x:Name="MiniMusicPrevious" Style="{StaticResource LibraryIconButton}" Click="PreviousMusic"
+                                        AutomationProperties.Name="上一曲" ToolTipService.ToolTip="上一曲">
+                                    <FontIcon Glyph="&#xE892;" FontSize="13" />
+                                </Button>
+                                <Button x:Name="MiniMusicPlayPause" Style="{StaticResource LibraryIconButton}" Click="PlayPauseMusic"
+                                        AutomationProperties.Name="播放或暂停" ToolTipService.ToolTip="播放或暂停">
+                                    <FontIcon x:Name="MiniMusicPlayPauseIcon" Glyph="&#xE768;" FontSize="14" />
+                                </Button>
+                                <Button x:Name="MiniMusicNext" Style="{StaticResource LibraryIconButton}" Click="NextMusic"
+                                        AutomationProperties.Name="下一曲" ToolTipService.ToolTip="下一曲">
+                                    <FontIcon Glyph="&#xE893;" FontSize="13" />
+                                </Button>
+                            </StackPanel>
+                            <Slider x:Name="MiniMusicTimeline" Minimum="0" Maximum="1" MinWidth="0" StepFrequency=".25" SmallChange="1"
+                                    IsThumbToolTipEnabled="False" ValueChanged="MusicProgressChanged"
+                                    AutomationProperties.Name="后台曲目进度" />
+                            <TextBlock x:Name="MiniMusicError" Visibility="Collapsed" MaxLines="2" TextWrapping="Wrap"
+                                       TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"
+                                       Foreground="{ThemeResource SystemFillColorCriticalBrush}" FontSize="12" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Grid>
             <Grid x:Name="AppTitleBar" Grid.ColumnSpan="2" Background="Transparent" Height="32"
@@ -1586,10 +1610,11 @@
                                                         <Button x:Name="CloseMusicQueueButton" Grid.Column="1" Click="CloseMusicQueue"
                                                                 Style="{StaticResource LibraryIconButton}"
                                                                 AutomationProperties.Name="收起播放列表" ToolTipService.ToolTip="收起播放列表">
-                                                            <StackPanel Orientation="Horizontal" Spacing="2" AutomationProperties.AccessibilityView="Raw">
-                                                                <ContentControl Template="{StaticResource RightSidebarIcon}" IsTabStop="False" />
-                                                                <FontIcon Glyph="&#xE76C;" FontSize="9" />
-                                                            </StackPanel>
+                                                            <ContentControl Template="{StaticResource RightSidebarIcon}" IsTabStop="False"
+                                                                            AutomationProperties.AccessibilityView="Raw">
+                                                                <Path Data="M 0,2.5 L 5,2.5 M 3,0.5 L 5,2.5 L 3,4.5" StrokeThickness="1"
+                                                                      Stroke="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                            </ContentControl>
                                                         </Button>
                                                     </Grid>
                                                     <ListView x:Name="MusicTracks" Grid.Row="1" SelectionMode="Single" SingleSelectionFollowsFocus="False"

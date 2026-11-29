@@ -106,13 +106,21 @@ public sealed partial class MainWindow
 
     private void UpdateSidebarFooterLayout()
     {
-        var inlineMusic = !sidebarCollapsed && MiniMusicCoverButton.Visibility == Visibility.Visible;
-        Grid.SetColumn(SettingsButton, inlineMusic ? 1 : 0);
-        Grid.SetRow(SettingsButton, inlineMusic ? 0 : 1);
-        SettingsButton.Margin = new Thickness(0, inlineMusic ? 0 : 4, 0, 0);
-        Grid.SetColumn(MiniMusicCoverButton, sidebarCollapsed ? 0 : 2);
-        Grid.SetRow(MiniMusicCoverButton, sidebarCollapsed ? 2 : 0);
-        MiniMusicCoverButton.Margin = new Thickness(0, sidebarCollapsed ? 4 : 0, 0, 0);
+        var visible = MiniMusicPanel.Visibility == Visibility.Visible;
+        if (!sidebarCollapsed || !visible)
+            MiniMusicFlyout.Hide();
+        MiniMusicCoverButton.Visibility = visible && sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        MiniMusicInlineHost.Visibility = visible && !sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible)
+            return;
+
+        var (source, destination) = sidebarCollapsed ? (MiniMusicInlineHost, MiniMusicFlyoutHost)
+            : (MiniMusicFlyoutHost, MiniMusicInlineHost);
+        if (destination.Child is null)
+        {
+            source.Child = null;
+            destination.Child = MiniMusicPanel;
+        }
     }
 
     private void SidebarSizeChanged(object sender, SizeChangedEventArgs args) =>
