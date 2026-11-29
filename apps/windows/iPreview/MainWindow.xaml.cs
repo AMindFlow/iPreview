@@ -97,6 +97,7 @@ public sealed partial class MainWindow : Window
             previewCopyTimer.Stop();
             imageSlideClock.Stop();
             comicPageLoad?.Cancel();
+            ClearComicImages();
             previewGeneration++;
             filmstripGeneration++;
             ResetMusicPreview();
@@ -848,7 +849,7 @@ public sealed partial class MainWindow : Window
         StopNativeVideoVerification();
         previewSort.Cancel();
         ResetPreviewCopyFeedback();
-        var selectedId = previewTiles[previewIndex].Media.Id;
+        var selectedId = comicDisplayed?.ActivePage ?? previewTiles[previewIndex].Media.Id;
         if (player?.PlaybackSession.CanPause == true)
             player.Pause();
         if (fallbackVideo?.State == LibVlcNative.State.Playing)

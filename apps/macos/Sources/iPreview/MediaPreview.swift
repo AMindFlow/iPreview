@@ -11,6 +11,7 @@ final class PreviewSession {
     let layout: BrowseLayout
     var index: Int
     private(set) var closingSelection: Int64?
+    var presentedComicSelection: Int64?
     private var audioSelection: Media?
 
     var media: Media { audioSelection ?? items[index] }
@@ -38,7 +39,7 @@ final class PreviewSession {
         if let audioSelection, items.contains(where: { $0.id == audioSelection.id }) {
             closingSelection = audioSelection.id
         } else {
-            closingSelection = items[index].id
+            closingSelection = presentedComicSelection ?? items[index].id
         }
     }
 }
@@ -200,9 +201,11 @@ struct MediaPreview: View {
                         ComicPhotoSpread(first: session.items[spread.first],
                                          second: spread.second.map { session.items[$0] },
                                          position: spread.first,
+                                         activePage: media.id,
                                          shouldTurn: comicTurnTarget == media.id,
                                          reduceMotion: reduceMotion,
                                          poster: { thumbnail($0)?.image },
+                                         presented: { session.presentedComicSelection = $0 },
                                          resolved: { first, second in
                                              resolvedLeftPage = first
                                              resolvedRightPage = second
@@ -280,6 +283,7 @@ struct MediaPreview: View {
         .onChange(of: comic) { _, reading in
             if !reading {
                 comicTurnTarget = nil
+                session.presentedComicSelection = nil
                 resolvedLeftPage = nil
                 resolvedRightPage = nil
             }
@@ -436,10 +440,9 @@ struct MediaPreview: View {
         let turningPage = comicSpread != nil && session.items[index].kind == .image
         if turningPage {
             comicTurnTarget = session.items[index].id
-            resolvedLeftPage = nil
-            resolvedRightPage = nil
         } else {
             comicTurnTarget = nil
+            session.presentedComicSelection = nil
         }
         session.index = index
     }

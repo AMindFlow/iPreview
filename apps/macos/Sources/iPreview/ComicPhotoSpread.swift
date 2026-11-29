@@ -6,9 +6,11 @@ struct ComicPhotoSpread: View {
     let first: Media
     let second: Media?
     let position: Int
+    let activePage: Int64
     let shouldTurn: Bool
     let reduceMotion: Bool
     let poster: (Int64) -> CGImage?
+    let presented: (Int64) -> Void
     let resolved: (Int64, Int64?) -> Void
 
     @State private var display: Spread?
@@ -18,6 +20,8 @@ struct ComicPhotoSpread: View {
         let first: Media
         let second: Media?
         let position: Int
+        let activePage: Int64
+        let reduceMotion: Bool
     }
 
     private struct Page {
@@ -54,7 +58,8 @@ struct ComicPhotoSpread: View {
     private static let duration = 0.28
 
     var body: some View {
-        let request = Request(first: first, second: second, position: position)
+        let request = Request(first: first, second: second, position: position,
+                              activePage: activePage, reduceMotion: reduceMotion)
         GeometryReader { geometry in
             ZStack {
                 if let display {
@@ -94,7 +99,8 @@ struct ComicPhotoSpread: View {
             let rightPage = request.second.flatMap { media in right.map { Page(media: media, photo: $0) } }
             let next = Spread(left: Page(media: request.first, photo: left), right: rightPage, position: request.position)
             display = next
-            if let previous, shouldTurn, !reduceMotion, previous.canTurn, next.canTurn,
+            presented(request.activePage)
+            if let previous, shouldTurn, !request.reduceMotion, previous.canTurn, next.canTurn,
                previous.position != next.position {
                 turn = Turn(from: previous, forward: next.position > previous.position, started: .now)
             } else {
@@ -136,8 +142,6 @@ struct ComicPhotoSpread: View {
             let phase = CGFloat(progress * progress * (3 - 2 * progress))
             let lift = sin(.pi * phase)
             let front = phase < 0.5
-            let exposure = min(1, phase * 5)
-            let settle = min(1, max(0, (phase - 0.5) * 3))
             let source = turn.from
             let forward = turn.forward
             let opening = destination.slot(onRight: forward)
@@ -146,12 +150,16 @@ struct ComicPhotoSpread: View {
             let face = front ? frontSlot : backSlot
 
             if destination.right != nil {
-                artwork(opening, size: size).opacity(exposure)
+                let aligned = rect(for: opening, in: size) == rect(for: frontSlot, in: size)
+                artwork(opening, size: size).opacity(aligned ? 1 : min(1, phase * 5))
             }
             if source.right != nil {
-                artwork(source.slot(onRight: !forward), size: size).opacity(1 - settle)
+                let stationary = source.slot(onRight: !forward)
+                let aligned = rect(for: stationary, in: size) == rect(for: backSlot, in: size)
+                let settling = aligned ? 0 : min(1, max(0, (phase - 0.84) / 0.16))
+                artwork(backSlot, size: size).opacity(settling)
+                artwork(stationary, size: size).opacity(1 - settling)
             }
-            artwork(backSlot, size: size).opacity(settle)
             paperLeaf(face, frontSlot: frontSlot, backSlot: backSlot, forward: forward,
                       front: front, phase: phase, lift: lift, size: size)
         }

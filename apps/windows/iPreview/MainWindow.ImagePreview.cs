@@ -116,7 +116,7 @@ public sealed partial class MainWindow
                 return;
 
             var previous = comicDisplayed;
-            var frame = new ComicFrame(spread, images[0], images[1]);
+            var frame = new ComicFrame(spread, previewTiles[previewIndex].Media.Id, images[0], images[1]);
             comicDisplayed = frame;
             DisplayComic(frame);
             if (turningForward.HasValue && workMotionSettings.AnimationsEnabled &&

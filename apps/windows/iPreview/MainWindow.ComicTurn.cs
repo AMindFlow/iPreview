@@ -14,7 +14,7 @@ namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private sealed record ComicFrame(PhotoSpread Spread, BitmapImage? Left, BitmapImage? Right)
+    private sealed record ComicFrame(PhotoSpread Spread, long ActivePage, BitmapImage? Left, BitmapImage? Right)
     {
         public bool CanTurn => Left is not null && (Spread.Second is null || Right is not null);
 
@@ -72,6 +72,8 @@ public sealed partial class MainWindow
         private readonly LinearGradientBrush frontCrease;
         private readonly LinearGradientBrush backCrease;
         private Size? previousArea;
+        private bool openingAligned;
+        private bool landingAligned;
         private bool? showingFront;
 
         public Task Completion => finished.Task;
@@ -139,20 +141,29 @@ public sealed partial class MainWindow
                 previousArea = area;
                 clip.Rect = new Rect(0, 0, area.Width, area.Height);
                 if (opening is not null)
-                    Place(openingImage, opening.Fit(area));
+                {
+                    var openingBounds = opening.Fit(area);
+                    Place(openingImage, openingBounds);
+                    openingAligned = openingBounds == front.Fit(area);
+                }
                 if (stationary is not null)
-                    Place(stationaryImage, stationary.Fit(area));
-                Place(landingImage, back.Fit(area));
+                {
+                    var stationaryBounds = stationary.Fit(area);
+                    var landingBounds = back.Fit(area);
+                    Place(stationaryImage, stationaryBounds);
+                    Place(landingImage, landingBounds);
+                    landingAligned = stationaryBounds == landingBounds;
+                }
             }
 
             var phase = progress * progress * (3 - 2 * progress);
             var lift = Math.Sin(Math.PI * phase);
             var isFront = phase < 0.5;
             var foldsToRight = isFront ? forward : !forward;
-            var settle = Math.Clamp((phase - 0.5) * 3, 0, 1);
-            openingImage.Opacity = Math.Min(1, phase * 5);
-            stationaryImage.Opacity = 1 - settle;
-            landingImage.Opacity = settle;
+            openingImage.Opacity = openingAligned ? 1 : Math.Min(1, phase * 5);
+            var settling = stationary is null || landingAligned ? 0 : Math.Clamp((phase - 0.84) / 0.16, 0, 1);
+            stationaryImage.Opacity = 1 - settling;
+            landingImage.Opacity = settling;
 
             var start = front.Fit(area);
             var end = back.Fit(area);
