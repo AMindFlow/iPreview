@@ -99,7 +99,6 @@ public sealed partial class MainWindow : Window
             previewCopyTimer.Stop();
             imageSlideClock.Stop();
             comicChromeClock.Stop();
-            comicChromeFade?.Stop();
             comicPageLoad?.Cancel();
             ClearComicImages();
             previewGeneration++;
@@ -951,8 +950,7 @@ public sealed partial class MainWindow : Window
 
     private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (HandleComicShortcut(args))
-            return;
+        RenewComicChrome();
         if (BrowsingVideoWork)
         {
             WorkWorkspaceKeyDown(args);
