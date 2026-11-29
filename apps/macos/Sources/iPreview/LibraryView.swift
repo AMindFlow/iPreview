@@ -34,7 +34,6 @@ struct LibraryView: View {
     @ViewState private var preview: PreviewSession?
     @ViewState private var videoWorkPreview: VideoWorkPreviewSession?
     @ViewState private var audio = AudioPlaybackSession()
-    @ViewState private var showsCompactAudioPlayer = false
     @FocusState private var focus: Focus?
     @FocusState private var focusedSidebarFavorite: SourceAlbumKey?
 
@@ -318,38 +317,34 @@ struct LibraryView: View {
     }
 
     private var sidebarFooter: some View {
-        let size = LibraryTitleBarLayout.buttonSize
-        return VStack(alignment: .leading, spacing: 5) {
-            if audio.playsInBackground, let track = audio.track {
-                if sidebarVisibility == .detailOnly {
-                    AudioTransportButton(label: "后台音乐", icon: "music.note") {
-                        showsCompactAudioPlayer.toggle()
-                    }
-                    .disabled(libraryOverlayShown)
-                    .popover(isPresented: $showsCompactAudioPlayer, arrowEdge: .trailing) {
-                        AudioMiniPlayer(audio: audio, track: track, open: openBackgroundAudio)
-                            .frame(width: 176)
-                            .padding(8)
-                    }
-                } else {
-                    AudioMiniPlayer(audio: audio, track: track, open: openBackgroundAudio)
-                        .disabled(libraryOverlayShown)
-                }
-            }
+        let hasBackgroundAudio = audio.playsInBackground && audio.track != nil && audio.album != nil
+        let horizontal = hasBackgroundAudio && sidebarVisibility != .detailOnly
+        let layout = horizontal ? AnyLayout(HStackLayout(spacing: 5)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+        return layout {
             sidebarToggle
-            Button(action: showSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: size, height: size)
+            settingsButton
+            if hasBackgroundAudio, let track = audio.track, let album = audio.album {
+                if horizontal { Spacer(minLength: 0) }
+                AudioMiniPlayerButton(audio: audio, track: track, album: album, open: openBackgroundAudio)
+                    .disabled(libraryOverlayShown)
             }
-            .buttonStyle(LibraryIconButtonStyle())
-            .accessibilityLabel("设置")
-            .accessibilityIdentifier("library-settings")
-            .help("设置")
-            .disabled(!canChooseFolder)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    private var settingsButton: some View {
+        let size = LibraryTitleBarLayout.buttonSize
+        return Button(action: showSettings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: size, height: size)
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .accessibilityLabel("设置")
+        .accessibilityIdentifier("library-settings")
+        .help("设置")
+        .disabled(!canChooseFolder)
     }
 
     private var sidebarToggle: some View {
@@ -1371,7 +1366,6 @@ struct LibraryView: View {
 
     private func openBackgroundAudio() {
         guard canChooseFolder, let track = audio.track, let album = audio.album else { return }
-        showsCompactAudioPlayer = false
         preview = PreviewSession(items: album.tracks, selection: track.id, layout: .list)
     }
 

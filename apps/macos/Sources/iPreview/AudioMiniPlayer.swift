@@ -1,7 +1,64 @@
 import SwiftUI
 import iPreviewCore
 
-struct AudioMiniPlayer: View {
+struct AudioMiniPlayerButton: View {
+    let audio: AudioPlaybackSession
+    let track: Media
+    let album: AudioAlbum
+    let open: () -> Void
+
+    private struct ArtworkRequest: Equatable {
+        let track: Media
+        let album: AudioAlbum
+    }
+
+    @State private var showsControls = false
+    @State private var cover: (request: ArtworkRequest, image: CGImage?)?
+    @State private var albumCover: (album: AudioAlbum, image: CGImage?)?
+
+    var body: some View {
+        let request = ArtworkRequest(track: track, album: album)
+        Button { showsControls.toggle() } label: {
+            AudioAlbumArtwork(image: cover?.request == request ? cover?.image : nil)
+                .frame(width: 30, height: 30)
+                .clipShape(.rect(cornerRadius: 5))
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .accessibilityLabel("后台音乐，\(track.name)")
+        .accessibilityIdentifier("audio-mini-player-toggle")
+        .help("后台音乐")
+        .popover(isPresented: $showsControls, arrowEdge: .trailing) {
+            AudioMiniPlayer(audio: audio, track: track) {
+                showsControls = false
+                open()
+            }
+            .frame(width: 176)
+            .padding(8)
+        }
+        .task(id: request) { await loadCover(request) }
+    }
+
+    private func loadCover(_ request: ArtworkRequest) async {
+        let trackLoad = Task.detached(priority: .utility) {
+            await AudioArtwork.embedded(in: request.track, limit: 96)
+        }
+        let trackCover = await withTaskCancellationHandler { await trackLoad.value } onCancel: { trackLoad.cancel() }
+        guard !Task.isCancelled else { return }
+        if let trackCover {
+            cover = (request, trackCover)
+            return
+        }
+        if albumCover?.album != request.album {
+            let albumLoad = Task.detached(priority: .utility) { await request.album.cover(limit: 96) }
+            let image = await withTaskCancellationHandler { await albumLoad.value } onCancel: { albumLoad.cancel() }
+            guard !Task.isCancelled else { return }
+            albumCover = (request.album, image)
+        }
+        cover = (request, albumCover?.image)
+    }
+}
+
+private struct AudioMiniPlayer: View {
     let audio: AudioPlaybackSession
     let track: Media
     let open: () -> Void

@@ -91,12 +91,12 @@ struct AudioAlbumPreview: View {
                 focus = .deck
             }
             .accessibilityIdentifier("audio-lyrics-toggle")
-            AudioTransportButton(label: showsQueue ? "收起曲目列表" : "展开曲目列表",
-                                 icon: showsQueue ? "sidebar.right" : "list.bullet") {
-                withAnimation(layoutAnimation) { showsQueue.toggle() }
-                focus = .deck
+            if !showsQueue {
+                AudioTransportButton(label: "展开曲目列表", icon: "sidebar.right") {
+                    setQueueVisible(true)
+                }
+                .accessibilityIdentifier("audio-queue-toggle")
             }
-            .accessibilityIdentifier("audio-queue-toggle")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -104,17 +104,26 @@ struct AudioAlbumPreview: View {
 
     private var layoutAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.22) }
 
+    private func setQueueVisible(_ visible: Bool) {
+        withAnimation(layoutAnimation) { showsQueue = visible }
+        focus = .deck
+    }
+
     private var stage: some View {
         GeometryReader { geometry in
             if showsLyrics {
-                let deckWidth = min(460, geometry.size.width * 0.49, geometry.size.height * 1.03)
-                HStack(spacing: 11) {
+                let sidePadding: CGFloat = 17
+                let gap: CGFloat = 11
+                let columnWidth = max(0, (geometry.size.width - 2 * sidePadding - gap) / 2)
+                let deckWidth = min(460, columnWidth, geometry.size.height * 1.03)
+                HStack(spacing: gap) {
                     deck.frame(width: deckWidth)
+                        .frame(width: columnWidth, height: geometry.size.height)
                     AudioLyricsPane(track: track, playback: playback, onSeek: { focus = .deck })
                         .id(track.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: columnWidth, height: geometry.size.height)
                 }
-                .padding(.horizontal, 17)
+                .padding(.horizontal, sidePadding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let deckWidth = min(850, geometry.size.width * 0.83, geometry.size.height * 1.13)
@@ -133,10 +142,26 @@ struct AudioAlbumPreview: View {
 
     private var trackList: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("曲目列表")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 7)
+            HStack {
+                Text("曲目列表")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.leading, 7)
+                Spacer()
+                Button { setQueueVisible(false) } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "sidebar.right")
+                        Image(systemName: "arrow.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .font(.callout.weight(.semibold))
+                    .frame(width: 30, height: 26)
+                }
+                .buttonStyle(LibraryIconButtonStyle())
+                .accessibilityIdentifier("audio-queue-toggle")
+                .accessibilityLabel("收起曲目列表")
+                .help("收起曲目列表")
+            }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(spacing: 3) {
@@ -174,11 +199,12 @@ struct AudioAlbumPreview: View {
                         }
                     }
                 }
-                .onChange(of: track.id, initial: true) { _, id in scroll.scrollTo(id, anchor: .center) }
+                .onChange(of: track.id, initial: true) { _, id in scroll.scrollTo(id) }
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 14)
+        .padding(.top, 7)
+        .padding(.bottom, 14)
         .frame(maxHeight: .infinity)
         .background(.thinMaterial)
         .accessibilityIdentifier("audio-queue")
