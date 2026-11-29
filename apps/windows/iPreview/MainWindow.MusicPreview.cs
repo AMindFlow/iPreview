@@ -82,18 +82,7 @@ public sealed partial class MainWindow
             musicSession = album = AlbumForTrack(selectedTrack);
         }
 
-        var prepare = !ReferenceEquals(musicPreview, album);
-        musicPreview = album;
-        if (prepare)
-        {
-            musicCoverLoad?.Cancel();
-            musicQueueArtwork.Clear();
-            MusicDeck.Artwork = null;
-            MusicAlbumTitle.Text = album.Name;
-            MusicTracks.ItemsSource = album.Tracks;
-            _ = LoadMusicPreviewCover(album);
-        }
-
+        SetMusicPreviewAlbum(album);
         PrepareImagePreview(image: false);
         MainImage.Visibility = VideoSurface.Visibility = PreviewError.Visibility = Visibility.Collapsed;
         VideoControls.Visibility = Visibility.Collapsed;
@@ -108,6 +97,65 @@ public sealed partial class MainWindow
         UpdatePreviewNavigation();
         RefreshPreviewNeighbors();
         RenderMusic();
+    }
+
+    private void SetMusicPreviewAlbum(MusicAlbum album)
+    {
+        if (ReferenceEquals(musicPreview, album))
+            return;
+        musicPreview = album;
+        musicCoverLoad?.Cancel();
+        musicQueueArtwork.Clear();
+        MusicDeck.Artwork = null;
+        MusicAlbumTitle.Text = album.Name;
+        MusicTracks.ItemsSource = album.Tracks;
+        _ = LoadMusicPreviewCover(album);
+    }
+
+    private void RefreshMusicSessionFromCatalog()
+    {
+        if (musicTrack is not { } previous)
+            return;
+        var updated = media.Find(item => item.Id == previous.Id && item.IsAudio);
+        if (updated is not { Available: true } || !MusicMediaIsAccessible(updated))
+        {
+            if (musicPreview is not null)
+                ClosePreview();
+            EndMusicSession();
+            return;
+        }
+
+        musicTrack = updated;
+        var album = AlbumForTrack(updated);
+        if (musicSession is not { } current || current.Name != album.Name ||
+            !current.Tracks.SequenceEqual(album.Tracks) || !current.Covers.SequenceEqual(album.Covers))
+        {
+            musicSession = album;
+            if (musicPreview is not null)
+                SetMusicPreviewAlbum(album);
+        }
+
+        // Reuse the active file handle after a rename, but restart an open still using the old path.
+        if (musicPlayer is null && (previous.RelativePath != updated.RelativePath || previous.Source.Path != updated.Source.Path))
+        {
+            StartMusicTrack(updated, musicWantsPlay);
+            return;
+        }
+
+        if (musicPreview is not null)
+            FocusMusicTrack(updated);
+        RenderMusic();
+    }
+
+    private static bool MusicMediaIsAccessible(Media track)
+    {
+        try
+        {
+            _ = MediaFiles.OpenPath(track);
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static bool ContainsMusicTrack(MusicAlbum album, Media track) =>

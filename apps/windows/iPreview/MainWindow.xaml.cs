@@ -174,6 +174,7 @@ public sealed partial class MainWindow : Window
         UpdateNavigationSelection();
         ShowItems(selected);
         RefreshSearchTagsFromCatalog();
+        RefreshMusicSessionFromCatalog();
     }
 
     private void UpdateNavigationSelection()
