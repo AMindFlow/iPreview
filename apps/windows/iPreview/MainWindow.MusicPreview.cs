@@ -88,7 +88,11 @@ public sealed partial class MainWindow
         VideoControls.Visibility = Visibility.Collapsed;
         MusicStage.Visibility = MusicControls.Visibility = Visibility.Visible;
         if (attach)
+        {
+            musicBackground = false;
+            SetPreviewVideoLock(false);
             SetMusicLock(false);
+        }
         ApplyMusicLayout();
         if (musicTrack?.Id == selectedTrack.Id)
             FocusMusicTrack(selectedTrack);
@@ -169,9 +173,10 @@ public sealed partial class MainWindow
         UpdateImagePreviewIndex(spread: null);
         PreviewTitle.Text = track.FileName;
         MusicSongTitle.Text = Path.GetFileNameWithoutExtension(track.FileName);
-        MusicTracks.SelectedItem = track;
-        if (MusicQueue.Visibility == Visibility.Visible)
-            MusicTracks.ScrollIntoView(track);
+        var queuedTrack = musicPreview?.Tracks.FirstOrDefault(item => item.Id == track.Id);
+        MusicTracks.SelectedItem = queuedTrack;
+        if (queuedTrack is not null && MusicQueue.Visibility == Visibility.Visible)
+            MusicTracks.ScrollIntoView(queuedTrack);
         UpdatePreviewNavigation();
     }
 
