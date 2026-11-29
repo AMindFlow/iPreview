@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -41,6 +42,16 @@ public sealed partial class MainWindow
     private CursorPoint? imagePreviewCursor;
     private long imageControlsLastInput;
     private bool comicPlaybackShortcutHeld;
+    private static readonly string? imageTracePath = Environment.GetEnvironmentVariable("IPREVIEW_IMAGE_TRACE");
+
+    private void TraceImage(string action)
+    {
+        if (imageTracePath is null)
+            return;
+        var gotCursor = GetCursorPos(out var cursor);
+        File.AppendAllText(imageTracePath,
+            $"{DateTime.UtcNow:HH:mm:ss.fff} {previewIndex} {imageSlideState} hidden={imageControlsHidden} fade={CanFadeImageControls} elapsed={Stopwatch.GetElapsedTime(imageControlsLastInput).TotalMilliseconds:0} cursor={gotCursor}:{cursor.X},{cursor.Y} {action}\n");
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorPoint
@@ -75,6 +86,7 @@ public sealed partial class MainWindow
             if (comicSwipe is null && Stopwatch.GetElapsedTime(imageControlsLastInput) >= ImageControlsDelay)
             {
                 imageControlsClock.Stop();
+                TraceImage("timer hide");
                 SetImageControlsHidden(true);
             }
         };
@@ -102,7 +114,7 @@ public sealed partial class MainWindow
             if (!CanFadeImageControls)
                 return;
             imagePreviewPointer = args.GetCurrentPoint(PreviewOverlay).Position;
-            ArmImageControls();
+            ArmImageControls("PointerPressed");
         }), true);
         PreviewOverlay.PointerMoved += (_, args) =>
         {
@@ -118,25 +130,26 @@ public sealed partial class MainWindow
                 if (imagePreviewCursor is { } previous &&
                     Math.Abs(cursor.X - previous.X) < threshold && Math.Abs(cursor.Y - previous.Y) < threshold)
                     return;
-                ArmImageControls();
+                ArmImageControls("MouseMoved");
                 return;
             }
             var position = args.GetCurrentPoint(PreviewOverlay).Position;
             if (imagePreviewPointer is Point last && Math.Abs(position.X - last.X) < 5 && Math.Abs(position.Y - last.Y) < 5)
                 return;
             imagePreviewPointer = position;
-            ArmImageControls();
+            ArmImageControls($"PointerMoved {args.Pointer.PointerDeviceType}");
         };
     }
 
-    private void RenewImageControls()
+    private void RenewImageControls([CallerMemberName] string caller = "")
     {
         if (CanFadeImageControls)
-            ArmImageControls();
+            ArmImageControls(caller);
     }
 
-    private void ArmImageControls()
+    private void ArmImageControls([CallerMemberName] string caller = "")
     {
+        TraceImage("arm " + caller);
         imageControlsLastInput = Stopwatch.GetTimestamp();
         imagePreviewCursor = GetCursorPos(out var cursor) ? cursor : null;
         SetImageControlsHidden(false);
@@ -536,6 +549,7 @@ public sealed partial class MainWindow
     {
         if (imageSlideState != ImageSlideState.Playing || previewIndex < 0 || previewClosing)
             return;
+        TraceImage("advance");
         var next = CurrentComicSpread is { } spread ? spread.Next : previewIndex + 1;
         if (next is int index && index < previewTiles.Count && IsPreviewImage(index))
             ShowPreview(index, ThumbnailOf(previewTiles[index].Media.Id)?.Image, turningForward: true);
