@@ -1,7 +1,12 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.Foundation;
+using Windows.System;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace IPreview;
@@ -17,7 +22,239 @@ public sealed partial class MainWindow
     private bool comicCoverSingle = true;
     private CancellationTokenSource? comicPageLoad;
     private ComicFrame? comicDisplayed;
+    private ComicFrame? comicPreparedLanding;
     private ComicTurn? comicAnimation;
+    private ComicSwipe? comicSwipe;
+    private readonly DispatcherTimer comicWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(190) };
+    private readonly DispatcherTimer comicChromeClock = new() { Interval = TimeSpan.FromSeconds(5) };
+    private double comicWheelDistance;
+    private bool comicWheelSettling;
+    private bool comicChromeHidden;
+    private Point? comicPointer;
+    private Storyboard? comicChromeFade;
+
+    private sealed class ComicSwipe(int index)
+    {
+        public int Index { get; } = index;
+        public CancellationTokenSource? Load { get; set; }
+        public ComicFrame? Frame { get; set; }
+        public ComicTurn? Animation { get; set; }
+    }
+
+    private void InitializeComicControls()
+    {
+        comicWheelIdle.Tick += (_, _) => EndComicWheel();
+        comicChromeClock.Tick += (_, _) =>
+        {
+            comicChromeClock.Stop();
+            if (ComicReadingActive && imageSlideState == ImageSlideState.Playing && comicSwipe is null)
+                SetComicChromeHidden(true);
+        };
+        PreviewOverlay.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler(ComicPointerWheelChanged), true);
+        PreviewOverlay.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler((_, _) => RenewComicChrome()), true);
+        PreviewOverlay.PointerMoved += (_, args) =>
+        {
+            if (!ComicReadingActive)
+                return;
+            var position = args.GetCurrentPoint(PreviewOverlay).Position;
+            if (position == comicPointer)
+                return;
+            comicPointer = position;
+            RenewComicChrome();
+        };
+    }
+
+    private bool HandleComicShortcut(KeyRoutedEventArgs args)
+    {
+        if (!ComicReadingActive || previewClosing)
+            return false;
+        RenewComicChrome();
+        if (args.Key != VirtualKey.P || !KeyIsDown(VirtualKey.Control) || KeyIsDown(VirtualKey.Shift) ||
+            KeyIsDown(VirtualKey.Menu) || KeyIsDown(VirtualKey.LeftWindows) || KeyIsDown(VirtualKey.RightWindows))
+            return false;
+        args.Handled = true;
+        if (!args.KeyStatus.WasKeyDown)
+            ToggleImageSlideshow(PreviewCanvas, args);
+        return true;
+    }
+
+    private void RenewComicChrome()
+    {
+        if (!ComicReadingActive)
+            return;
+        ArmComicChrome();
+    }
+
+    private void ArmComicChrome()
+    {
+        SetComicChromeHidden(false);
+        comicChromeClock.Stop();
+        if (ComicReadingActive && imageSlideState == ImageSlideState.Playing)
+            comicChromeClock.Start();
+    }
+
+    private void SetComicChromeHidden(bool hidden)
+    {
+        if (hidden == comicChromeHidden)
+            return;
+        comicChromeHidden = hidden;
+        if (hidden)
+            PreviewCanvas.Focus(FocusState.Programmatic);
+        Control[] interactive = [PreviewCloseAction, PreviewSortButton, ComicReadingToggle, ComicCoverToggle,
+                                 ImageSlideToggle, ImageSlideStop, ImageSlideInterval, PreviewLeft, PreviewRight];
+        foreach (var command in interactive)
+            command.IsTabStop = !hidden;
+
+        FrameworkElement[] controls = [PreviewTopBar, ImagePreviewBar, PreviewInfoBar, PreviewLeft, PreviewRight];
+        var nextOpacity = hidden ? 0d : 1d;
+        var fade = new Storyboard();
+        var opacities = controls.Select(control => control.Opacity).ToArray();
+        comicChromeFade?.Stop();
+        for (var index = 0; index < controls.Length; index++)
+        {
+            var control = controls[index];
+            control.IsHitTestVisible = !hidden;
+            AutomationProperties.SetAccessibilityView(control, hidden ? AccessibilityView.Raw : AccessibilityView.Content);
+            control.Opacity = nextOpacity;
+            if (!workMotionSettings.AnimationsEnabled)
+                continue;
+            var animation = new DoubleAnimation
+            {
+                From = opacities[index], To = nextOpacity, Duration = TimeSpan.FromMilliseconds(210),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                EnableDependentAnimation = true
+            };
+            Storyboard.SetTarget(animation, control);
+            Storyboard.SetTargetProperty(animation, "Opacity");
+            fade.Children.Add(animation);
+        }
+        comicChromeFade = fade;
+        if (fade.Children.Count > 0)
+            fade.Begin();
+    }
+
+    private void ComicPointerWheelChanged(object sender, PointerRoutedEventArgs args)
+    {
+        if (!ComicReadingActive || previewClosing || comicDisplayed is not { } displayed)
+            return;
+        var pointer = args.GetCurrentPoint(PreviewOverlay).Properties;
+        if (!pointer.IsHorizontalMouseWheel || pointer.MouseWheelDelta == 0)
+            return;
+
+        // Precision touchpads report horizontal packets without explicit begin/end phases.
+        // Wait for the whole burst, including momentum, before accepting another turn.
+        args.Handled = true;
+        RenewComicChrome();
+        comicWheelIdle.Stop();
+        comicWheelIdle.Start();
+        if (comicWheelSettling || comicAnimation is not null)
+            return;
+        comicWheelDistance += pointer.MouseWheelDelta;
+        if (Math.Abs(comicWheelDistance) < 10 ||
+            PreviewDestination(comicWheelDistance > 0 ? BrowseDirection.Right : BrowseDirection.Left) is not int index ||
+            !IsPreviewImage(index))
+        {
+            CancelComicSwipe(resetWheel: false);
+            return;
+        }
+        if (comicSwipe?.Index != index)
+        {
+            CancelComicSwipe(resetWheel: false);
+            var request = comicSwipe = new ComicSwipe(index);
+            imageSlideClock.Stop();
+            _ = PreviewComicSwipe(request, displayed);
+        }
+        comicSwipe?.Animation?.Drag(ComicWheelPhase);
+    }
+
+    private double ComicWheelPhase => Math.Min(.88, Math.Abs(comicWheelDistance) / 260);
+
+    private async Task PreviewComicSwipe(ComicSwipe request, ComicFrame displayed)
+    {
+        using var load = new CancellationTokenSource();
+        request.Load = load;
+        try
+        {
+            var spread = PhotoSpread.Around(request.Index, previewTiles.Count, comicCoverSingle, IsPreviewImage);
+            var frame = await ReadComicFrame(spread, request.Index, load.Token);
+            if (comicSwipe != request || load.IsCancellationRequested)
+                return;
+            request.Frame = frame;
+            if (displayed.CanTurn && frame.CanTurn && workMotionSettings.AnimationsEnabled)
+            {
+                request.Animation = new ComicTurn(ComicPages, displayed, frame,
+                    () => workMotionSettings.AnimationsEnabled, interactive: true);
+                request.Animation.Drag(ComicWheelPhase);
+            }
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        finally
+        {
+            request.Load = null;
+        }
+    }
+
+    private async void EndComicWheel()
+    {
+        comicWheelIdle.Stop();
+        if (comicWheelSettling)
+            return;
+        var commit = Math.Abs(comicWheelDistance) >= 90;
+        comicWheelDistance = 0;
+        if (comicSwipe is not { } request)
+            return;
+        comicWheelSettling = true;
+        if (request.Animation is { } animation)
+        {
+            if (commit && request.Frame is { } landing)
+                DisplayComic(landing);
+            animation.Settle(commit);
+            await animation.Completion;
+            if (comicSwipe != request)
+                return;
+        }
+        comicSwipe = null;
+        comicWheelSettling = false;
+        request.Load?.Cancel();
+        if (commit && !previewClosing && ComicReadingActive)
+        {
+            if (request.Frame is { } ready)
+            {
+                comicPreparedLanding = ready;
+                comicDisplayed = ready;
+                DisplayComic(ready);
+            }
+            ShowPreview(request.Index, poster: null, turningForward: request.Frame is null);
+        }
+        else
+        {
+            RestartImageSlideClock();
+            ArmComicChrome();
+        }
+    }
+
+    private void CancelComicSwipe(bool resetWheel = true)
+    {
+        if (resetWheel)
+        {
+            comicWheelIdle.Stop();
+            comicWheelDistance = 0;
+        }
+        comicWheelSettling = false;
+        if (comicSwipe is not { } request)
+            return;
+        comicSwipe = null;
+        request.Load?.Cancel();
+        if (request.Animation is { } animation)
+        {
+            animation.Finish();
+            if (comicDisplayed is { } displayed)
+                DisplayComic(displayed);
+        }
+        RestartImageSlideClock();
+    }
 
     private bool ComicReadingActive => comicReading && previewIndex >= 0 && previewTiles[previewIndex].Media.IsImage;
     private PhotoSpread? CurrentComicSpread => ComicReadingActive
@@ -29,6 +266,7 @@ public sealed partial class MainWindow
     private PhotoSpread? PrepareImagePreview(bool image)
     {
         imageSlideReady = false;
+        CancelComicSwipe();
         imageSlideClock.Stop();
         comicPageLoad?.Cancel();
         ImagePreviewBar.Visibility = image ? Visibility.Visible : Visibility.Collapsed;
@@ -46,6 +284,8 @@ public sealed partial class MainWindow
     private void ResetComicReading()
     {
         comicReading = false;
+        ArmComicChrome();
+        comicPointer = null;
         ComicReadingToggle.IsChecked = false;
         ComicCoverToggle.Visibility = Visibility.Collapsed;
         ClearComicImages();
@@ -53,18 +293,33 @@ public sealed partial class MainWindow
 
     private void ClearComicImages()
     {
-        comicAnimation?.Finish();
-        comicAnimation = null;
+        imageSlideReady = false;
+        RestoreSettledComicFrame();
         comicDisplayed = null;
+        comicPreparedLanding = null;
         ComicPages.Visibility = Visibility.Collapsed;
         ComicLeftImage.Source = ComicRightImage.Source = null;
+    }
+
+    private void RestoreSettledComicFrame()
+    {
+        CancelComicSwipe();
+        if (comicAnimation is not { } animation)
+            return;
+        comicAnimation = null;
+        animation.Finish();
+        if (comicDisplayed is { } displayed)
+            DisplayComic(displayed);
     }
 
     private void ToggleComicReading(object sender, RoutedEventArgs args)
     {
         if (previewClosing || previewIndex < 0)
             return;
+        if (ComicReadingToggle.IsChecked != true)
+            RestoreSettledComicFrame();
         comicReading = ComicReadingToggle.IsChecked == true;
+        ArmComicChrome();
         ComicCoverToggle.Visibility = comicReading ? Visibility.Visible : Visibility.Collapsed;
         var page = !comicReading && comicDisplayed is { } displayed
             ? previewTiles.FindIndex(tile => tile.Media.Id == displayed.ActivePage)
@@ -110,28 +365,32 @@ public sealed partial class MainWindow
         comicPageLoad = load;
         try
         {
-            var left = LoadComicPage(previewTiles[spread.First].Media, load.Token);
-            var right = spread.Second is int second
-                ? LoadComicPage(previewTiles[second].Media, load.Token)
-                : Task.FromResult<BitmapImage?>(null);
-            var images = await Task.WhenAll(left, right);
+            var active = previewTiles[previewIndex].Media.Id;
+            var prepared = comicPreparedLanding;
+            comicPreparedLanding = null;
+            if (prepared is not null && prepared.Spread == spread && prepared.ActivePage == active)
+                return;
+            var frame = await ReadComicFrame(spread, previewIndex, load.Token);
             if (comicAnimation is { } animation)
                 await animation.Completion.WaitAsync(load.Token);
             if (!CanUpdatePreview(generation))
                 return;
 
             var previous = comicDisplayed;
-            var frame = new ComicFrame(spread, previewTiles[previewIndex].Media.Id, images[0], images[1]);
-            comicDisplayed = frame;
             DisplayComic(frame);
             if (turningForward.HasValue && workMotionSettings.AnimationsEnabled &&
                 previous is { CanTurn: true } && frame.CanTurn && previous.Spread.First != frame.Spread.First)
             {
-                var turn = new ComicTurn(ComicPages, previous, frame, () => workMotionSettings.AnimationsEnabled);
+                var turn = new ComicTurn(ComicPages, previous, frame, () => workMotionSettings.AnimationsEnabled,
+                    onSettled: () => comicDisplayed = frame);
                 comicAnimation = turn;
                 await turn.Completion;
                 if (ReferenceEquals(comicAnimation, turn))
                     comicAnimation = null;
+            }
+            else
+            {
+                comicDisplayed = frame;
             }
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
@@ -140,6 +399,17 @@ public sealed partial class MainWindow
             if (ReferenceEquals(comicPageLoad, load))
                 comicPageLoad = null;
         }
+    }
+
+    private async Task<ComicFrame> ReadComicFrame(PhotoSpread spread, int index, CancellationToken cancellationToken)
+    {
+        var active = previewTiles[index].Media.Id;
+        var left = LoadComicPage(previewTiles[spread.First].Media, cancellationToken);
+        var right = spread.Second is int second
+            ? LoadComicPage(previewTiles[second].Media, cancellationToken)
+            : Task.FromResult<BitmapImage?>(null);
+        var images = await Task.WhenAll(left, right);
+        return new ComicFrame(spread, active, images[0], images[1]);
     }
 
     private static async Task<BitmapImage?> LoadComicPage(Media media, CancellationToken cancellationToken)
@@ -188,6 +458,7 @@ public sealed partial class MainWindow
     private void SetImageSlideState(ImageSlideState state)
     {
         imageSlideState = state;
+        ArmComicChrome();
         ImageSlideToggle.Content = state switch
         {
             ImageSlideState.Playing => "暂停自动播放",
@@ -201,7 +472,7 @@ public sealed partial class MainWindow
     private void RestartImageSlideClock()
     {
         imageSlideClock.Stop();
-        if (imageSlideReady && imageSlideState == ImageSlideState.Playing)
+        if (imageSlideReady && imageSlideState == ImageSlideState.Playing && comicSwipe is null)
             imageSlideClock.Start();
     }
 

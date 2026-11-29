@@ -57,6 +57,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeComicControls();
         Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelinePointerPressed), true);
         Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelinePointerEnded), true);
         Timeline.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TimelinePointerEnded), true);
@@ -97,6 +98,8 @@ public sealed partial class MainWindow : Window
             sidebarAnimation = null;
             previewCopyTimer.Stop();
             imageSlideClock.Stop();
+            comicChromeClock.Stop();
+            comicChromeFade?.Stop();
             comicPageLoad?.Cancel();
             ClearComicImages();
             previewGeneration++;
@@ -849,6 +852,7 @@ public sealed partial class MainWindow : Window
         StopNativeVideoVerification();
         previewSort.Cancel();
         ResetPreviewCopyFeedback();
+        RestoreSettledComicFrame();
         var selectedId = (musicPreview is null ? null : musicTrack?.Id) ??
             comicDisplayed?.ActivePage ?? previewTiles[previewIndex].Media.Id;
         if (player?.PlaybackSession.CanPause == true)
@@ -946,6 +950,8 @@ public sealed partial class MainWindow : Window
 
     private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (HandleComicShortcut(args))
+            return;
         if (BrowsingVideoWork)
         {
             WorkWorkspaceKeyDown(args);

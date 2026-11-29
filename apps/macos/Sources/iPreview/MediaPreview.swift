@@ -128,6 +128,9 @@ struct MediaPreview: View {
     @ViewState private var comic = false
     @ViewState private var coverSingle = true
     @ViewState private var comicTurnTarget: Int64?
+    @ViewState private var comicGestureActive = false
+    @ViewState private var comicChromeHidden = false
+    @ViewState private var comicChromeActivity = Date.now
     @ViewState private var slideState = ImageSlideState.stopped
     @ViewState private var slideInterval = 2.0
     @ViewState private var resolvedImage: Int64?
@@ -150,6 +153,34 @@ struct MediaPreview: View {
         }
     }
 
+    private func comicTarget(startingAt index: Int) -> ComicPhotoSpread.Target? {
+        guard session.items[index].kind == .image else { return nil }
+        let spread = PhotoSpread(index: index, count: session.items.count, coverSingle: coverSingle) {
+            session.items[$0].kind == .image
+        }
+        return ComicPhotoSpread.Target(first: session.items[spread.first],
+                                      second: spread.second.map { session.items[$0] },
+                                      position: spread.first, activePage: session.items[index].id)
+    }
+
+    private var shouldFadeComicChrome: Bool {
+        comic && slideState == .playing && !comicGestureActive && session.closingSelection == nil
+    }
+
+    private func revealComicChrome() {
+        guard shouldFadeComicChrome else { return }
+        if comicChromeHidden {
+            withAnimation(comicChromeAnimation) { comicChromeHidden = false }
+        }
+        if comicChromeActivity.timeIntervalSinceNow < -0.1 {
+            comicChromeActivity = .now
+        }
+    }
+
+    private var comicChromeAnimation: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.22)
+    }
+
     private struct SlideStep: Equatable {
         let current: Int64
         let next: Int64?
@@ -161,7 +192,7 @@ struct MediaPreview: View {
     private var slideStep: SlideStep? {
         guard slideState == .playing, media.kind == .image, session.closingSelection == nil else { return nil }
         if let spread = comicSpread {
-            guard comicPagesAreReady(spread) else { return nil }
+            guard !comicGestureActive, comicPagesAreReady(spread) else { return nil }
         } else {
             guard resolvedImage == media.id else { return nil }
         }
@@ -174,6 +205,7 @@ struct MediaPreview: View {
             if !reading {
                 session.restorePresentedComicPage()
                 comicTurnTarget = nil
+                comicGestureActive = false
                 resolvedLeftPage = nil
                 resolvedRightPage = nil
             }
@@ -209,6 +241,7 @@ struct MediaPreview: View {
             let destination = CGRect(x: sideInset, y: topInset, width: max(0, size.width - 2 * sideInset),
                                      height: max(0, size.height - topInset - bottomInset))
             let origin = session.closingSelection == nil ? thumbnail(session.selection) : closingThumbnail
+            let showChrome = expanded && !(spread != nil && comicChromeHidden)
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
             ZStack {
@@ -227,11 +260,10 @@ struct MediaPreview: View {
                 }
                 PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source, destination: destination,
                              aspectRatio: spread == nil ? displayedThumbnail?.aspectRatio : nil) {
-                    if let spread {
-                        ComicPhotoSpread(first: session.items[spread.first],
-                                         second: spread.second.map { session.items[$0] },
-                                         position: spread.first,
-                                         activePage: media.id,
+                    if let spread, let target = comicTarget(startingAt: session.index) {
+                        ComicPhotoSpread(target: target,
+                                         previous: spread.previous.flatMap(comicTarget(startingAt:)),
+                                         next: spread.next.flatMap(comicTarget(startingAt:)),
                                          shouldTurn: comicTurnTarget == media.id,
                                          reduceMotion: reduceMotion,
                                          poster: { thumbnail($0)?.image },
@@ -239,6 +271,15 @@ struct MediaPreview: View {
                                          resolved: { first, second in
                                              resolvedLeftPage = first
                                              resolvedRightPage = second
+                                         },
+                                         navigate: { target in
+                                             if let index = session.items.firstIndex(where: { $0.id == target.activePage }) {
+                                                 move(to: index)
+                                             }
+                                         },
+                                         trackpadActivity: { active in
+                                             comicGestureActive = active
+                                             revealComicChrome()
                                          })
                     } else {
                         stage(poster: displayedThumbnail?.image)
@@ -249,8 +290,10 @@ struct MediaPreview: View {
                 .onTapGesture { focus = .canvas }
                 if !videoLocked {
                     navigation
-                        .opacity(expanded ? 1 : 0)
-                        .disabled(session.closingSelection != nil)
+                        .opacity(showChrome ? 1 : 0)
+                        .allowsHitTesting(showChrome)
+                        .accessibilityHidden(!showChrome)
+                        .disabled(!showChrome || session.closingSelection != nil)
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -269,12 +312,33 @@ struct MediaPreview: View {
                     ImagePreviewControls(comic: comicReadingSetting, coverSingle: comicCoverSetting, slideState: $slideState,
                                          interval: $slideInterval, focusCanvas: { focus = .canvas })
                         .padding(.bottom, 16)
-                        .opacity(expanded ? 1 : 0)
-                        .disabled(session.closingSelection != nil)
+                        .opacity(showChrome ? 1 : 0)
+                        .allowsHitTesting(showChrome)
+                        .accessibilityHidden(!showChrome)
+                        .disabled(!showChrome || session.closingSelection != nil)
                 }
             }
+            .onContinuousHover { phase in
+                if case .active = phase { revealComicChrome() }
+            }
+            .simultaneousGesture(TapGesture().onEnded { revealComicChrome() })
         }
         .foregroundStyle(.primary)
+        .onChange(of: shouldFadeComicChrome) { _, active in
+            if active { comicChromeActivity = .now }
+            else { withAnimation(comicChromeAnimation) { comicChromeHidden = false } }
+        }
+        .task(id: shouldFadeComicChrome ? comicChromeActivity : nil) {
+            guard shouldFadeComicChrome else { return }
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, shouldFadeComicChrome else { return }
+            withAnimation(comicChromeAnimation) { comicChromeHidden = true }
+            focus = .canvas
+        }
         .task(id: slideStep) {
             guard let step = slideStep else { return }
             do {
@@ -341,6 +405,7 @@ struct MediaPreview: View {
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         if session.closingSelection != nil { return .handled }
+        revealComicChrome()
         switch press.key {
         case .escape:
             if press.phase == .down { session.dismiss() }
@@ -385,7 +450,7 @@ struct MediaPreview: View {
 
     private func startPlayback() {
         if media.kind == .image {
-            slideState = .playing
+            slideState = comic && slideState == .playing ? .paused : .playing
         } else if !video.isPlaying {
             video.toggle()
         }

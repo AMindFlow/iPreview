@@ -1406,7 +1406,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Grid MinHeight="40">
+                <Grid x:Name="PreviewTopBar" MinHeight="40">
                     <Button x:Name="PreviewCloseAction" Click="ClosePreviewButton" Style="{StaticResource PreviewFlatButton}" HorizontalAlignment="Left"
                             AutomationProperties.Name="退出预览" ToolTipService.ToolTip="退出预览（Esc）">
                         <FontIcon Glyph="&#xE72B;" FontSize="15" />
@@ -1716,7 +1716,7 @@
                                     </StackPanel>
                                 </Grid>
                             </ContentControl>
-                            <Grid>
+                            <Grid x:Name="PreviewInfoBar">
                                 <TextBlock x:Name="PreviewHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            Margin="65,0" VerticalAlignment="Center"
                                            TextAlignment="Center" TextWrapping="Wrap" FontSize="12" />

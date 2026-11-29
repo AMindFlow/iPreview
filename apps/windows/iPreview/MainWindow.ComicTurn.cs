@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using ShapePath = Microsoft.UI.Xaml.Shapes.Path;
 using Windows.Foundation;
 using Color = Windows.UI.Color;
 
@@ -43,15 +44,15 @@ public sealed partial class MainWindow
         }
     }
 
-    /// Shows the old and new paper faces over already decoded, stationary pages.
+    /// Projects the paper as narrow textured strips, sorted by depth through the fold.
     private sealed class ComicTurn
     {
-        private const double Seconds = 0.28;
+        private const int StripCount = 36;
         private readonly Grid basePages;
         private readonly Grid host;
         private readonly Canvas layer = new() { IsHitTestVisible = false };
         private readonly RectangleGeometry clip = new();
-        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly Stopwatch clock = new();
         private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Func<bool> motionEnabled;
         private readonly bool forward;
@@ -63,25 +64,61 @@ public sealed partial class MainWindow
         private readonly Image stationaryImage = Artwork();
         private readonly Image landingImage = Artwork();
         private readonly Border shadow = new();
-        private readonly Grid leaf = new();
-        private readonly Image leafImage = Artwork();
-        private readonly Border crease = new() { VerticalAlignment = VerticalAlignment.Stretch };
-        private readonly CompositeTransform projection = new();
-        private readonly LinearGradientBrush frontShadow;
-        private readonly LinearGradientBrush backShadow;
-        private readonly LinearGradientBrush frontCrease;
-        private readonly LinearGradientBrush backCrease;
+        private readonly Strip[] strips = new Strip[StripCount];
+        private readonly Sample[] points = new Sample[StripCount + 1];
+        private readonly int[] depthOrder = Enumerable.Range(0, StripCount).ToArray();
+        private readonly bool interactive;
+        private readonly Action? onSettled;
         private Size? previousArea;
         private bool openingAligned;
         private bool landingAligned;
-        private bool? showingFront;
+        private double phase;
+        private double startPhase;
+        private double finalPhase;
+        private double duration;
+
+        private readonly record struct Sample(double X, double Top, double Bottom, double Depth, double Angle);
+
+        private sealed class Strip
+        {
+            public Grid Surface { get; } = new() { Width = 1, Height = 1 };
+            public ImageBrush Texture { get; } = new() { Stretch = Stretch.Fill };
+            public MatrixTransform UV { get; } = new();
+            public MatrixTransform Pose { get; } = new();
+            public ShapePath Shade { get; } = new() { Fill = new SolidColorBrush(Colors.Black) };
+            public ShapePath Sheen { get; } = new() { Fill = new SolidColorBrush(Colors.White) };
+            public PathFigure Outline { get; } = new() { IsClosed = true, IsFilled = true };
+            public LineSegment TopRight { get; } = new();
+            public LineSegment BottomRight { get; } = new();
+            public LineSegment BottomLeft { get; } = new();
+            public bool? ShowsFront { get; set; }
+            public int DepthOrder { get; set; } = -1;
+
+            public Strip()
+            {
+                Outline.Segments.Add(TopRight);
+                Outline.Segments.Add(BottomRight);
+                Outline.Segments.Add(BottomLeft);
+                var geometry = new PathGeometry();
+                geometry.Figures.Add(Outline);
+                Texture.RelativeTransform = UV;
+                Surface.RenderTransform = Pose;
+                Shade.Data = Sheen.Data = geometry;
+                Surface.Children.Add(new ShapePath { Fill = Texture, Data = geometry });
+                Surface.Children.Add(Shade);
+                Surface.Children.Add(Sheen);
+            }
+        }
 
         public Task Completion => finished.Task;
 
-        public ComicTurn(Grid basePages, ComicFrame from, ComicFrame to, Func<bool> motionEnabled)
+        public ComicTurn(Grid basePages, ComicFrame from, ComicFrame to, Func<bool> motionEnabled,
+                         bool interactive = false, Action? onSettled = null)
         {
             this.basePages = basePages;
             this.motionEnabled = motionEnabled;
+            this.interactive = interactive;
+            this.onSettled = onSettled;
             host = (Grid)basePages.Parent;
             forward = to.Spread.First > from.Spread.First;
             front = from.Page(forward);
@@ -96,47 +133,68 @@ public sealed partial class MainWindow
             layer.Children.Add(openingImage);
             layer.Children.Add(stationaryImage);
             layer.Children.Add(landingImage);
+            shadow.Background = ShadowBrush();
             layer.Children.Add(shadow);
-            layer.Children.Add(leaf);
-            leaf.Children.Add(leafImage);
-            leaf.Children.Add(crease);
-            leaf.RenderTransform = projection;
-            frontShadow = ShadowBrush(forward);
-            backShadow = ShadowBrush(!forward);
-            frontCrease = CreaseBrush(forward);
-            backCrease = CreaseBrush(!forward);
+            for (var index = 0; index < StripCount; index++)
+            {
+                strips[index] = new Strip();
+                layer.Children.Add(strips[index].Surface);
+            }
             host.Children.Add(layer);
             basePages.Opacity = 0;
             Draw(0);
+            if (!interactive)
+                Settle(commit: true);
+        }
+
+        public void Drag(double progress)
+        {
+            if (!finished.Task.IsCompleted && !clock.IsRunning)
+                Draw(progress);
+        }
+
+        public void Settle(bool commit)
+        {
+            if (finished.Task.IsCompleted || clock.IsRunning)
+                return;
+            startPhase = phase;
+            finalPhase = commit ? 1 : 0;
+            duration = !interactive ? .44 : commit ? .29 : .23;
+            clock.Restart();
             CompositionTarget.Rendering += Render;
         }
 
-        public void Finish()
+        public void Finish(bool settled = false)
         {
             if (finished.Task.IsCompleted)
                 return;
             CompositionTarget.Rendering -= Render;
             host.Children.Remove(layer);
             basePages.Opacity = 1;
+            if (settled)
+                onSettled?.Invoke();
             finished.SetResult();
         }
 
         private void Render(object? sender, object args)
         {
-            var progress = clock.Elapsed.TotalSeconds / Seconds;
+            var progress = clock.Elapsed.TotalSeconds / duration;
             if (progress >= 1 || !motionEnabled())
             {
-                Finish();
+                Finish(settled: true);
                 return;
             }
-            Draw(progress);
+            var easing = interactive ? 1 - Math.Pow(1 - progress, 3) : progress * progress * (3 - 2 * progress);
+            Draw(startPhase + (finalPhase - startPhase) * easing);
         }
 
         private void Draw(double progress)
         {
+            phase = progress;
             var area = new Size(host.ActualWidth, host.ActualHeight);
-            var resized = area != previousArea;
-            if (resized)
+            var start = front.Fit(area);
+            var end = back.Fit(area);
+            if (area != previousArea)
             {
                 previousArea = area;
                 clip.Rect = new Rect(0, 0, area.Width, area.Height);
@@ -144,59 +202,98 @@ public sealed partial class MainWindow
                 {
                     var openingBounds = opening.Fit(area);
                     Place(openingImage, openingBounds);
-                    openingAligned = openingBounds == front.Fit(area);
+                    openingAligned = openingBounds == start;
                 }
                 if (stationary is not null)
                 {
                     var stationaryBounds = stationary.Fit(area);
-                    var landingBounds = back.Fit(area);
                     Place(stationaryImage, stationaryBounds);
-                    Place(landingImage, landingBounds);
-                    landingAligned = stationaryBounds == landingBounds;
+                    Place(landingImage, end);
+                    landingAligned = stationaryBounds == end;
                 }
             }
 
-            var phase = progress * progress * (3 - 2 * progress);
-            var lift = Math.Sin(Math.PI * phase);
-            var isFront = phase < 0.5;
-            var foldsToRight = isFront ? forward : !forward;
             openingImage.Opacity = openingAligned ? 1 : Math.Min(1, phase * 5);
-            var settling = stationary is null || landingAligned ? 0 : Math.Clamp((phase - 0.84) / 0.16, 0, 1);
+            var settling = stationary is null || landingAligned ? 0 : Math.Clamp((phase - .84) / .16, 0, 1);
             stationaryImage.Opacity = 1 - settling;
             landingImage.Opacity = settling;
-
-            var start = front.Fit(area);
-            var end = back.Fit(area);
-            var bounds = isFront ? start : end;
-            var hinge = foldsToRight ? bounds.Left : bounds.Right;
-            var startHinge = forward ? start.Left : start.Right;
-            var endHinge = forward ? end.Right : end.Left;
-            var currentHinge = startHinge + (endHinge - startHinge) * phase;
-            if (showingFront != isFront)
+            var direction = forward ? 1 : -1;
+            var hinge = Interpolate(forward ? start.Left : start.Right, forward ? end.Right : end.Left);
+            var width = Interpolate(start.Width, end.Width);
+            var height = Interpolate(start.Height, end.Height);
+            var midY = Interpolate(start.Top + start.Height / 2, end.Top + end.Height / 2);
+            var lift = Math.Sin(Math.PI * phase);
+            var curvature = 1.68 * lift;
+            var spineAngle = Math.PI * phase - .58 * curvature;
+            Sample crest = default;
+            for (var index = 0; index <= StripCount; index++)
             {
-                showingFront = isFront;
-                leafImage.Source = isFront ? front.Image : back.Image;
-                crease.Background = isFront ? frontCrease : backCrease;
-                crease.HorizontalAlignment = foldsToRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-                shadow.Background = isFront ? frontShadow : backShadow;
-                resized = true;
+                var u = (double)index / StripCount;
+                var angle = spineAngle + curvature * u;
+                var dx = Math.Abs(curvature) < .0001
+                    ? u * Math.Cos(angle) : (Math.Sin(angle) - Math.Sin(spineAngle)) / curvature;
+                var depth = Math.Abs(curvature) < .0001
+                    ? u * Math.Sin(angle) : (Math.Cos(spineAngle) - Math.Cos(angle)) / curvature;
+                var perspective = 1 / (1 - depth * .23);
+                var center = midY - depth * height * .028;
+                var extent = height * perspective / 2;
+                var sample = new Sample(hinge + direction * width * dx * perspective,
+                                        center - extent, center + extent, depth, angle);
+                points[index] = sample;
+                if (index == 0 || depth > crest.Depth)
+                    crest = sample;
             }
-            if (resized)
+            var shadowWidth = width * (.17 + crest.Depth * .18);
+            Place(shadow, new Rect(crest.X - shadowWidth / 2, midY - height * .47, shadowWidth, height * .94));
+            shadow.Opacity = lift;
+            Array.Sort(depthOrder, (a, b) =>
+                (points[a].Depth + points[a + 1].Depth).CompareTo(points[b].Depth + points[b + 1].Depth));
+            for (var z = 0; z < StripCount; z++)
             {
-                Place(leaf, bounds);
-                crease.Width = bounds.Width * 0.15;
-                projection.CenterX = foldsToRight ? 0 : bounds.Width;
-                projection.CenterY = bounds.Height / 2;
+                var index = depthOrder[z];
+                var a = points[index];
+                var b = points[index + 1];
+                var (left, right) = a.X < b.X ? (a, b) : (b, a);
+                var strip = strips[index];
+                var projectedWidth = right.X - left.X;
+                strip.Surface.Opacity = projectedWidth >= .08 ? 1 : 0;
+                if (projectedWidth < .08)
+                    continue;
+                var showsFront = (b.X - a.X) * direction > 0;
+                if (strip.ShowsFront != showsFront)
+                {
+                    strip.ShowsFront = showsFront;
+                    strip.Texture.ImageSource = showsFront ? front.Image : back.Image;
+                    var texel = forward == showsFront ? index : StripCount - index - 1;
+                    strip.UV.Matrix = new Matrix { M11 = StripCount, M22 = 1, OffsetX = -texel };
+                }
+                if (strip.DepthOrder != z)
+                {
+                    strip.DepthOrder = z;
+                    Canvas.SetZIndex(strip.Surface, z + 1);
+                }
+                var top = Math.Min(left.Top, right.Top);
+                var stripHeight = Math.Max(left.Bottom, right.Bottom) - top;
+                if (stripHeight < .08)
+                    continue;
+                strip.Outline.StartPoint = new Point(0, (left.Top - top) / stripHeight);
+                strip.TopRight.Point = new Point(1, (right.Top - top) / stripHeight);
+                strip.BottomRight.Point = new Point(1, (right.Bottom - top) / stripHeight);
+                strip.BottomLeft.Point = new Point(0, (left.Bottom - top) / stripHeight);
+                strip.Pose.Matrix = new Matrix
+                {
+                    M11 = projectedWidth + .48,
+                    M22 = stripHeight,
+                    OffsetX = left.X - .24,
+                    OffsetY = top
+                };
+                var normal = Math.Abs(Math.Cos((a.Angle + b.Angle) / 2));
+                strip.Shade.Opacity = (1 - normal) * lift * (showsFront ? .23 : .16);
+                strip.Sheen.Opacity = lift * .12 * Math.Pow(Math.Max(0, 1 - Math.Abs(normal - .42) / .32), 2);
             }
-            projection.ScaleX = Math.Max(0.0001, Math.Abs(Math.Cos(Math.PI * phase)));
-            projection.ScaleY = 1 + lift * 0.025;
-            projection.SkewY = lift * (foldsToRight ? -2 : 2);
-            projection.TranslateX = currentHinge - hinge;
-            crease.Opacity = lift;
-            var shadeWidth = bounds.Width * lift * 0.23;
-            Place(shadow, new Rect(foldsToRight ? currentHinge : currentHinge - shadeWidth, bounds.Y,
-                                   shadeWidth, bounds.Height));
         }
+
+        private double Interpolate(double from, double to) => from + (to - from) * phase;
 
         private static Image Artwork() => new() { Stretch = Stretch.Uniform };
 
@@ -208,23 +305,12 @@ public sealed partial class MainWindow
             Canvas.SetTop(element, bounds.Y);
         }
 
-        private static LinearGradientBrush ShadowBrush(bool right) => Gradient(right,
-            Colors.Transparent, Color.FromArgb(59, 0, 0, 0));
-
-        private static LinearGradientBrush CreaseBrush(bool right) => Gradient(right,
-            Colors.Transparent, Color.FromArgb(54, 0, 0, 0), Color.FromArgb(46, 255, 255, 255));
-
-        private static LinearGradientBrush Gradient(bool right, Color transparent, Color edge, Color? highlight = null)
+        private static LinearGradientBrush ShadowBrush()
         {
-            var brush = new LinearGradientBrush
-            {
-                StartPoint = new Point(right ? 0 : 1, 0.5),
-                EndPoint = new Point(right ? 1 : 0, 0.5)
-            };
-            brush.GradientStops.Add(new GradientStop { Offset = 0, Color = edge });
-            if (highlight is Color lit)
-                brush.GradientStops.Add(new GradientStop { Offset = 0.4, Color = lit });
-            brush.GradientStops.Add(new GradientStop { Offset = 1, Color = transparent });
+            var brush = new LinearGradientBrush { StartPoint = new Point(0, .5), EndPoint = new Point(1, .5) };
+            brush.GradientStops.Add(new GradientStop { Offset = 0, Color = Colors.Transparent });
+            brush.GradientStops.Add(new GradientStop { Offset = .5, Color = Color.FromArgb(72, 0, 0, 0) });
+            brush.GradientStops.Add(new GradientStop { Offset = 1, Color = Colors.Transparent });
             return brush;
         }
     }

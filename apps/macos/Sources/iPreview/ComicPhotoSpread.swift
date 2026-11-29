@@ -1,40 +1,53 @@
+import AppKit
 import SwiftUI
 import iPreviewCore
 
 /// Keeps the displayed spread intact while both pages of the next spread decode.
 struct ComicPhotoSpread: View {
-    let first: Media
-    let second: Media?
-    let position: Int
-    let activePage: Int64
+    struct Target: Equatable {
+        let first: Media
+        let second: Media?
+        let position: Int
+        let activePage: Int64
+    }
+
+    let target: Target
+    let previous: Target?
+    let next: Target?
     let shouldTurn: Bool
     let reduceMotion: Bool
     let poster: (Int64) -> CGImage?
     let presented: (Int64) -> Void
     let resolved: (Int64, Int64?) -> Void
+    let navigate: (Target) -> Void
+    let trackpadActivity: (Bool) -> Void
 
     @State private var display: Spread?
     @State private var turn: Turn?
-
-    private struct Request: Equatable {
-        let first: Media
-        let second: Media?
-        let position: Int
-        let activePage: Int64
-        let reduceMotion: Bool
-    }
+    @State private var swipe: Swipe?
 
     private struct Page {
         let media: Media
         let photo: PreviewPhoto
+        let paper: CGImage?
+
+        init(media: Media, photo: PreviewPhoto) {
+            self.media = media
+            self.photo = photo
+            switch photo {
+            case .still(let image): paper = image
+            case .animation(let image): paper = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            case .error: paper = nil
+            }
+        }
     }
 
     private struct Spread {
+        let target: Target
         let left: Page
         let right: Page?
-        let position: Int
 
-        var canTurn: Bool { !left.photo.failed && right?.photo.failed != true }
+        var canTurn: Bool { left.paper != nil && (right == nil || right?.paper != nil) }
 
         func slot(onRight: Bool) -> Slot {
             guard let right else { return Slot(page: left, side: .single) }
@@ -49,29 +62,46 @@ struct ComicPhotoSpread: View {
 
     private enum Side { case single, left, right }
 
-    private struct Turn {
-        let from: Spread
-        let forward: Bool
-        let started: Date
+    private struct Swipe {
+        let target: Target
+        var destination: Spread?
+        var distance: CGFloat = 0
+        var velocity: CGFloat = 0
+        var sampleTime = Date.now
+        var phase: CGFloat = 0
     }
 
-    private static let duration = 0.28
+    private struct Turn {
+        let from: Spread
+        let to: Spread
+        let firstPhase: CGFloat
+        let finalPhase: CGFloat
+        let duration: Double
+        var wasGesture = false
+        let started = Date.now
+
+        func phase(at time: Date) -> CGFloat {
+            let progress = CGFloat(min(1, max(0, time.timeIntervalSince(started) / duration)))
+            let eased = wasGesture ? 1 - pow(1 - progress, 3) : progress * progress * (3 - 2 * progress)
+            return firstPhase + (finalPhase - firstPhase) * eased
+        }
+    }
 
     var body: some View {
-        let request = Request(first: first, second: second, position: position,
-                              activePage: activePage, reduceMotion: reduceMotion)
         GeometryReader { geometry in
             ZStack {
                 if let display {
                     if let turn, !reduceMotion {
                         TimelineView(.animation) { frame in
-                            let progress = min(1, max(0, frame.date.timeIntervalSince(turn.started) / Self.duration))
-                            turning(turn, to: display, progress: progress, size: geometry.size)
+                            turning(from: turn.from, to: turn.to, phase: turn.phase(at: frame.date), size: geometry.size)
                         }
+                    } else if let swipe, let destination = swipe.destination, !reduceMotion,
+                              destination.canTurn, display.canTurn, swipe.phase > 0 {
+                        turning(from: display, to: destination, phase: swipe.phase, size: geometry.size)
                     } else {
                         spread(display, size: geometry.size)
                     }
-                } else if let image = poster(first.id) {
+                } else if let image = poster(target.first.id) {
                     imageView(.still(image))
                 } else {
                     ProgressView()
@@ -81,11 +111,25 @@ struct ComicPhotoSpread: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
+            .background {
+                HorizontalTrackpadWheel(onMove: { drag($0, width: geometry.size.width) },
+                                        onEnd: release)
+                    .allowsHitTesting(false)
+            }
         }
-        .task(id: request) {
-            let (left, right) = await PreviewPhoto.loadSpread(first: request.first, second: request.second)
+        .task(id: target) {
+            clearSwipe()
+            if turn?.wasGesture == true {
+                turn = nil
+                trackpadActivity(false)
+            }
+            guard display?.target != target else {
+                if let display { announce(display) }
+                return
+            }
+            let next = await load(target)
             if let turn, !reduceMotion {
-                let remaining = Self.duration + turn.started.timeIntervalSinceNow
+                let remaining = turn.duration + turn.started.timeIntervalSinceNow
                 if remaining > 0 {
                     do {
                         try await Task.sleep(for: .seconds(remaining))
@@ -96,36 +140,102 @@ struct ComicPhotoSpread: View {
             }
             guard !Task.isCancelled else { return }
             let previous = display
-            let rightPage = request.second.flatMap { media in right.map { Page(media: media, photo: $0) } }
-            let next = Spread(left: Page(media: request.first, photo: left), right: rightPage, position: request.position)
             display = next
-            presented(request.activePage)
-            if let previous, shouldTurn, !request.reduceMotion, previous.canTurn, next.canTurn,
-               previous.position != next.position {
-                turn = Turn(from: previous, forward: next.position > previous.position, started: .now)
+            if let previous, shouldTurn, !reduceMotion, previous.canTurn, next.canTurn,
+               previous.target.position != next.target.position {
+                turn = Turn(from: previous, to: next, firstPhase: 0, finalPhase: 1, duration: 0.44)
             } else {
                 turn = nil
-                resolved(request.first.id, request.second?.id)
+                announce(next)
             }
         }
+        .task(id: swipe?.target) {
+            guard let request = swipe?.target else { return }
+            let destination = await load(request)
+            guard !Task.isCancelled, swipe?.target == request else { return }
+            swipe?.destination = destination
+        }
         .task(id: turn?.started) {
-            guard let turning = turn else { return }
+            guard let animation = turn else { return }
             do {
-                try await Task.sleep(for: .seconds(Self.duration))
+                try await Task.sleep(for: .seconds(animation.duration))
             } catch {
                 return
             }
-            guard !Task.isCancelled, turn?.started == turning.started, let display else { return }
-            finishTurn(display)
+            guard !Task.isCancelled, turn?.started == animation.started else { return }
+            finishTurn(animation)
         }
         .onChange(of: reduceMotion) { _, reduced in
-            if reduced, turn != nil, let display { finishTurn(display) }
+            if reduced, let turn { finishTurn(turn) }
         }
     }
 
-    private func finishTurn(_ display: Spread) {
+    private func load(_ target: Target) async -> Spread {
+        let (left, right) = await PreviewPhoto.loadSpread(first: target.first, second: target.second)
+        let rightPage = target.second.flatMap { media in right.map { Page(media: media, photo: $0) } }
+        return Spread(target: target, left: Page(media: target.first, photo: left), right: rightPage)
+    }
+
+    private func drag(_ distance: CGFloat, width: CGFloat) {
+        guard let display, turn == nil, display.target == target else { return }
+        guard abs(distance) >= 4, let destination = distance < 0 ? next : previous else {
+            clearSwipe()
+            return
+        }
+        if swipe?.target != destination {
+            swipe = Swipe(target: destination)
+            trackpadActivity(true)
+        }
+        guard var current = swipe else { return }
+        let now = Date.now
+        let elapsed = now.timeIntervalSince(current.sampleTime)
+        if elapsed > 0.002 {
+            let instantaneous = (abs(distance) - abs(current.distance)) / elapsed
+            current.velocity = current.velocity * 0.45 + instantaneous * 0.55
+            current.sampleTime = now
+        }
+        current.distance = distance
+        current.phase = min(0.92, abs(distance) / max(100, min(250, width * 0.33)))
+        swipe = current
+    }
+
+    private func release(_ cancelled: Bool) {
+        guard let swipe, let display else { return }
+        let quickFlick = swipe.phase >= 0.14 && swipe.velocity > 740 && swipe.sampleTime.timeIntervalSinceNow > -0.11
+        let commit = !cancelled && (swipe.phase >= 0.35 || quickFlick)
+        self.swipe = nil
+        if let destination = swipe.destination, !reduceMotion, display.canTurn, destination.canTurn {
+            turn = Turn(from: display, to: destination, firstPhase: swipe.phase, finalPhase: commit ? 1 : 0,
+                        duration: commit ? 0.29 : 0.23, wasGesture: true)
+        } else {
+            if commit { navigate(swipe.target) }
+            trackpadActivity(false)
+        }
+    }
+
+    private func clearSwipe() {
+        guard swipe != nil else { return }
+        swipe = nil
+        trackpadActivity(false)
+    }
+
+    private func finishTurn(_ animation: Turn) {
         turn = nil
-        resolved(display.left.media.id, display.right?.media.id)
+        if animation.wasGesture {
+            if animation.finalPhase == 1 {
+                display = animation.to
+                navigate(animation.to.target)
+                announce(animation.to)
+            }
+            trackpadActivity(false)
+        } else {
+            announce(animation.to)
+        }
+    }
+
+    private func announce(_ spread: Spread) {
+        presented(spread.target.activePage)
+        resolved(spread.left.media.id, spread.right?.media.id)
     }
 
     @ViewBuilder
@@ -135,74 +245,33 @@ struct ComicPhotoSpread: View {
     }
 
     @ViewBuilder
-    private func turning(_ turn: Turn, to destination: Spread, progress: Double, size: CGSize) -> some View {
-        if progress >= 1 {
+    private func turning(from source: Spread, to destination: Spread, phase: CGFloat, size: CGSize) -> some View {
+        if phase >= 1 {
             spread(destination, size: size)
+        } else if phase <= 0 {
+            spread(source, size: size)
         } else {
-            let phase = CGFloat(progress * progress * (3 - 2 * progress))
-            let lift = sin(.pi * phase)
-            let front = phase < 0.5
-            let source = turn.from
-            let forward = turn.forward
+            let forward = destination.target.position > source.target.position
             let opening = destination.slot(onRight: forward)
             let frontSlot = source.slot(onRight: forward)
             let backSlot = destination.slot(onRight: !forward)
-            let face = front ? frontSlot : backSlot
+            let start = rect(for: frontSlot, in: size)
+            let end = rect(for: backSlot, in: size)
 
             if destination.right != nil {
-                let aligned = rect(for: opening, in: size) == rect(for: frontSlot, in: size)
+                let aligned = rect(for: opening, in: size) == start
                 artwork(opening, size: size).opacity(aligned ? 1 : min(1, phase * 5))
             }
             if source.right != nil {
                 let stationary = source.slot(onRight: !forward)
-                let aligned = rect(for: stationary, in: size) == rect(for: backSlot, in: size)
+                let aligned = rect(for: stationary, in: size) == end
                 let settling = aligned ? 0 : min(1, max(0, (phase - 0.84) / 0.16))
                 artwork(backSlot, size: size).opacity(settling)
                 artwork(stationary, size: size).opacity(1 - settling)
             }
-            paperLeaf(face, frontSlot: frontSlot, backSlot: backSlot, forward: forward,
-                      front: front, phase: phase, lift: lift, size: size)
-        }
-    }
-
-    private func paperLeaf(_ face: Slot, frontSlot: Slot, backSlot: Slot, forward: Bool,
-                           front: Bool, phase: CGFloat, lift: CGFloat, size: CGSize) -> some View {
-        ZStack {
-            let bounds = rect(for: face, in: size)
-            let foldsToRight = front ? forward : !forward
-            let bend = max(0.0001, abs(cos(.pi * phase)))
-            let skew = lift * (foldsToRight ? -0.035 : 0.035) * bounds.height / max(1, bounds.width)
-            let localHinge = foldsToRight ? bounds.minX : bounds.maxX
-            let start = rect(for: frontSlot, in: size)
-            let end = rect(for: backSlot, in: size)
-            let startHinge = forward ? start.minX : start.maxX
-            let endHinge = forward ? end.maxX : end.minX
-            let hinge = startHinge + (endHinge - startHinge) * phase
-            let shadeWidth = bounds.width * lift * 0.23
-
-            LinearGradient(colors: foldsToRight ? [.black.opacity(0.23), .clear] : [.clear, .black.opacity(0.23)],
-                           startPoint: .leading, endPoint: .trailing)
-                .frame(width: shadeWidth, height: bounds.height)
-                .position(x: hinge + (foldsToRight ? shadeWidth / 2 : -shadeWidth / 2), y: bounds.midY)
-                .accessibilityHidden(true)
-
-            imageView(face.page.photo)
-                .frame(width: bounds.width, height: bounds.height)
-                .overlay(alignment: foldsToRight ? .leading : .trailing) {
-                    LinearGradient(colors: foldsToRight ? [.black.opacity(0.21 * lift), .white.opacity(0.18 * lift), .clear]
-                                   : [.clear, .white.opacity(0.18 * lift), .black.opacity(0.21 * lift)],
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: bounds.width * 0.15)
-                        .allowsHitTesting(false)
-                }
-                .projectionEffect(ProjectionTransform(CGAffineTransform(
-                    a: bend, b: skew, c: 0, d: 1 + lift * 0.025,
-                    tx: foldsToRight ? 0 : bounds.width * (1 - bend),
-                    ty: -lift * bounds.height * 0.0125 - (foldsToRight ? 0 : skew * bounds.width)
-                )))
-                .position(x: bounds.midX + hinge - localHinge, y: bounds.midY)
-                .accessibilityLabel(face.page.media.name)
-                .accessibilityIdentifier("comic-turn-leaf")
+            if let front = frontSlot.page.paper, let back = backSlot.page.paper {
+                ComicPageCurl(front: front, back: back, start: start, end: end, forward: forward, phase: phase)
+            }
         }
     }
 
