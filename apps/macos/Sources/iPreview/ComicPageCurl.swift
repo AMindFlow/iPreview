@@ -71,13 +71,16 @@ struct ComicPageCurl: View {
                 let leading = forward == showsFront ? CGFloat(index) / unit : 1 - CGFloat(index + 1) / unit
                 let textureWidth = projectedWidth * unit
                 let bleed: CGFloat = 0.4
-                let outline = Path { path in
-                    path.move(to: CGPoint(x: left.x - bleed, y: left.top))
-                    path.addLine(to: CGPoint(x: right.x + bleed, y: right.top))
-                    path.addLine(to: CGPoint(x: right.x + bleed, y: right.bottom))
-                    path.addLine(to: CGPoint(x: left.x - bleed, y: left.bottom))
-                    path.closeSubpath()
+                func polygon(_ overlap: CGFloat) -> Path {
+                    Path { path in
+                        path.move(to: CGPoint(x: left.x - overlap, y: left.top))
+                        path.addLine(to: CGPoint(x: right.x + overlap, y: right.top))
+                        path.addLine(to: CGPoint(x: right.x + overlap, y: right.bottom))
+                        path.addLine(to: CGPoint(x: left.x - overlap, y: left.bottom))
+                        path.closeSubpath()
+                    }
                 }
+                let outline = polygon(bleed)
                 let bitmap = showsFront ? frontImage : backImage
                 // Map both halves of the trapezoid independently so printed lines
                 // follow the folds without acquiring vertical steps between strips.
@@ -112,9 +115,10 @@ struct ComicPageCurl: View {
                 bottomHalf.draw(bitmap, in: sourceRect)
                 let normal = abs(cos((a.angle + b.angle) / 2))
                 let shade = (1 - normal) * lift * (showsFront ? 0.23 : 0.16)
-                context.fill(outline, with: .color(.black.opacity(shade)))
+                let lightingArea = polygon(0)
+                context.fill(lightingArea, with: .color(.black.opacity(shade)))
                 let sheen = lift * 0.12 * pow(max(0, 1 - abs(normal - 0.42) / 0.32), 2)
-                context.fill(outline, with: .color(.white.opacity(sheen)))
+                context.fill(lightingArea, with: .color(.white.opacity(sheen)))
             }
         }
         .accessibilityHidden(true)

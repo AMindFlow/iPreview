@@ -4,12 +4,14 @@ import SwiftUI
 struct HorizontalTrackpadWheel: NSViewRepresentable {
     let onMove: (CGFloat) -> Void
     let onEnd: (Bool) -> Void
+    var axisThreshold: CGFloat = 0
 
     func makeNSView(context: Context) -> WheelView { WheelView() }
 
     func updateNSView(_ view: WheelView, context: Context) {
         view.onMove = onMove
         view.onEnd = onEnd
+        view.axisThreshold = axisThreshold
     }
 
     static func dismantleNSView(_ view: WheelView, coordinator: ()) { view.stop() }
@@ -17,10 +19,12 @@ struct HorizontalTrackpadWheel: NSViewRepresentable {
     final class WheelView: NSView {
         var onMove: ((CGFloat) -> Void)?
         var onEnd: ((Bool) -> Void)?
+        var axisThreshold: CGFloat = 0
         private var monitor: Any?
         private var active = false
         private var horizontal: Bool?
         private var distance: CGFloat = 0
+        private var verticalDistance: CGFloat = 0
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -57,10 +61,15 @@ struct HorizontalTrackpadWheel: NSViewRepresentable {
                 return handled && inside ? nil : event
             }
             let x = event.scrollingDeltaX
-            let y = event.scrollingDeltaY
-            if horizontal == nil && (x != 0 || y != 0) { horizontal = abs(x) > abs(y) }
-            guard horizontal == true else { return event }
             distance += event.isDirectionInvertedFromDevice ? x : -x
+            if horizontal == nil {
+                verticalDistance += event.scrollingDeltaY
+                let intent = max(abs(distance), abs(verticalDistance))
+                if intent > 0 && intent >= axisThreshold {
+                    horizontal = abs(distance) > abs(verticalDistance)
+                }
+            }
+            guard horizontal == true else { return event }
             onMove?(distance)
             return nil
         }
@@ -69,6 +78,7 @@ struct HorizontalTrackpadWheel: NSViewRepresentable {
             active = false
             horizontal = nil
             distance = 0
+            verticalDistance = 0
         }
     }
 }

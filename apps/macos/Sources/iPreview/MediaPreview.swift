@@ -12,6 +12,8 @@ final class PreviewSession {
     var index: Int
     private(set) var closingSelection: Int64?
     var presentedComicSelection: Int64?
+    var comicChromeHidden = false
+    var comicChromeActivity: Date?
     private var audioSelection: Media?
 
     var media: Media { audioSelection ?? items[index] }
@@ -41,6 +43,13 @@ final class PreviewSession {
     func moveFromAudio(to destination: Int) {
         audioSelection = nil
         index = destination
+    }
+
+    func recordComicChromeActivity() {
+        guard let lastActivity = comicChromeActivity else { return }
+        if comicChromeHidden || lastActivity.timeIntervalSinceNow < -0.1 {
+            comicChromeActivity = .now
+        }
     }
 
     func restorePresentedComicPage() {
@@ -129,8 +138,6 @@ struct MediaPreview: View {
     @ViewState private var coverSingle = true
     @ViewState private var comicTurnTarget: Int64?
     @ViewState private var comicGestureActive = false
-    @ViewState private var comicChromeHidden = false
-    @ViewState private var comicChromeActivity = Date.now
     @ViewState private var slideState = ImageSlideState.stopped
     @ViewState private var slideInterval = 2.0
     @ViewState private var resolvedImage: Int64?
@@ -168,13 +175,7 @@ struct MediaPreview: View {
     }
 
     private func revealComicChrome() {
-        guard shouldFadeComicChrome else { return }
-        if comicChromeHidden {
-            withAnimation(comicChromeAnimation) { comicChromeHidden = false }
-        }
-        if comicChromeActivity.timeIntervalSinceNow < -0.1 {
-            comicChromeActivity = .now
-        }
+        if shouldFadeComicChrome { session.recordComicChromeActivity() }
     }
 
     private var comicChromeAnimation: Animation? {
@@ -241,7 +242,7 @@ struct MediaPreview: View {
             let destination = CGRect(x: sideInset, y: topInset, width: max(0, size.width - 2 * sideInset),
                                      height: max(0, size.height - topInset - bottomInset))
             let origin = session.closingSelection == nil ? thumbnail(session.selection) : closingThumbnail
-            let showChrome = expanded && !(spread != nil && comicChromeHidden)
+            let showChrome = expanded && !(spread != nil && session.comicChromeHidden)
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
             ZStack {
@@ -325,18 +326,26 @@ struct MediaPreview: View {
         }
         .foregroundStyle(.primary)
         .onChange(of: shouldFadeComicChrome) { _, active in
-            if active { comicChromeActivity = .now }
-            else { withAnimation(comicChromeAnimation) { comicChromeHidden = false } }
+            if active { session.comicChromeActivity = .now }
+            else {
+                session.comicChromeActivity = nil
+                withAnimation(comicChromeAnimation) { session.comicChromeHidden = false }
+            }
         }
-        .task(id: shouldFadeComicChrome ? comicChromeActivity : nil) {
-            guard shouldFadeComicChrome else { return }
+        .onChange(of: session.comicChromeActivity) { _, _ in
+            if session.comicChromeHidden {
+                withAnimation(comicChromeAnimation) { session.comicChromeHidden = false }
+            }
+        }
+        .task(id: session.comicChromeActivity) {
+            guard shouldFadeComicChrome, session.comicChromeActivity != nil else { return }
             do {
                 try await Task.sleep(for: .seconds(5))
             } catch {
                 return
             }
             guard !Task.isCancelled, shouldFadeComicChrome else { return }
-            withAnimation(comicChromeAnimation) { comicChromeHidden = true }
+            withAnimation(comicChromeAnimation) { session.comicChromeHidden = true }
             focus = .canvas
         }
         .task(id: slideStep) {
@@ -631,8 +640,24 @@ private struct PreviewTitleBar: View {
     private var didCopy: Bool { feedback?.mediaID == session.media.id }
 
     var body: some View {
+        ZStack {
+            Color.clear.contentShape(Rectangle())
+                .accessibilityHidden(true)
+            titleControls
+                .opacity(session.comicChromeHidden ? 0 : 1)
+                .allowsHitTesting(!session.comicChromeHidden)
+                .accessibilityHidden(session.comicChromeHidden)
+                .disabled(session.comicChromeHidden)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.comicChromeHidden)
+        .onContinuousHover { phase in
+            if case .active = phase { session.recordComicChromeActivity() }
+        }
+    }
+
+    private var titleControls: some View {
         @Bindable var session = session
-        Group {
+        return Group {
             if didCopy {
                 Label("已复制", systemImage: "checkmark.circle.fill")
                     .transition(.opacity)

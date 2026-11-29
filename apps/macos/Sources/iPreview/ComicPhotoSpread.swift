@@ -113,7 +113,7 @@ struct ComicPhotoSpread: View {
             .clipped()
             .background {
                 HorizontalTrackpadWheel(onMove: { drag($0, width: geometry.size.width) },
-                                        onEnd: release)
+                                        onEnd: release, axisThreshold: 5)
                     .allowsHitTesting(false)
             }
         }
