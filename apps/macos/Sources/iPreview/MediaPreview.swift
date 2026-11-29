@@ -108,7 +108,6 @@ struct MediaPreview: View {
     @ViewState private var timelineKeyboardFocus = false
     @ViewState private var comic = false
     @ViewState private var coverSingle = true
-    @ViewState private var comicForward = true
     @ViewState private var comicTurnTarget: Int64?
     @ViewState private var slideState = ImageSlideState.stopped
     @ViewState private var slideInterval = 2.0
@@ -149,6 +148,13 @@ struct MediaPreview: View {
         }
         return SlideStep(current: media.id, next: nextSlide.map { session.items[$0].id },
                          seconds: slideInterval, comic: comic, coverSingle: coverSingle)
+    }
+
+    private var comicCoverSetting: Binding<Bool> {
+        Binding(get: { coverSingle }, set: { single in
+            comicTurnTarget = nil
+            coverSingle = single
+        })
     }
 
     private func comicPagesAreReady(_ spread: PhotoSpread) -> Bool {
@@ -193,12 +199,14 @@ struct MediaPreview: View {
                     if let spread {
                         ComicPhotoSpread(first: session.items[spread.first],
                                          second: spread.second.map { session.items[$0] },
-                                         forward: comicForward,
-                                         turn: comicTurnTarget == media.id && comicPagesAreReady(spread) && !reduceMotion
-                                             ? comicTurnTarget : nil,
+                                         position: spread.first,
+                                         shouldTurn: comicTurnTarget == media.id,
+                                         reduceMotion: reduceMotion,
                                          poster: { thumbnail($0)?.image },
-                                         firstResolved: { resolvedLeftPage = $0 },
-                                         secondResolved: { resolvedRightPage = $0 })
+                                         resolved: { first, second in
+                                             resolvedLeftPage = first
+                                             resolvedRightPage = second
+                                         })
                     } else {
                         stage(poster: displayedThumbnail?.image)
                     }
@@ -225,7 +233,7 @@ struct MediaPreview: View {
                         .opacity(expanded ? 1 : 0)
                         .disabled(session.closingSelection != nil)
                 } else if media.kind == .image {
-                    ImagePreviewControls(comic: $comic, coverSingle: $coverSingle, slideState: $slideState,
+                    ImagePreviewControls(comic: $comic, coverSingle: comicCoverSetting, slideState: $slideState,
                                          interval: $slideInterval, focusCanvas: { focus = .canvas })
                         .padding(.bottom, 16)
                         .opacity(expanded ? 1 : 0)
@@ -269,8 +277,13 @@ struct MediaPreview: View {
                 video.stop()
             }
         }
-        .onChange(of: comic) { _, _ in comicTurnTarget = nil }
-        .onChange(of: coverSingle) { _, _ in comicTurnTarget = nil }
+        .onChange(of: comic) { _, reading in
+            if !reading {
+                comicTurnTarget = nil
+                resolvedLeftPage = nil
+                resolvedRightPage = nil
+            }
+        }
         .onChange(of: video.message) { _, message in
             if message != nil {
                 videoLocked = false
@@ -421,8 +434,13 @@ struct MediaPreview: View {
 
     private func move(to index: Int) {
         let turningPage = comicSpread != nil && session.items[index].kind == .image
-        comicForward = index > session.index
-        comicTurnTarget = turningPage ? session.items[index].id : nil
+        if turningPage {
+            comicTurnTarget = session.items[index].id
+            resolvedLeftPage = nil
+            resolvedRightPage = nil
+        } else {
+            comicTurnTarget = nil
+        }
         session.index = index
     }
 

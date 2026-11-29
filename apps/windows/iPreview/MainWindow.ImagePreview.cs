@@ -1,9 +1,7 @@
 using System.Globalization;
-using System.Numerics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace IPreview;
@@ -18,6 +16,8 @@ public sealed partial class MainWindow
     private bool comicReading;
     private bool comicCoverSingle = true;
     private CancellationTokenSource? comicPageLoad;
+    private ComicFrame? comicDisplayed;
+    private ComicTurn? comicAnimation;
 
     private bool ComicReadingActive => comicReading && previewIndex >= 0 && previewTiles[previewIndex].Media.IsImage;
     private PhotoSpread? CurrentComicSpread => ComicReadingActive
@@ -53,6 +53,9 @@ public sealed partial class MainWindow
 
     private void ClearComicImages()
     {
+        comicAnimation?.Finish();
+        comicAnimation = null;
+        comicDisplayed = null;
         ComicPages.Visibility = Visibility.Collapsed;
         ComicLeftImage.Source = ComicRightImage.Source = null;
     }
@@ -107,24 +110,24 @@ public sealed partial class MainWindow
                 ? LoadComicPage(previewTiles[second].Media, load.Token)
                 : Task.FromResult<BitmapImage?>(null);
             var images = await Task.WhenAll(left, right);
+            if (comicAnimation is { } animation)
+                await animation.Completion.WaitAsync(load.Token);
             if (!CanUpdatePreview(generation))
                 return;
 
-            var doublePage = spread.Second is not null;
-            ComicLeftImage.Source = images[0];
-            ComicRightImage.Source = images[1];
-            ComicLeftError.Visibility = images[0] is null ? Visibility.Visible : Visibility.Collapsed;
-            ComicRightError.Visibility = doublePage && images[1] is null ? Visibility.Visible : Visibility.Collapsed;
-            ComicRightPage.Visibility = doublePage ? Visibility.Visible : Visibility.Collapsed;
-            Grid.SetColumnSpan(ComicLeftPage, doublePage ? 1 : 2);
-            ComicLeftImage.HorizontalAlignment = doublePage ? HorizontalAlignment.Right : HorizontalAlignment.Center;
-            AutomationProperties.SetName(ComicLeftPage, previewTiles[spread.First].FileName);
-            AutomationProperties.SetName(ComicRightPage, spread.Second is int position ? previewTiles[position].FileName : "");
-            ComicPages.Visibility = Visibility.Visible;
-            MainImage.Source = null;
-            MainImage.Visibility = Visibility.Collapsed;
-            if (turningForward is bool forward)
-                AnimateComicTurn(forward, doublePage);
+            var previous = comicDisplayed;
+            var frame = new ComicFrame(spread, images[0], images[1]);
+            comicDisplayed = frame;
+            DisplayComic(frame);
+            if (turningForward.HasValue && workMotionSettings.AnimationsEnabled &&
+                previous is { CanTurn: true } && frame.CanTurn && previous.Spread.First != frame.Spread.First)
+            {
+                var turn = new ComicTurn(ComicPages, previous, frame, () => workMotionSettings.AnimationsEnabled);
+                comicAnimation = turn;
+                await turn.Completion;
+                if (ReferenceEquals(comicAnimation, turn))
+                    comicAnimation = null;
+            }
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
         finally
@@ -148,23 +151,21 @@ public sealed partial class MainWindow
         }
     }
 
-    private void AnimateComicTurn(bool forward, bool doublePage)
+    private void DisplayComic(ComicFrame frame)
     {
-        if (!workMotionSettings.AnimationsEnabled)
-            return;
-
-        ComicPages.UpdateLayout();
-        var page = forward || !doublePage ? ComicLeftPage : ComicRightPage;
-        var visual = ElementCompositionPreview.GetElementVisual(page);
-        var compositor = visual.Compositor;
-        var hinge = !doublePage ? page.ActualWidth / 2 : forward ? page.ActualWidth : 0;
-        visual.CenterPoint = new((float)hinge, (float)page.ActualHeight / 2, 0);
-        visual.RotationAxis = Vector3.UnitY;
-        var turn = compositor.CreateScalarKeyFrameAnimation();
-        turn.Duration = TimeSpan.FromMilliseconds(240);
-        turn.InsertKeyFrame(0, forward ? -76 : 76);
-        turn.InsertKeyFrame(1, 0, compositor.CreateCubicBezierEasingFunction(new(.2f, .7f), new(.3f, 1)));
-        visual.StartAnimation("RotationAngleInDegrees", turn);
+        var doublePage = frame.Spread.Second is not null;
+        ComicLeftImage.Source = frame.Left;
+        ComicRightImage.Source = frame.Right;
+        ComicLeftError.Visibility = frame.Left is null ? Visibility.Visible : Visibility.Collapsed;
+        ComicRightError.Visibility = doublePage && frame.Right is null ? Visibility.Visible : Visibility.Collapsed;
+        ComicRightPage.Visibility = doublePage ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumnSpan(ComicLeftPage, doublePage ? 1 : 2);
+        ComicLeftImage.HorizontalAlignment = doublePage ? HorizontalAlignment.Right : HorizontalAlignment.Center;
+        AutomationProperties.SetName(ComicLeftPage, previewTiles[frame.Spread.First].FileName);
+        AutomationProperties.SetName(ComicRightPage, frame.Spread.Second is int position ? previewTiles[position].FileName : "");
+        ComicPages.Visibility = Visibility.Visible;
+        MainImage.Source = null;
+        MainImage.Visibility = Visibility.Collapsed;
     }
 
     private void ToggleImageSlideshow(object sender, RoutedEventArgs args)
