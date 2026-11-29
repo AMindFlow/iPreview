@@ -39,6 +39,18 @@ internal static class Mp3ArtworkChecks
         using var damaged = new MemoryStream(tag[..^2]);
         Require((await Mp3Artwork.ReadAsync(damaged, CancellationToken.None)).Count == 0,
             "a truncated MP3 tag has no usable artwork");
+
+        const string lyrics = "第一行\n最后一行";
+        byte[] lyricData = [3, .. "zho"u8, 0, .. Encoding.UTF8.GetBytes(lyrics)];
+        var withLyrics = Tag(4, 0, [.. pngFrame, .. "USLT"u8, .. SyncSafe(lyricData.Length), 0, 0, .. lyricData]);
+        using var mp3WithLyrics = new MemoryStream(withLyrics);
+        Require(await Mp3Artwork.ReadLyricsAsync(mp3WithLyrics, CancellationToken.None) == lyrics,
+            "read only the embedded lyrics frame without changing the attachment");
+
+        var timed = MusicLyrics.ParseTimed("[00:09.50]later\n[00:01.25][00:05]again\n[offset:-250]\n[99:72]invalid");
+        Require(timed is [{ Seconds: 1, Text: "again" }, { Seconds: 4.75, Text: "again" }, { Seconds: 9.25, Text: "later" }] &&
+            MusicLyrics.ActiveLine(timed, .1) == -1 && MusicLyrics.ActiveLine(timed, 4.8) == 1 && MusicLyrics.ActiveLine(timed, 2) == 0,
+            "sort lyric timestamps, apply their offset and resolve the line after forward or backward seeks");
     }
 
     private static byte[] Picture(int version, byte[] image, string mime, byte encoding, byte[] description)

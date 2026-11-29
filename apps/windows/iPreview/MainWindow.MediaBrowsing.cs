@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
 
 namespace IPreview;
@@ -33,6 +34,7 @@ public sealed partial class MainWindow
         public string Kind => $"{Extension} {(Media.IsVideo ? "视频" : Media.IsAudio ? "音频" : "图像")}";
         public TileDetails Details { get; private set; } = TileDetails.Unavailable;
         public Task<TileDetails>? DetailsRequest { get; set; }
+        public Task<BitmapImage?>? MusicArtworkRequest { get; set; }
         private bool albumRemovalSelection;
         public Visibility AlbumRemovalTickVisibility => albumRemovalSelection ? Visibility.Visible : Visibility.Collapsed;
 
@@ -229,7 +231,17 @@ public sealed partial class MainWindow
 
         if (tile.Media.IsAudio)
         {
-            ShowFilmstripMessage(tile.Media.Available ? tile.FileName : "媒体源不可用");
+            FilmstripImage.Source = null;
+            ShowFilmstripMessage(tile.Media.Available ? $"♪  {tile.FileName}" : "媒体源不可用");
+            if (!tile.Media.Available)
+                return;
+            var cover = await ReadTrackMusicCover(tile.Media, 1280);
+            if (cover is not null && generation == filmstripGeneration)
+            {
+                FilmstripImage.Source = cover;
+                FilmstripImage.Visibility = Visibility.Visible;
+                FilmstripMessage.Visibility = Visibility.Collapsed;
+            }
             return;
         }
 

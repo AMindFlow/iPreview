@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(CommitTitleOnOutsideClick), true);
         playbackClock.Tick += (_, _) => UpdateTime();
+        musicClock.Tick += (_, _) => RenderMusic();
         imageSlideClock.Tick += (_, _) => AdvanceImageSlideshow();
         ImageSlideSeconds.ValueChanged += SetCustomImageSlideInterval;
         previewCopyTimer.Tick += (_, _) => ResetPreviewCopyFeedback();
@@ -101,6 +102,7 @@ public sealed partial class MainWindow : Window
             previewGeneration++;
             filmstripGeneration++;
             ResetMusicPreview();
+            EndMusicSession();
             StopVideo();
             FinishLibraryBackup();
             catalog?.Dispose();
@@ -702,13 +704,16 @@ public sealed partial class MainWindow : Window
     private async void LoadThumbnail(Image image)
     {
         image.Source = null;
-        if (image.DataContext is not Tile { Media: { Available: true, IsAudio: false } } tile)
+        if (image.DataContext is not Tile { Media: { Available: true } } tile)
             return;
         try
         {
-            var thumbnail = tile.Media.IsVideo
-                ? await DecodeVideoThumbnail(tile.Media)
-                : await DecodeImage(tile.Media, 320, false);
+            var thumbnail = tile.Media.Kind switch
+            {
+                MediaKind.Audio => await (tile.MusicArtworkRequest ??= ReadTrackMusicCover(tile.Media, 320)),
+                MediaKind.Video => await DecodeVideoThumbnail(tile.Media),
+                _ => await DecodeImage(tile.Media, 320, false)
+            };
             if (image.IsLoaded && ReferenceEquals(tile, image.DataContext))
                 image.Source = thumbnail;
         }
@@ -821,11 +826,6 @@ public sealed partial class MainWindow : Window
         ShowPreview(selectedIndex, poster ?? thumbnail?.Image);
         if (!work && musicPreview is null)
             AnimatePreview(thumbnail, opening: true, complete: null);
-        if (musicPreview is not null)
-        {
-            MusicTracks.Focus(FocusState.Programmatic);
-            return;
-        }
         if (!PreviewCanvas.Focus(FocusState.Programmatic))
             DispatcherQueue.TryEnqueue(() => PreviewCanvas.Focus(FocusState.Programmatic));
     }
@@ -849,7 +849,8 @@ public sealed partial class MainWindow : Window
         StopNativeVideoVerification();
         previewSort.Cancel();
         ResetPreviewCopyFeedback();
-        var selectedId = comicDisplayed?.ActivePage ?? previewTiles[previewIndex].Media.Id;
+        var selectedId = (musicPreview is null ? null : musicTrack?.Id) ??
+            comicDisplayed?.ActivePage ?? previewTiles[previewIndex].Media.Id;
         if (player?.PlaybackSession.CanPause == true)
             player.Pause();
         if (fallbackVideo?.State == LibVlcNative.State.Playing)
@@ -857,7 +858,7 @@ public sealed partial class MainWindow : Window
         if (!searchOpen && videoWorkSession is null)
         {
             var browser = ActiveMediaBrowser;
-            var selected = tiles.FirstOrDefault(tile => tile.Media.Id == selectedId) ?? tiles.FirstOrDefault();
+            var selected = tiles.FirstOrDefault(tile => tile.Media.Id == selectedId) ?? Selection ?? tiles.FirstOrDefault();
             browser.SelectedItem = selected;
             if (selected is not null)
             {
@@ -906,7 +907,7 @@ public sealed partial class MainWindow : Window
         var tile = previewTiles[previewIndex];
         ResetPreviewCopyFeedback();
         var content = new DataPackage();
-        content.SetText(tile.FileName);
+        content.SetText(musicPreview is not null && musicTrack is { } track ? track.FileName : tile.FileName);
         args.Handled = true;
         if (!Clipboard.SetContentWithOptions(content, null))
         {
@@ -957,7 +958,7 @@ public sealed partial class MainWindow : Window
                 ClosePreview();
             return;
         }
-        if (previewIndex < 0 || previewClosing || musicPreview is not null)
+        if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args))
             return;
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
         if (args.Key == VirtualKey.Enter && VideoControls.Visibility == Visibility.Visible)
@@ -1014,9 +1015,10 @@ public sealed partial class MainWindow : Window
         if (tile.Media.IsAudio)
         {
             ResetPreviewCopyFeedback();
-            await ShowMusicTrack(tile.Media, generation);
+            ShowMusicTrack(tile.Media);
             return;
         }
+        ResetMusicPreview();
         var imagePreview = tile.Media.IsImage && !BrowsingVideoWork;
         var spread = PrepareImagePreview(imagePreview);
         ResetPreviewCopyFeedback();
@@ -1128,10 +1130,7 @@ public sealed partial class MainWindow : Window
             {
                 if (!CanUpdatePreview(generation) || !ReferenceEquals(player, mediaPlayer))
                     return;
-                if (media.IsAudio)
-                    ShowMusicTrackError(message);
-                else
-                    await RecoverSystemVideo(media, generation, "系统无法播放此视频。", message);
+                await RecoverSystemVideo(media, generation, "系统无法播放此视频。", message);
             });
         };
 
@@ -1237,8 +1236,6 @@ public sealed partial class MainWindow : Window
         var seconds = timelineDraft ?? (timelinePointer is null ? videoSeek.Target ?? position.TotalSeconds : Timeline.Value);
         DisplayVideoTime(seconds, duration);
         PlayPause.Content = isPlaying ? "暂停" : "播放";
-        if (musicPreview is not null)
-            MusicDeck.IsPlaying = isPlaying;
     }
 
     private void DisplayVideoTime(double seconds, TimeSpan duration)
@@ -1266,11 +1263,11 @@ public sealed partial class MainWindow : Window
 
     private void MovePreview(BrowseDirection direction)
     {
-        if (previewIndex < 0 || previewVideoLocked || previewMoving || previewClosing ||
+        if (previewIndex < 0 || previewVideoLocked || musicLocked || previewMoving || previewClosing ||
             PreviewDestination(direction) is not int next)
             return;
         ShowPreview(next, ThumbnailOf(previewTiles[next].Media.Id)?.Image, next > previewIndex);
-        (musicPreview is null ? (Control)PreviewCanvas : MusicTracks).Focus(FocusState.Programmatic);
+        PreviewCanvas.Focus(FocusState.Programmatic);
     }
 
     private void ToggleVideoLock(object sender, RoutedEventArgs args) => ChangePreviewVideoLock(VideoLock.IsChecked == true);
@@ -1321,9 +1318,9 @@ public sealed partial class MainWindow : Window
 
         void UpdateDirection(Button button, Image neighbor, BrowseDirection direction)
         {
-            var available = musicPreview is null && !previewVideoLocked && PreviewDestination(direction, spread) is not null;
+            var available = !musicLocked && !previewVideoLocked && PreviewDestination(direction, spread) is not null;
             button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-            neighbor.Visibility = available && spread is null ? Visibility.Visible : Visibility.Collapsed;
+            neighbor.Visibility = available && musicPreview is null && spread is null ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -1361,25 +1358,12 @@ public sealed partial class MainWindow : Window
     private void SetPreviewSeekEnabled(bool enabled)
     {
         Timeline.IsEnabled = enabled;
-        VideoBack.IsEnabled = musicPreview is null ? enabled : previewIndex > 0;
-        VideoForward.IsEnabled = musicPreview is null ? enabled : previewIndex + 1 < previewTiles.Count;
+        VideoBack.IsEnabled = VideoForward.IsEnabled = enabled;
     }
 
-    private void SeekVideoBack(object sender, RoutedEventArgs args)
-    {
-        if (musicPreview is not null)
-            MoveMusicTrack(-1);
-        else
-            SeekVideoBy(-VideoSeekInterval);
-    }
+    private void SeekVideoBack(object sender, RoutedEventArgs args) => SeekVideoBy(-VideoSeekInterval);
 
-    private void SeekVideoForward(object sender, RoutedEventArgs args)
-    {
-        if (musicPreview is not null)
-            MoveMusicTrack(1);
-        else
-            SeekVideoBy(VideoSeekInterval);
-    }
+    private void SeekVideoForward(object sender, RoutedEventArgs args) => SeekVideoBy(VideoSeekInterval);
 
     private void SeekVideoBy(int seconds)
     {

@@ -65,6 +65,7 @@ public sealed partial class MainWindow
         sidebarAnimation = null;
         Sidebar.Width = width;
         sidebarCollapsed = !sidebarCollapsed;
+        UpdateMiniMusicForSidebar();
         SidebarContent.Visibility = Visibility.Visible;
         SidebarContent.IsHitTestVisible = !sidebarCollapsed;
         SidebarToggleDivider.Height = sidebarCollapsed ? 5 : 12;

@@ -1,9 +1,13 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Media;
+using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -17,6 +21,23 @@ public sealed partial class MainWindow
     private MusicAlbum? musicPreview;
     private CancellationTokenSource? musicCoverLoad;
     private Media? currentAlbumTrack;
+    private MusicAlbum? musicSession;
+    private Media? musicTrack;
+    private MediaPlayer? musicPlayer;
+    private MediaSource? musicSource;
+    private CancellationTokenSource? musicTrackLoad;
+    private readonly DispatcherTimer musicClock = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private readonly VideoSeek musicSeek = new();
+    private readonly Dictionary<long, Task<BitmapImage?>> musicQueueArtwork = [];
+    private bool musicBackground;
+    private bool musicLocked;
+    private bool musicWantsPlay;
+    private bool musicCanPlay;
+    private bool musicEnded;
+    private bool renderingMusic;
+    private string? musicFailure;
+    private MusicLyricLine[] musicLyrics = [];
+    private int activeMusicLyric = -1;
 
     private static MusicAlbum? MusicAlbumFrom(string name, IEnumerable<Media> members, string folder)
     {
@@ -49,92 +70,446 @@ public sealed partial class MainWindow
             OpenPreview(items, index, new(browseMode, Columns));
     }
 
-    private async Task ShowMusicTrack(Media track, int generation)
+    private void ShowMusicTrack(Media selectedTrack)
     {
-        if (musicPreview is null)
+        var attach = musicPreview is null;
+        MusicAlbum album;
+        if (musicSession is { } current && ContainsMusicTrack(current, selectedTrack))
         {
-            musicPreview = AlbumForTrack(track);
-            previewSort.Cancel();
-            previewTiles = musicPreview.Tracks.Select((media, index) => new Tile(media, index)).ToList();
-            originalPreviewTiles = previewTiles;
-            previewIndex = previewTiles.FindIndex(tile => tile.Media.Id == track.Id);
-            MusicAlbumTitle.Text = musicPreview.Name;
-            MusicTracks.ItemsSource = previewTiles;
-            PreviewSortButton.Visibility = IndexLabel.Visibility = Visibility.Collapsed;
-            VideoLock.Visibility = Visibility.Collapsed;
-            UpdateMusicButtonLabels(true);
-            _ = LoadMusicPreviewCover(musicPreview);
+            album = current;
+            if (attach && musicBackground && musicTrack is { } playingTrack)
+                selectedTrack = playingTrack;
+        }
+        else
+        {
+            EndMusicSession();
+            musicSession = album = AlbumForTrack(selectedTrack);
         }
 
-        MusicStage.Visibility = Visibility.Visible;
-        MusicDeck.IsPlaying = false;
+        var prepare = !ReferenceEquals(musicPreview, album);
+        musicPreview = album;
+        if (prepare)
+        {
+            musicCoverLoad?.Cancel();
+            musicQueueArtwork.Clear();
+            MusicDeck.Artwork = null;
+            MusicAlbumTitle.Text = album.Name;
+            MusicTracks.ItemsSource = album.Tracks;
+            _ = LoadMusicPreviewCover(album);
+        }
+
         PrepareImagePreview(image: false);
-        PreviewTopRail.Height = PreviewBottomRail.Height = new(0);
-        PreviewLeftRail.Width = PreviewRightRail.Width = new(0);
         MainImage.Visibility = VideoSurface.Visibility = PreviewError.Visibility = Visibility.Collapsed;
-        VideoControls.Visibility = Visibility.Visible;
-        PlayPause.IsEnabled = false;
-        PlayPause.Content = "播放";
-        SetPreviewSeekEnabled(false);
-        settingPosition = true;
-        Timeline.Maximum = 1;
-        Timeline.Value = 0;
-        settingPosition = false;
-        TimeLabel.Text = DurationLabel.Text = "0:00";
-        MusicTrackError.Visibility = Visibility.Collapsed;
-        PreviewTitle.Text = track.FileName;
-        PreviewHint.Text = "";
-        MusicTracks.SelectedIndex = previewIndex;
-        MusicTracks.ScrollIntoView(previewTiles[previewIndex]);
+        VideoControls.Visibility = Visibility.Collapsed;
+        MusicStage.Visibility = MusicControls.Visibility = Visibility.Visible;
+        if (attach)
+            SetMusicLock(false);
+        ApplyMusicLayout();
+        if (musicTrack?.Id == selectedTrack.Id)
+            FocusMusicTrack(selectedTrack);
+        else
+            StartMusicTrack(selectedTrack, play: true);
         UpdatePreviewNavigation();
         RefreshPreviewNeighbors();
+        RenderMusic();
+    }
 
+    private static bool ContainsMusicTrack(MusicAlbum album, Media track) =>
+        album.Tracks.Any(item => item.Id == track.Id);
+
+    private void FocusMusicTrack(Media track)
+    {
+        var index = previewTiles.FindIndex(tile => tile.Media.Id == track.Id);
+        if (index >= 0)
+            previewIndex = index;
+        UpdateImagePreviewIndex(spread: null);
+        PreviewTitle.Text = track.FileName;
+        MusicSongTitle.Text = Path.GetFileNameWithoutExtension(track.FileName);
+        MusicTracks.SelectedItem = track;
+        if (MusicQueue.Visibility == Visibility.Visible)
+            MusicTracks.ScrollIntoView(track);
+        UpdatePreviewNavigation();
+    }
+
+    private async void StartMusicTrack(Media track, bool play)
+    {
+        musicTrackLoad?.Cancel();
+        ReleaseMusicPlayer();
+        musicTrack = track;
+        musicCanPlay = musicEnded = false;
+        musicWantsPlay = play;
+        musicFailure = null;
+        musicLyrics = [];
+        activeMusicLyric = -1;
+        SetMusicLyrics([]);
+        if (musicPreview is not null)
+            FocusMusicTrack(track);
+        RenderMusic();
+        using var request = new CancellationTokenSource();
+        musicTrackLoad = request;
         try
         {
-            var file = await OpenMediaFile(track);
-            if (CanUpdatePreview(generation))
-                StartMedia(file, track, generation);
+            var file = await OpenMediaFile(track, request.Token);
+            if (request.IsCancellationRequested)
+                return;
+            OpenMusicPlayer(file);
+            var lyrics = await ReadMusicLyrics(track, file, request.Token);
+            if (!request.IsCancellationRequested)
+            {
+                musicLyrics = lyrics;
+                SetMusicLyrics(lyrics);
+                RenderMusic();
+            }
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error) when (MediaFailure(error))
         {
-            if (CanUpdatePreview(generation))
-                ShowMusicTrackError(error.Message);
+            if (!request.IsCancellationRequested)
+                FailMusicTrack(error.Message);
         }
+        finally
+        {
+            if (ReferenceEquals(musicTrackLoad, request))
+                musicTrackLoad = null;
+        }
+    }
+
+    private void OpenMusicPlayer(StorageFile file)
+    {
+        var opened = new MediaPlayer();
+        musicPlayer = opened;
+        opened.CommandManager.IsEnabled = false;
+        opened.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(musicPlayer, opened))
+                return;
+            musicCanPlay = true;
+            RenderMusic();
+        });
+        opened.MediaFailed += (_, args) =>
+        {
+            var error = args.ErrorMessage;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(musicPlayer, opened))
+                    FailMusicTrack(error);
+            });
+        };
+        opened.MediaEnded += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(musicPlayer, opened))
+                return;
+            if (MoveMusicTrack(1, play: true))
+                return;
+            musicWantsPlay = false;
+            musicEnded = true;
+            musicSeek.Reset();
+            RenderMusic();
+        });
+        musicSource = MediaSource.CreateFromStorageFile(file);
+        opened.Source = musicSource;
+        if (musicWantsPlay)
+            opened.Play();
+        musicClock.Start();
+    }
+
+    private void FailMusicTrack(string detail)
+    {
+        ReleaseMusicPlayer();
+        musicCanPlay = musicWantsPlay = false;
+        musicFailure = string.IsNullOrWhiteSpace(detail)
+            ? "无法播放此曲目。" : $"无法播放此曲目。{Environment.NewLine}{detail}";
+        RenderMusic();
+    }
+
+    private void ReleaseMusicPlayer()
+    {
+        musicClock.Stop();
+        musicSeek.Reset();
+        if (musicPlayer is not { } active)
+            return;
+        musicPlayer = null;
+        var source = musicSource;
+        musicSource = null;
+        using (active)
+        using (source)
+        {
+            if (active.PlaybackSession.CanPause)
+                active.Pause();
+            active.Source = null;
+        }
+    }
+
+    private void EndMusicSession()
+    {
+        musicTrackLoad?.Cancel();
+        ReleaseMusicPlayer();
+        musicSession = null;
+        musicTrack = null;
+        musicBackground = musicCanPlay = musicWantsPlay = musicEnded = false;
+        musicFailure = null;
+        musicLyrics = [];
+        activeMusicLyric = -1;
+        RenderMusic();
+    }
+
+    private int CurrentMusicIndex => musicSession is { } album
+        ? Array.FindIndex(album.Tracks, track => track.Id == musicTrack?.Id) : -1;
+
+    private bool MoveMusicTrack(int direction, bool? play = null)
+    {
+        var index = CurrentMusicIndex;
+        var destination = index + direction;
+        if (index < 0 || musicSession is not { } album || destination < 0 || destination >= album.Tracks.Length)
+            return false;
+        StartMusicTrack(album.Tracks[destination], play ?? musicWantsPlay);
+        return true;
     }
 
     private void ChangeMusicTrack(object sender, SelectionChangedEventArgs args)
     {
-        if (musicPreview is not null && !previewClosing && MusicTracks.SelectedIndex >= 0 &&
-            MusicTracks.SelectedIndex != previewIndex)
-            ShowPreview(MusicTracks.SelectedIndex, poster: null);
+        if (musicPreview is not null && !previewClosing && MusicTracks.SelectedItem is Media track &&
+            track.Id != musicTrack?.Id)
+            StartMusicTrack(track, play: true);
     }
 
-    private void MoveMusicTrack(int direction)
+    private void LoadQueueArtwork(object sender, RoutedEventArgs args) => LoadQueueArtwork((Image)sender);
+
+    private void UpdateQueueArtwork(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        var destination = previewIndex + direction;
-        if (!previewClosing && destination >= 0 && destination < previewTiles.Count)
-            ShowPreview(destination, poster: null);
+        if (sender.IsLoaded)
+            LoadQueueArtwork((Image)sender);
     }
 
-    private void ShowMusicTrackError(string detail)
+    private async void LoadQueueArtwork(Image image)
     {
-        StopVideo();
-        MusicDeck.IsPlaying = false;
-        PlayPause.IsEnabled = false;
-        PlayPause.Content = "播放";
-        SetPreviewSeekEnabled(false);
-        MusicTrackError.Text = string.IsNullOrWhiteSpace(detail)
-            ? "无法播放此曲目。" : $"无法播放此曲目。{Environment.NewLine}{detail}";
-        MusicTrackError.Visibility = Visibility.Visible;
+        image.Source = null;
+        if (image.DataContext is not Media { Available: true } track || musicPreview is not { } album ||
+            !ContainsMusicTrack(album, track))
+            return;
+        if (!musicQueueArtwork.TryGetValue(track.Id, out var request))
+            musicQueueArtwork[track.Id] = request = ReadTrackMusicCover(track, 96);
+        var artwork = await request;
+        if (image.IsLoaded && ReferenceEquals(image.DataContext, track) && ReferenceEquals(musicPreview, album))
+            image.Source = artwork;
     }
 
-    private void UpdateMusicButtonLabels(bool music)
+    private void PlayMusicInBackground(object sender, RoutedEventArgs args)
     {
-        VideoBack.Content = music ? "上一曲" : "−15 秒";
-        VideoForward.Content = music ? "下一曲" : "+15 秒";
-        AutomationProperties.SetName(VideoBack, music ? "上一曲" : "后退 15 秒");
-        AutomationProperties.SetName(VideoForward, music ? "下一曲" : "前进 15 秒");
-        AutomationProperties.SetName(Timeline, music ? "曲目进度" : "视频进度");
+        if (musicTrack is null || musicPreview is null)
+            return;
+        musicBackground = true;
+        ClosePreview();
+    }
+
+    private void OpenMiniMusic(object sender, RoutedEventArgs args)
+    {
+        if (musicSession is not { } album || musicTrack is not { } track)
+            return;
+
+        var items = tiles.ToList();
+        var index = items.FindIndex(tile => tile.Media.Id == track.Id);
+        var layout = new BrowseLayout(browseMode, Columns);
+        if (index < 0)
+        {
+            items = album.Tracks.Select((item, offset) => new Tile(item, offset)).ToList();
+            index = CurrentMusicIndex;
+            layout = new(BrowseMode.List, 1);
+        }
+        OpenPreview(items, index, layout);
+    }
+
+    private void ExpandMiniMusic(object sender, RoutedEventArgs args) => ToggleSidebar(sender, args);
+
+    private void PreviousMusic(object sender, RoutedEventArgs args) => MoveMusicTrack(-1);
+    private void NextMusic(object sender, RoutedEventArgs args) => MoveMusicTrack(1);
+    private void PlayPauseMusic(object sender, RoutedEventArgs args) => ToggleMusic();
+
+    private void ToggleMusic()
+    {
+        if (!musicCanPlay || musicPlayer is not { } active)
+            return;
+
+        musicWantsPlay = !musicWantsPlay;
+        if (musicWantsPlay)
+        {
+            if (musicEnded)
+            {
+                musicEnded = false;
+                active.PlaybackSession.Position = TimeSpan.Zero;
+            }
+            active.Play();
+        }
+        else
+        {
+            active.Pause();
+        }
+        RenderMusic();
+    }
+
+    private void MusicLockClicked(object sender, RoutedEventArgs args)
+    {
+        SetMusicLock(MusicLock.IsChecked == true);
+        PreviewCanvas.Focus(FocusState.Programmatic);
+    }
+
+    private void SetMusicLock(bool locked)
+    {
+        musicLocked = locked;
+        MusicLock.IsChecked = locked;
+        MusicLock.Content = locked ? "已锁定" : "未锁定";
+        var navigation = previewLayout.Mode switch
+        {
+            BrowseMode.List => "↑ / ↓ 切换媒体",
+            BrowseMode.Gallery => "← / → 切换媒体",
+            _ => "方向键 切换媒体"
+        };
+        PreviewHint.Text = locked
+            ? "↑ / ↓ 切换曲目    ← / → 跳转 15 秒    Space 播放或暂停    Enter 解锁"
+            : $"{navigation}    Enter 锁定    Space / Esc 退出";
+        UpdatePreviewNavigation();
+    }
+
+    private bool HandleMusicPreviewKey(KeyRoutedEventArgs args)
+    {
+        if (musicPreview is null)
+            return false;
+
+        var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (args.Key == VirtualKey.Enter && (focus is not ButtonBase || ReferenceEquals(focus, MusicLock)))
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown)
+                SetMusicLock(!musicLocked);
+            return true;
+        }
+
+        if (musicLocked && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right or VirtualKey.Space)
+        {
+            args.Handled = true;
+            if (args.KeyStatus.WasKeyDown)
+                return true;
+
+            switch (args.Key)
+            {
+                case VirtualKey.Up:
+                    MoveMusicTrack(-1);
+                    break;
+                case VirtualKey.Down:
+                    MoveMusicTrack(1);
+                    break;
+                case VirtualKey.Left:
+                    SeekMusicBy(-VideoSeekInterval);
+                    break;
+                case VirtualKey.Right:
+                    SeekMusicBy(VideoSeekInterval);
+                    break;
+                case VirtualKey.Space:
+                    ToggleMusic();
+                    break;
+            }
+            return true;
+        }
+
+        var direction = args.Key switch
+        {
+            VirtualKey.Left => BrowseDirection.Left,
+            VirtualKey.Right => BrowseDirection.Right,
+            VirtualKey.Up => BrowseDirection.Up,
+            VirtualKey.Down => BrowseDirection.Down,
+            _ => (BrowseDirection?)null
+        };
+        if (direction is { } arrow)
+        {
+            args.Handled = true;
+            MovePreview(arrow);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void SeekMusicBy(int offset)
+    {
+        if (musicPlayer is { } active)
+            SeekMusicTo((musicSeek.Target ?? active.PlaybackSession.Position.TotalSeconds) + offset);
+    }
+
+    private void MusicProgressChanged(object sender, RangeBaseValueChangedEventArgs args)
+    {
+        if (!renderingMusic)
+            SeekMusicTo(args.NewValue);
+    }
+
+    private void SeekMusicTo(double seconds)
+    {
+        if (musicPlayer is not { } active || !active.PlaybackSession.CanSeek)
+            return;
+        var duration = active.PlaybackSession.NaturalDuration.TotalSeconds;
+        if (duration <= 0)
+            return;
+        musicEnded = false;
+        if (musicSeek.RequestPosition(Math.Clamp(seconds, 0, duration), SeekClock) is double next)
+            active.PlaybackSession.Position = TimeSpan.FromSeconds(next);
+        RenderMusic();
+    }
+
+    private void RenderMusic()
+    {
+        var session = musicPlayer?.PlaybackSession;
+        var playing = musicWantsPlay && session?.PlaybackState == MediaPlaybackState.Playing;
+        var duration = session?.NaturalDuration.TotalSeconds ?? 0;
+        var canSeek = musicCanPlay && session?.CanSeek == true && duration > 0;
+        var actual = musicEnded ? duration : session?.Position.TotalSeconds ?? 0;
+        if (canSeek && musicSeek.Observe(actual, SeekClock, playing) is double next)
+            session!.Position = TimeSpan.FromSeconds(next);
+        var position = Math.Clamp(musicSeek.Target ?? actual, 0, duration);
+        var index = CurrentMusicIndex;
+
+        MusicDeck.IsPlaying = playing && musicPreview is not null;
+        var mini = musicBackground && musicPreview is null;
+        MiniMusicSection.Visibility = mini ? Visibility.Visible : Visibility.Collapsed;
+        UpdateMiniMusicForSidebar();
+        if (musicPreview is not null)
+        {
+            MusicPrevious.IsEnabled = index > 0;
+            MusicNext.IsEnabled = musicSession is { } album && index + 1 < album.Tracks.Length;
+            MusicPlayPause.IsEnabled = musicCanPlay;
+            MusicPlayPauseIcon.Glyph = musicWantsPlay ? "\uE769" : "\uE768";
+            MusicElapsed.Text = FormatTime(TimeSpan.FromSeconds(position));
+            MusicDuration.Text = FormatTime(TimeSpan.FromSeconds(duration));
+            MusicTrackError.Visibility = musicFailure is null ? Visibility.Collapsed : Visibility.Visible;
+            MusicTrackError.Text = musicFailure ?? "";
+        }
+        if (mini)
+        {
+            MiniMusicTrack.Text = musicTrack is { } track ? Path.GetFileNameWithoutExtension(track.FileName) : "";
+            MiniMusicPrevious.IsEnabled = index > 0;
+            MiniMusicNext.IsEnabled = musicSession is { } album && index + 1 < album.Tracks.Length;
+            MiniMusicPlayPause.IsEnabled = musicCanPlay;
+            MiniMusicPlayPauseIcon.Glyph = musicWantsPlay ? "\uE769" : "\uE768";
+            MiniMusicError.Text = musicFailure ?? "";
+            MiniMusicError.Visibility = musicFailure is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        renderingMusic = true;
+        SetProgress(MusicTimeline);
+        SetProgress(MiniMusicTimeline);
+        renderingMusic = false;
+        UpdateActiveMusicLyric(position);
+
+        void SetProgress(Slider slider)
+        {
+            slider.IsEnabled = canSeek;
+            slider.Maximum = duration > 0 ? duration : 1;
+            slider.Value = position;
+        }
+    }
+
+    private void UpdateMiniMusicForSidebar()
+    {
+        MiniMusicPanel.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        MiniMusicCollapsed.Visibility = sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ResetMusicPreview()
@@ -142,14 +517,17 @@ public sealed partial class MainWindow
         if (musicPreview is null)
             return;
         musicPreview = null;
+        musicLocked = false;
         musicCoverLoad?.Cancel();
-        MusicStage.Visibility = Visibility.Collapsed;
+        MusicStage.Visibility = MusicControls.Visibility = Visibility.Collapsed;
         MusicTracks.ItemsSource = null;
-        MusicCoverImage.Source = null;
+        musicQueueArtwork.Clear();
         MusicDeck.Artwork = null;
         MusicDeck.IsPlaying = false;
-        MusicCoverPlaceholder.Visibility = Visibility.Visible;
-        UpdateMusicButtonLabels(false);
+        if (!musicBackground)
+            EndMusicSession();
+        else
+            RenderMusic();
     }
 
     private async Task LoadMusicPreviewCover(MusicAlbum album)
@@ -161,9 +539,7 @@ public sealed partial class MainWindow
             var cover = await ReadMusicCover(album, 720, request.Token);
             if (ReferenceEquals(album, musicPreview) && !request.IsCancellationRequested)
             {
-                MusicCoverImage.Source = cover;
                 MusicDeck.Artwork = cover;
-                MusicCoverPlaceholder.Visibility = cover is null ? Visibility.Visible : Visibility.Collapsed;
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
@@ -183,29 +559,32 @@ public sealed partial class MainWindow
                 return bitmap;
         }
         cancellationToken.ThrowIfCancellationRequested();
+        foreach (var track in album.Tracks.Where(track => track.Available))
+        {
+            if (await ReadTrackMusicCover(track, width, cancellationToken) is { } cover)
+                return cover;
+        }
+        return null;
+    }
+
+    private static async Task<BitmapImage?> ReadTrackMusicCover(Media track, int width,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            var file = await OpenMediaFile(track, cancellationToken);
+            if (file.FileType.Equals(".mp3", StringComparison.OrdinalIgnoreCase) &&
+                await ReadMp3Cover(file, width, cancellationToken) is { } mp3)
+                return mp3;
             using var reader = new MediaPlayer();
             reader.CommandManager.IsEnabled = false;
-            var updater = reader.SystemMediaTransportControls.DisplayUpdater;
-            foreach (var track in album.Tracks.Where(track => track.Available))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    var file = await OpenMediaFile(track, cancellationToken);
-                    var native = await ReadNativeMusicCover(updater, file, width, cancellationToken);
-                    if (native is not null)
-                        return native;
-                    if (file.FileType.Equals(".mp3", StringComparison.OrdinalIgnoreCase) &&
-                        await ReadMp3Cover(file, width, cancellationToken) is { } mp3)
-                        return mp3;
-                }
-                catch (Exception error) when (MediaFailure(error)) { }
-            }
+            return await ReadNativeMusicCover(reader.SystemMediaTransportControls.DisplayUpdater, file, width, cancellationToken);
         }
-        catch (Exception error) when (MediaFailure(error)) { }
-        return null;
+        catch (Exception error) when (MediaFailure(error))
+        {
+            return null;
+        }
     }
 
     private static async Task<BitmapImage?> ReadNativeMusicCover(SystemMediaTransportControlsDisplayUpdater updater,
