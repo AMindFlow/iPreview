@@ -91,7 +91,8 @@ public sealed partial class MainWindow
         }), true);
         PreviewOverlay.PointerMoved += (_, args) =>
         {
-            if (!CanFadeImageControls)
+            // Replacing the preview beneath a stationary pointer can raise a generated move.
+            if (args.IsGenerated || !CanFadeImageControls)
                 return;
             var position = args.GetCurrentPoint(PreviewOverlay).Position;
             if (imagePreviewPointer is Point last && Math.Abs(position.X - last.X) < 5 && Math.Abs(position.Y - last.Y) < 5)
