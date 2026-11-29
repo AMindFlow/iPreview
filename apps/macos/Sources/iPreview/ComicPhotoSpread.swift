@@ -251,10 +251,10 @@ struct ComicPhotoSpread: View {
         } else if phase <= 0 {
             spread(source, size: size)
         } else {
-            let startsOnRight = destination.target.position < source.target.position
-            let opening = destination.slot(onRight: startsOnRight)
-            let frontSlot = source.slot(onRight: startsOnRight)
-            let backSlot = destination.slot(onRight: !startsOnRight)
+            let forward = destination.target.position > source.target.position
+            let opening = destination.slot(onRight: forward)
+            let frontSlot = source.slot(onRight: forward)
+            let backSlot = destination.slot(onRight: !forward)
             let start = rect(for: frontSlot, in: size)
             let end = rect(for: backSlot, in: size)
 
@@ -263,14 +263,14 @@ struct ComicPhotoSpread: View {
                 artwork(opening, size: size).opacity(aligned ? 1 : min(1, phase * 5))
             }
             if source.right != nil {
-                let stationary = source.slot(onRight: !startsOnRight)
+                let stationary = source.slot(onRight: !forward)
                 let aligned = rect(for: stationary, in: size) == end
                 let settling = aligned ? 0 : min(1, max(0, (phase - 0.84) / 0.16))
                 artwork(backSlot, size: size).opacity(settling)
                 artwork(stationary, size: size).opacity(1 - settling)
             }
             if let front = frontSlot.page.paper, let back = backSlot.page.paper {
-                ComicPageCurl(front: front, back: back, start: start, end: end, startsOnRight: startsOnRight, phase: phase)
+                ComicPageCurl(front: front, back: back, start: start, end: end, forward: forward, phase: phase)
             }
         }
     }

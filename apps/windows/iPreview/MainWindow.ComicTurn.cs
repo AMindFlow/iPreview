@@ -55,7 +55,7 @@ public sealed partial class MainWindow
         private readonly Stopwatch clock = new();
         private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Func<bool> motionEnabled;
-        private readonly bool startsOnRight;
+        private readonly bool forward;
         private readonly Slot front;
         private readonly Slot back;
         private readonly Slot? opening;
@@ -120,11 +120,11 @@ public sealed partial class MainWindow
             this.interactive = interactive;
             this.onSettled = onSettled;
             host = (Grid)basePages.Parent;
-            startsOnRight = to.Spread.First < from.Spread.First;
-            front = from.Page(startsOnRight);
-            back = to.Page(!startsOnRight);
-            opening = to.Spread.Second is not null ? to.Page(startsOnRight) : null;
-            stationary = from.Spread.Second is not null ? from.Page(!startsOnRight) : null;
+            forward = to.Spread.First > from.Spread.First;
+            front = from.Page(forward);
+            back = to.Page(!forward);
+            opening = to.Spread.Second is not null ? to.Page(forward) : null;
+            stationary = from.Spread.Second is not null ? from.Page(!forward) : null;
             openingImage.Source = opening?.Image;
             stationaryImage.Source = stationary?.Image;
             landingImage.Source = back.Image;
@@ -217,8 +217,8 @@ public sealed partial class MainWindow
             var settling = stationary is null || landingAligned ? 0 : Math.Clamp((phase - .84) / .16, 0, 1);
             stationaryImage.Opacity = 1 - settling;
             landingImage.Opacity = settling;
-            var direction = startsOnRight ? 1 : -1;
-            var hinge = Interpolate(startsOnRight ? start.Left : start.Right, startsOnRight ? end.Right : end.Left);
+            var direction = forward ? 1 : -1;
+            var hinge = Interpolate(forward ? start.Left : start.Right, forward ? end.Right : end.Left);
             var width = Interpolate(start.Width, end.Width);
             var height = Interpolate(start.Height, end.Height);
             var midY = Interpolate(start.Top + start.Height / 2, end.Top + end.Height / 2);
@@ -264,7 +264,7 @@ public sealed partial class MainWindow
                 {
                     strip.ShowsFront = showsFront;
                     strip.Texture.ImageSource = showsFront ? front.Image : back.Image;
-                    var texel = startsOnRight == showsFront ? index : StripCount - index - 1;
+                    var texel = forward == showsFront ? index : StripCount - index - 1;
                     strip.UV.Matrix = new Matrix { M11 = StripCount, M22 = 1, OffsetX = -texel };
                 }
                 if (strip.DepthOrder != z)
