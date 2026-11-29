@@ -44,7 +44,8 @@ public sealed partial class MainWindow
         }
     }
 
-    /// Projects the paper as narrow textured strips, sorted by depth through the fold.
+    /// Projects a rolling bend into textured strips. The paper on either side of
+    /// the bend stays parallel to the spread.
     private sealed class ComicTurn
     {
         private const int StripCount = 36;
@@ -223,26 +224,34 @@ public sealed partial class MainWindow
             var height = Interpolate(start.Height, end.Height);
             var midY = Interpolate(start.Top + start.Height / 2, end.Top + end.Height / 2);
             var lift = Math.Sin(Math.PI * phase);
-            var curvature = 1.68 * lift;
-            var spineAngle = Math.PI * phase - .58 * curvature;
-            Sample crest = default;
-            for (var index = 0; index <= StripCount; index++)
+            const double bendLength = .30;
+            const double radius = bendLength / Math.PI;
+            var travel = phase + .32 * phase * (1 - phase);
+            var bendStart = 1 - (1 + bendLength) * travel;
+
+            (double X, double Depth, double Angle) Profile(double u)
             {
-                var u = (double)index / StripCount;
-                var angle = spineAngle + curvature * u;
-                var dx = Math.Abs(curvature) < .0001
-                    ? u * Math.Cos(angle) : (Math.Sin(angle) - Math.Sin(spineAngle)) / curvature;
-                var depth = Math.Abs(curvature) < .0001
-                    ? u * Math.Sin(angle) : (Math.Cos(spineAngle) - Math.Cos(angle)) / curvature;
+                var offset = u - bendStart;
+                var angle = Math.Clamp(offset, 0, bendLength) / radius;
+                var x = Math.Min(0, offset) + radius * Math.Sin(angle) - Math.Max(0, offset - bendLength);
+                return (x, radius * (1 - Math.Cos(angle)), angle);
+            }
+
+            var spine = Profile(0);
+            Sample Project(double u)
+            {
+                var point = Profile(u);
+                var depth = point.Depth - spine.Depth;
                 var perspective = 1 / (1 - depth * .23);
                 var center = midY - depth * height * .028;
                 var extent = height * perspective / 2;
-                var sample = new Sample(hinge + direction * width * dx * perspective,
-                                        center - extent, center + extent, depth, angle);
-                points[index] = sample;
-                if (index == 0 || depth > crest.Depth)
-                    crest = sample;
+                return new Sample(hinge + direction * width * (point.X - spine.X) * perspective,
+                                  center - extent, center + extent, depth, point.Angle);
             }
+
+            for (var index = 0; index <= StripCount; index++)
+                points[index] = Project((double)index / StripCount);
+            var crest = Project(Math.Clamp(bendStart + bendLength / 2, 0, 1));
             var shadowWidth = width * (.17 + crest.Depth * .18);
             Place(shadow, new Rect(crest.X - shadowWidth / 2, midY - height * .47, shadowWidth, height * .94));
             shadow.Opacity = lift;

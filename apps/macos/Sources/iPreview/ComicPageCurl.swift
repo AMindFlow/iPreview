@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Projects the spine-to-edge arc into narrow textured strips. A moving edge
-/// can already show the reverse face while the section near the spine still shows the front.
+/// Projects a rolling bend into textured strips. The paper on either side of
+/// the bend stays parallel to the spread.
 struct ComicPageCurl: View {
     let front: CGImage
     let back: CGImage
@@ -30,21 +30,31 @@ struct ComicPageCurl: View {
             let height = interpolate(start.height, end.height)
             let midY = interpolate(start.midY, end.midY)
             let lift = sin(.pi * phase)
-            let curvature = 1.68 * lift
-            let spineAngle = .pi * phase - 0.58 * curvature
+            let bendLength: CGFloat = 0.30
+            let radius = bendLength / .pi
+            let travel = phase + 0.32 * phase * (1 - phase)
+            let bendStart = 1 - (1 + bendLength) * travel
             let unit = CGFloat(Self.strips)
-            let points = (0...Self.strips).map { sample -> Point in
-                let u = CGFloat(sample) / unit
-                let angle = spineAngle + curvature * u
-                let dx = abs(curvature) < 0.0001 ? u * cos(angle) : (sin(angle) - sin(spineAngle)) / curvature
-                let z = abs(curvature) < 0.0001 ? u * sin(angle) : (cos(spineAngle) - cos(angle)) / curvature
+
+            func profile(at u: CGFloat) -> (x: CGFloat, depth: CGFloat, angle: CGFloat) {
+                let offset = u - bendStart
+                let angle = min(bendLength, max(0, offset)) / radius
+                let x = min(0, offset) + radius * sin(angle) - max(0, offset - bendLength)
+                return (x, radius * (1 - cos(angle)), angle)
+            }
+
+            let spine = profile(at: 0)
+            func project(at u: CGFloat) -> Point {
+                let point = profile(at: u)
+                let z = point.depth - spine.depth
                 let perspective = 1 / (1 - z * 0.23)
                 let center = midY - z * height * 0.028
                 let extent = height * perspective / 2
-                return Point(x: hinge + direction * width * dx * perspective,
-                             top: center - extent, bottom: center + extent, depth: z, angle: angle)
+                return Point(x: hinge + direction * width * (point.x - spine.x) * perspective,
+                             top: center - extent, bottom: center + extent, depth: z, angle: point.angle)
             }
-            let crest = points.max { $0.depth < $1.depth }!
+            let points = (0...Self.strips).map { project(at: CGFloat($0) / unit) }
+            let crest = project(at: min(1, max(0, bendStart + bendLength / 2)))
             let shadowWidth = width * (0.17 + crest.depth * 0.18)
             let shadow = CGRect(x: crest.x - shadowWidth / 2, y: midY - height * 0.47,
                                 width: shadowWidth, height: height * 0.94)
