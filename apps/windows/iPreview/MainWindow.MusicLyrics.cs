@@ -26,15 +26,27 @@ public sealed partial class MainWindow
             catch (IOException) { return Array.Empty<MusicLyricLine>(); }
             catch (UnauthorizedAccessException) { return Array.Empty<MusicLyricLine>(); }
         }, cancellationToken);
-        if (local.Length > 0 || !file.FileType.Equals(".mp3", StringComparison.OrdinalIgnoreCase))
+        if (local.Length > 0)
             return local;
+
+        if (file.FileType.Equals(".mp3", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var stream = await file.OpenReadAsync().AsTask(cancellationToken);
+                using var input = stream.AsStreamForRead();
+                if (await Mp3Artwork.ReadLyricsAsync(input, cancellationToken) is { } lyrics)
+                    return MusicLyrics.ParsePlain(lyrics);
+            }
+            catch (Exception error) when (MediaFailure(error)) { }
+        }
 
         try
         {
-            using var stream = await file.OpenReadAsync().AsTask(cancellationToken);
-            using var input = stream.AsStreamForRead();
-            var lyrics = await Mp3Artwork.ReadLyricsAsync(input, cancellationToken);
-            return lyrics is null ? [] : MusicLyrics.ParsePlain(lyrics);
+            const string lyricsKey = "System.Music.Lyrics";
+            var properties = await file.Properties.RetrievePropertiesAsync([lyricsKey]).AsTask(cancellationToken);
+            return properties.TryGetValue(lyricsKey, out var value) && value is string lyrics
+                ? MusicLyrics.ParsePlain(lyrics) : [];
         }
         catch (Exception error) when (MediaFailure(error))
         {
