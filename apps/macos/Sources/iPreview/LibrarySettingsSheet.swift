@@ -33,7 +33,7 @@ enum LibraryBackupPicker {
     }
 }
 
-struct LibraryBackupSheet: View {
+struct LibrarySettingsSheet: View {
     let model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @State private var restore: PortableLibraryBackup?
@@ -53,8 +53,9 @@ struct LibraryBackupSheet: View {
 
     private var menu: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("资料库备份与恢复").font(.title2.bold())
+            Text("设置").font(.title2.bold())
             VStack(alignment: .leading, spacing: 8) {
+                Text("资料库备份与恢复").font(.headline)
                 HStack {
                     Button("导出组织备份…", action: export)
                     Button("恢复组织备份…", action: openRestore)
@@ -68,17 +69,34 @@ struct LibraryBackupSheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 7) {
                 Text("自动备份").font(.headline)
-                if let folder = model.automaticBackupDirectory {
+                if let folder = model.backupSettings.folder {
                     Text(folder.path).font(.callout).textSelection(.enabled)
+                    if let last = model.backupSettings.lastBackupAt {
+                        Text("上次备份 \(last.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("未启用").foregroundStyle(.secondary)
                 }
+                Picker("备份频率", selection: Binding(
+                    get: { model.backupSettings.interval },
+                    set: { interval in
+                        report("") { try await model.setAutomaticBackupInterval(interval) }
+                    }
+                )) {
+                    ForEach(LibraryBackupInterval.allCases, id: \.self) { interval in
+                        Text(interval.rawValue).tag(interval)
+                    }
+                }
+                .fixedSize()
+                .help("小时按经过时间计算，天和月按本地日历计算。")
                 HStack {
                     Button("选择备份目录…") {
                         guard let folder = LibraryBackupPicker.directory(title: "选择自动备份目录") else { return }
                         report("自动备份已启用。") { try await model.setAutomaticBackupDirectory(folder) }
                     }
-                    if model.automaticBackupDirectory != nil {
+                    if model.backupSettings.folder != nil {
                         Button("停用") {
                             report("自动备份已停用。") { try await model.setAutomaticBackupDirectory(nil) }
                         }
@@ -87,6 +105,9 @@ struct LibraryBackupSheet: View {
             }
             .disabled(model.isWorking)
 
+            if let automaticBackupNotice = model.automaticBackupNotice {
+                Text(automaticBackupNotice).foregroundStyle(.red)
+            }
             if !feedback.isEmpty {
                 Text(feedback)
                     .foregroundStyle(failure ? Color.red : .secondary)

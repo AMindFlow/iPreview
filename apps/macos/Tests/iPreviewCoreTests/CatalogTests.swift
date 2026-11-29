@@ -48,6 +48,7 @@ struct CatalogChecks {
         try await checkLegacyWorkAlbumOrganization()
         try await checkVideoFormats()
         try await checkAudioCatalogUpgrade()
+        try checkBackupIntervals()
         try checkCatalogCompatibilityBackup()
         try await checkPortableBackup()
         try await checkPersistence()
@@ -61,6 +62,40 @@ struct CatalogChecks {
         try await checkStaleFolderAnchor()
         try await checkRenameRecovery()
         print("iPreview macOS catalog checks passed")
+    }
+
+    static func checkBackupIntervals() throws {
+        let formatter = ISO8601DateFormatter()
+        func time(_ value: String) -> Date { formatter.date(from: value)! }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+
+        let hour = LibraryBackupInterval.hour
+        let spring = hour.next(after: time("2026-03-08T01:30:00-05:00"), monthlyAnchorDay: nil, calendar: calendar)
+        let autumn = hour.next(after: time("2026-11-01T01:30:00-04:00"), monthlyAnchorDay: nil, calendar: calendar)
+        try verify(spring == time("2026-03-08T03:30:00-04:00"))
+        try verify(autumn == time("2026-11-01T01:30:00-05:00"))
+
+        for (last, elapsedHour, elapsedDay, localDay) in [
+            ("2026-03-07T23:30:00-05:00", "2026-03-08T00:30:00-05:00",
+             "2026-03-09T00:30:00-04:00", "2026-03-08T23:30:00-04:00"),
+            ("2026-10-31T23:30:00-04:00", "2026-11-01T00:30:00-04:00",
+             "2026-11-01T22:30:00-05:00", "2026-11-01T23:30:00-05:00"),
+        ] {
+            try verify(LibraryBackupInterval.hour.next(after: time(last), monthlyAnchorDay: nil, calendar: calendar) == time(elapsedHour))
+            try verify(LibraryBackupInterval.twentyFourHours.next(after: time(last), monthlyAnchorDay: nil, calendar: calendar) == time(elapsedDay))
+            try verify(LibraryBackupInterval.day.next(after: time(last), monthlyAnchorDay: nil, calendar: calendar) == time(localDay))
+        }
+
+        let month = LibraryBackupInterval.month
+        for (january, february, march) in [
+            ("2026-01-31T10:00:00-05:00", "2026-02-28T10:00:00-05:00", "2026-03-31T10:00:00-04:00"),
+            ("2024-01-31T10:00:00-05:00", "2024-02-29T10:00:00-05:00", "2024-03-31T10:00:00-04:00"),
+        ] {
+            let winter = month.next(after: time(january), monthlyAnchorDay: 31, calendar: calendar)
+            try verify(winter == time(february))
+            try verify(month.next(after: winter, monthlyAnchorDay: 31, calendar: calendar) == time(march))
+        }
     }
 
     static func checkCatalogCompatibilityBackup() throws {

@@ -156,9 +156,6 @@ struct LibraryTitleEdit {
 
 enum LibraryTitleBarLayout {
     static let buttonSize: CGFloat = 26
-    static let buttonSpacing: CGFloat = 4
-    static let groupSpacing: CGFloat = 12
-    static let minimumWidth = buttonSize * 3 + buttonSpacing + groupSpacing
 }
 
 struct LibraryTitleBarControls<Controls: View>: NSViewRepresentable {
@@ -193,7 +190,7 @@ struct LibraryTitleBarControls<Controls: View>: NSViewRepresentable {
             super.init(frame: .zero)
             host.sizingOptions = []
             host.safeAreaRegions = []
-            host.frame = NSRect(x: 0, y: 0, width: LibraryTitleBarLayout.minimumWidth,
+            host.frame = NSRect(x: 0, y: 0, width: LibraryTitleBarLayout.buttonSize,
                                 height: LibraryTitleBarLayout.buttonSize)
             accessory.view = host
             accessory.layoutAttribute = .left
@@ -219,7 +216,7 @@ struct LibraryTitleBarControls<Controls: View>: NSViewRepresentable {
         func updateWidth(animated: Bool = false) {
             guard installedWindow != nil else { return }
             let leading = host.convert(host.bounds, to: nil).minX
-            let width = max(LibraryTitleBarLayout.minimumWidth, (sidebarWidth ?? 0) - leading - 8)
+            let width = max(LibraryTitleBarLayout.buttonSize, (sidebarWidth ?? 0) - leading - 8)
             if let targetWidth, abs(targetWidth - width) <= 0.5 { return }
             targetWidth = width
             if animated {

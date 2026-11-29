@@ -15,8 +15,8 @@ final class LibraryModel {
     var error: String?
     var inspection: SourceInspection?
     var compatibilityNotice: CatalogCompatibilityError?
-    private(set) var automaticBackupDirectory: URL?
-    @ObservationIgnored private var lastAutomaticBackupDay: String?
+    private(set) var backupSettings = LibraryBackupSettings()
+    private(set) var automaticBackupNotice: String?
 
     var canManageBackups: Bool { catalog != nil && !isWorking }
 
@@ -71,10 +71,11 @@ final class LibraryModel {
                 compatibilityNotice = CatalogCompatibilityError(file: legacy, reason: "发现旧版 picosmic 媒体库。")
             }
             do {
-                automaticBackupDirectory = try LibraryBackupSettings.read(in: directory).folder
+                backupSettings = try LibraryBackupSettings.read(in: directory)
+                try await adoptPreviousBackupDate(opened)
                 await updateAutomaticBackup(opened)
             } catch {
-                self.error = error.localizedDescription
+                reportAutomaticBackupFailure(error)
             }
         } catch let compatibility as CatalogCompatibilityError {
             catalog = nil
@@ -176,7 +177,6 @@ final class LibraryModel {
                                                       mediaID: edit.mediaID, to: name,
                                                       expectedFolderMemberID: edit.expectedFolderMemberID)
         try await refresh(catalog, rebuildSearch: true)
-        await updateAutomaticBackup(catalog)
         return path
     }
 
@@ -227,7 +227,6 @@ final class LibraryModel {
         try await action(catalog)
         sourceAlbumIndex = try await catalog.sourceAlbumIndex()
         cachedScope = nil
-        await updateAutomaticBackup(catalog)
     }
 
     @discardableResult
@@ -238,7 +237,6 @@ final class LibraryModel {
         do {
             try await action(catalog)
             try await refresh(catalog, rebuildSearch: rebuildSearch)
-            await updateAutomaticBackup(catalog)
             return true
         } catch {
             self.error = error.localizedDescription
@@ -275,18 +273,37 @@ extension LibraryModel {
 
     func setAutomaticBackupDirectory(_ folder: URL?) async throws {
         let catalog = try backupCatalog()
+        guard folder?.standardizedFileURL != backupSettings.folder?.standardizedFileURL else { return }
         beginProtectedWork()
         defer { endProtectedWork() }
-        let path = dataDirectory
-        let date = Date()
+        var updated = backupSettings
+        updated.folder = folder
+        updated.lastBackupAt = nil
+        updated.monthlyAnchorDay = nil
+        let notice: String?
         if let folder {
-            try await writeAutomaticBackup(catalog, in: folder, date: date, updateLatest: true)
+            let date = Date()
+            notice = try await writeAutomaticBackup(catalog, in: folder, date: date)
+            updated.recordBackup(at: date)
+        } else {
+            notice = nil
         }
-        try await Task.detached(priority: .utility) {
-            try LibraryBackupSettings(folder: folder).save(in: path)
-        }.value
-        automaticBackupDirectory = folder
-        lastAutomaticBackupDay = folder.map { _ in LibraryBackupFiles.dayLabel(date) }
+        try await saveBackupSettings(updated)
+        updateAutomaticBackupNotice(notice)
+    }
+
+    func setAutomaticBackupInterval(_ interval: LibraryBackupInterval) async throws {
+        let catalog = try backupCatalog()
+        guard backupSettings.interval != interval else { return }
+        beginProtectedWork()
+        defer { endProtectedWork() }
+        var updated = backupSettings
+        updated.interval = interval
+        updated.monthlyAnchorDay = interval == .month ? updated.lastBackupAt.map {
+            Calendar.backupCalendar.component(.day, from: $0)
+        } : nil
+        try await saveBackupSettings(updated)
+        await updateAutomaticBackup(catalog)
     }
 
     func openBackupForRestore(_ url: URL) async throws -> PortableLibraryBackup {
@@ -313,7 +330,6 @@ extension LibraryModel {
         defer { endProtectedWork() }
         try await catalog.restorePortableBackup(backup, preview: preview, dataDirectory: dataDirectory)
         try await refresh(catalog, rebuildSearch: true)
-        await updateAutomaticBackup(catalog)
     }
 
     func saveCompatibilityBackup(from file: URL, to destination: URL) async throws {
@@ -331,36 +347,64 @@ extension LibraryModel {
         return catalog
     }
 
-    func monitorAutomaticBackupDays() async {
+    func monitorAutomaticBackups() async {
         while !Task.isCancelled {
             do {
                 try await Task.sleep(for: .seconds(60))
             } catch { return }
             let date = Date()
-            guard let catalog, !isWorking, automaticBackupDirectory != nil,
-                  lastAutomaticBackupDay != LibraryBackupFiles.dayLabel(date) else { continue }
+            guard let catalog, !isWorking, backupSettings.isDue(at: date) else { continue }
             beginProtectedWork()
-            await updateAutomaticBackup(catalog, date: date, updateLatest: false)
+            await updateAutomaticBackup(catalog, date: date)
             endProtectedWork()
         }
     }
 
-    private func updateAutomaticBackup(_ catalog: Catalog, date: Date = Date(), updateLatest: Bool = true) async {
-        guard let folder = automaticBackupDirectory else { return }
-        lastAutomaticBackupDay = LibraryBackupFiles.dayLabel(date)
+    private func adoptPreviousBackupDate(_ catalog: Catalog) async throws {
+        guard let folder = backupSettings.folder, backupSettings.lastBackupAt == nil else { return }
+        let protected = try await protectedBackupFolders(catalog)
+        let date = try await Task.detached(priority: .utility) {
+            try LibraryBackupFiles.mostRecentArchiveDate(in: folder, outside: protected)
+        }.value
+        guard let date else { return }
+        var updated = backupSettings
+        updated.recordBackup(at: date)
+        try await saveBackupSettings(updated)
+    }
+
+    private func saveBackupSettings(_ updated: LibraryBackupSettings) async throws {
+        let path = dataDirectory
+        try await Task.detached(priority: .utility) { try updated.save(in: path) }.value
+        backupSettings = updated
+    }
+
+    private func updateAutomaticBackup(_ catalog: Catalog, date: Date = Date()) async {
+        guard let folder = backupSettings.folder, backupSettings.isDue(at: date) else { return }
         do {
-            try await writeAutomaticBackup(catalog, in: folder, date: date, updateLatest: updateLatest)
+            let notice = try await writeAutomaticBackup(catalog, in: folder, date: date)
+            var updated = backupSettings
+            updated.recordBackup(at: date)
+            try await saveBackupSettings(updated)
+            updateAutomaticBackupNotice(notice)
         } catch {
-            self.error = "自动备份失败。\(error.localizedDescription)"
+            reportAutomaticBackupFailure(error)
         }
     }
 
-    private func writeAutomaticBackup(_ catalog: Catalog, in folder: URL, date: Date, updateLatest: Bool) async throws {
+    private func reportAutomaticBackupFailure(_ error: Error) {
+        updateAutomaticBackupNotice("自动备份失败。\(error.localizedDescription)")
+    }
+
+    private func updateAutomaticBackupNotice(_ notice: String?) {
+        if let notice, automaticBackupNotice != notice { error = notice }
+        automaticBackupNotice = notice
+    }
+
+    private func writeAutomaticBackup(_ catalog: Catalog, in folder: URL, date: Date) async throws -> String? {
         let backup = try await catalog.portableBackup()
         let protected = try await protectedBackupFolders(catalog)
-        try await Task.detached(priority: .utility) {
-            try LibraryBackupFiles.writeAutomatic(backup.encoded(), in: folder, outside: protected, date: date,
-                                                  updateLatest: updateLatest)
+        return try await Task.detached(priority: .utility) {
+            try LibraryBackupFiles.writeAutomatic(backup.encoded(), in: folder, outside: protected, date: date)
         }.value
     }
 

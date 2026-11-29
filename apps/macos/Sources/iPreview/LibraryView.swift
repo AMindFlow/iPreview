@@ -27,7 +27,7 @@ struct LibraryView: View {
     @ViewState private var titleSelection: TextSelection?
     @ViewState private var addAlbumMedia: VirtualAlbum?
     @ViewState private var videoMetadata: Media?
-    @ViewState private var backupSheet = false
+    @ViewState private var settingsSheet = false
     @ViewState private var backupSaved = false
     @ViewState private var removalSelection: Set<Int64>?
     @ViewState private var albumOrder = AlbumOrderDrag()
@@ -53,7 +53,7 @@ struct LibraryView: View {
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
             && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
-            && organizationTarget == nil && videoMetadata == nil && !backupSheet && model.compatibilityNotice == nil
+            && organizationTarget == nil && videoMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
 
     private var canChangeBrowseMode: Bool {
@@ -63,7 +63,7 @@ struct LibraryView: View {
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
               !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
-              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !backupSheet,
+              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !settingsSheet,
               model.inspection == nil, model.error == nil else {
             return LibrarySearchActions(show: nil)
         }
@@ -75,7 +75,7 @@ struct LibraryView: View {
         backupLibraryContent
         .task {
             await model.start()
-            await model.monitorAutomaticBackupDays()
+            await model.monitorAutomaticBackups()
         }
         .sheet(item: $model.inspection) { inspection in
             ImportSheet(inspection: inspection) { candidate in
@@ -160,8 +160,8 @@ struct LibraryView: View {
 
     private var backupLibraryContent: some View {
         libraryContent
-            .sheet(isPresented: $backupSheet, onDismiss: focusBrowser) {
-                LibraryBackupSheet(model: model)
+            .sheet(isPresented: $settingsSheet, onDismiss: focusBrowser) {
+                LibrarySettingsSheet(model: model)
             }
             .alert("旧版资料库", isPresented: Binding(
                 get: { model.compatibilityNotice != nil },
@@ -179,17 +179,31 @@ struct LibraryView: View {
 
     private func libraryNavigation(_ scope: ContentScope) -> some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            sidebar(scope)
-                .accessibilityHidden(libraryOverlayShown)
-                .disabled(videoWorkPreview != nil)
-                .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 260)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
-                .toolbar(removing: .sidebarToggle)
+            VStack(spacing: 0) {
+                sidebar(scope)
+                    .frame(maxHeight: .infinity)
+                sidebarFooter
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityHidden(libraryOverlayShown)
+            .disabled(videoWorkPreview != nil)
+            .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 260)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+            .toolbar(removing: .sidebarToggle)
         } detail: {
-            VStack(alignment: .leading, spacing: 0) {
-                header(scope)
-                content(scope)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                if sidebarVisibility == .detailOnly {
+                    sidebarFooter
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .background(.bar)
+                    Divider()
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    header(scope)
+                    content(scope)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .accessibilityHidden(libraryOverlayShown)
             .disabled(videoWorkPreview != nil)
@@ -205,7 +219,7 @@ struct LibraryView: View {
 
     private var libraryContent: some View {
         libraryNavigation(model.contentScope(for: page))
-        .focusedSceneValue(\.libraryBackupAction, canChooseFolder ? showBackupSheet : nil)
+        .focusedSceneValue(\.libraryBackupAction, canChooseFolder ? showSettings : nil)
         .toolbarBackgroundVisibility(preview == nil ? .automatic : .hidden, for: .windowToolbar)
         .background {
             LibraryTitleBarControls(sidebarWidth: sidebarVisibility == .detailOnly ? nil : sidebarWidth,
@@ -287,27 +301,31 @@ struct LibraryView: View {
     }
 
     private var windowControls: some View {
+        LibraryThemeButton(theme: $theme)
+            .disabled(libraryOverlayShown)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(height: LibraryTitleBarLayout.buttonSize)
+            .opacity(preview == nil ? 1 : 0)
+            .accessibilityHidden(libraryOverlayShown)
+    }
+
+    private var sidebarFooter: some View {
         let size = LibraryTitleBarLayout.buttonSize
-        return HStack(spacing: 0) {
+        return VStack(spacing: 5) {
             sidebarToggle
-            Spacer(minLength: LibraryTitleBarLayout.groupSpacing)
-            HStack(spacing: LibraryTitleBarLayout.buttonSpacing) {
-                Button(action: chooseFolder) {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: size, height: size)
-                }
-                .buttonStyle(LibraryIconButtonStyle())
-                .accessibilityLabel("导入文件夹")
-                .help("导入文件夹")
-                .disabled(!canChooseFolder)
-                LibraryThemeButton(theme: $theme)
-                    .disabled(libraryOverlayShown)
+            Button(action: showSettings) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: size, height: size)
             }
+            .buttonStyle(LibraryIconButtonStyle())
+            .accessibilityLabel("设置")
+            .accessibilityIdentifier("library-settings")
+            .help("设置")
+            .disabled(!canChooseFolder)
         }
-        .frame(height: size)
-        .opacity(preview == nil ? 1 : 0)
-        .accessibilityHidden(libraryOverlayShown)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
     }
 
     private var sidebarToggle: some View {
@@ -332,6 +350,7 @@ struct LibraryView: View {
         }
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel(title)
+        .accessibilityIdentifier("sidebar-toggle")
         .help(title)
         .disabled(libraryOverlayShown)
     }
@@ -1173,8 +1192,8 @@ struct LibraryView: View {
         Array(repeating: GridItem(.flexible(minimum: 148), spacing: 15), count: max(1, Int((width - 33) / 230)))
     }
 
-    private func showBackupSheet() {
-        backupSheet = true
+    private func showSettings() {
+        settingsSheet = true
     }
 
     private func compatibilityInstructions(_ notice: CatalogCompatibilityError) -> String {
