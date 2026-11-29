@@ -7,7 +7,7 @@ struct ComicPageCurl: View {
     let back: CGImage
     let start: CGRect
     let end: CGRect
-    let forward: Bool
+    let startsOnRight: Bool
     let phase: CGFloat
 
     private struct Point {
@@ -22,9 +22,9 @@ struct ComicPageCurl: View {
 
     var body: some View {
         Canvas { context, _ in
-            let direction: CGFloat = forward ? 1 : -1
-            let startHinge = forward ? start.minX : start.maxX
-            let endHinge = forward ? end.maxX : end.minX
+            let direction: CGFloat = startsOnRight ? 1 : -1
+            let startHinge = startsOnRight ? start.minX : start.maxX
+            let endHinge = startsOnRight ? end.maxX : end.minX
             let hinge = interpolate(startHinge, endHinge)
             let width = interpolate(start.width, end.width)
             let height = interpolate(start.height, end.height)
@@ -68,7 +68,7 @@ struct ComicPageCurl: View {
                 let (left, right) = a.x < b.x ? (a, b) : (b, a)
                 let projectedWidth = right.x - left.x
                 guard projectedWidth >= 0.08 else { continue }
-                let leading = forward == showsFront ? CGFloat(index) / unit : 1 - CGFloat(index + 1) / unit
+                let leading = startsOnRight == showsFront ? CGFloat(index) / unit : 1 - CGFloat(index + 1) / unit
                 let textureWidth = projectedWidth * unit
                 let bleed: CGFloat = 0.4
                 func polygon(_ overlap: CGFloat) -> Path {
