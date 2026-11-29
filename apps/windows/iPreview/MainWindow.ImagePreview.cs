@@ -66,7 +66,12 @@ public sealed partial class MainWindow
             return;
         comicReading = ComicReadingToggle.IsChecked == true;
         ComicCoverToggle.Visibility = comicReading ? Visibility.Visible : Visibility.Collapsed;
-        ShowPreview(previewIndex, ThumbnailOf(previewTiles[previewIndex].Media.Id)?.Image);
+        var page = !comicReading && comicDisplayed is { } displayed
+            ? previewTiles.FindIndex(tile => tile.Media.Id == displayed.ActivePage)
+            : previewIndex;
+        if (page < 0)
+            page = previewIndex;
+        ShowPreview(page, ThumbnailOf(previewTiles[page].Media.Id)?.Image);
         PreviewCanvas.Focus(FocusState.Programmatic);
     }
 

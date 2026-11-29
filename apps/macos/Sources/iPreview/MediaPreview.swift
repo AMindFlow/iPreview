@@ -34,12 +34,21 @@ final class PreviewSession {
         audioSelection = track
     }
 
+    func restorePresentedComicPage() {
+        if let presentedComicSelection,
+           let presentedIndex = items.firstIndex(where: { $0.id == presentedComicSelection }) {
+            index = presentedIndex
+        }
+        presentedComicSelection = nil
+    }
+
     func dismiss() {
         guard closingSelection == nil else { return }
+        restorePresentedComicPage()
         if let audioSelection, items.contains(where: { $0.id == audioSelection.id }) {
             closingSelection = audioSelection.id
         } else {
-            closingSelection = presentedComicSelection ?? items[index].id
+            closingSelection = items[index].id
         }
     }
 }
@@ -151,6 +160,18 @@ struct MediaPreview: View {
                          seconds: slideInterval, comic: comic, coverSingle: coverSingle)
     }
 
+    private var comicReadingSetting: Binding<Bool> {
+        Binding(get: { comic }, set: { reading in
+            if !reading {
+                session.restorePresentedComicPage()
+                comicTurnTarget = nil
+                resolvedLeftPage = nil
+                resolvedRightPage = nil
+            }
+            comic = reading
+        })
+    }
+
     private var comicCoverSetting: Binding<Bool> {
         Binding(get: { coverSingle }, set: { single in
             comicTurnTarget = nil
@@ -236,7 +257,7 @@ struct MediaPreview: View {
                         .opacity(expanded ? 1 : 0)
                         .disabled(session.closingSelection != nil)
                 } else if media.kind == .image {
-                    ImagePreviewControls(comic: $comic, coverSingle: comicCoverSetting, slideState: $slideState,
+                    ImagePreviewControls(comic: comicReadingSetting, coverSingle: comicCoverSetting, slideState: $slideState,
                                          interval: $slideInterval, focusCanvas: { focus = .canvas })
                         .padding(.bottom, 16)
                         .opacity(expanded ? 1 : 0)
@@ -278,14 +299,6 @@ struct MediaPreview: View {
                 video.start(media)
             } else {
                 video.stop()
-            }
-        }
-        .onChange(of: comic) { _, reading in
-            if !reading {
-                comicTurnTarget = nil
-                session.presentedComicSelection = nil
-                resolvedLeftPage = nil
-                resolvedRightPage = nil
             }
         }
         .onChange(of: video.message) { _, message in
