@@ -6,7 +6,7 @@ iPreview 是用于本地图片和视频的原生媒体库。可以从已有创�
 
 - macOS 15+ Apple Silicon：打开 DMG，将 `iPreview.app` 拖入「应用程序」。也可使用 `.app` ZIP。
 - Windows 11 x64：运行 EXE 安装器，按向导安装到专用应用目录；也可完整解压自包含 ZIP 后运行 `iPreview.exe`。无需联网或另装 .NET、Windows App SDK。
-- 点击标题栏或侧栏的「导入文件夹」添加媒体目录。选中媒体后按 Space 打开预览，方向键切换。按 Space、Esc 或关闭按钮退出并选中最后查看的媒体。
+- 点击侧栏「源」右侧的加号添加媒体目录。选中媒体后按 Space 打开预览，方向键切换。按 Space、Esc 或关闭按钮退出并选中最后查看的媒体。
 
 安装包和校验值见 [GitHub Releases](https://github.com/AMindFlow/iPreview/releases)。库数据独立于安装目录，卸载保留本地库。当前 Mac 包未公证，Windows 安装器未做发行签名。
 
