@@ -26,17 +26,17 @@ public sealed partial class MainWindow
     private ComicTurn? comicAnimation;
     private ComicSwipe? comicSwipe;
     private readonly DispatcherTimer comicWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(190) };
-    private readonly DispatcherTimer comicChromeClock = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer imageControlsClock = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly KeyboardAccelerator comicPlaybackShortcut = new()
     {
         Key = VirtualKey.P, Modifiers = VirtualKeyModifiers.Control, IsEnabled = false
     };
-    private static readonly TimeSpan ComicChromeDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ImageControlsDelay = TimeSpan.FromSeconds(5);
     private double comicWheelDistance;
     private bool comicWheelSettling;
-    private bool comicChromeHidden;
-    private Point? comicPointer;
-    private long comicChromeLastInput;
+    private bool imageControlsHidden;
+    private Point? imagePreviewPointer;
+    private long imageControlsLastInput;
     private bool comicPlaybackShortcutHeld;
 
     private sealed class ComicSwipe(int index)
@@ -47,20 +47,20 @@ public sealed partial class MainWindow
         public ComicTurn? Animation { get; set; }
     }
 
-    private void InitializeComicControls()
+    private void InitializeImagePreviewControls()
     {
         comicWheelIdle.Tick += (_, _) => EndComicWheel();
-        comicChromeClock.Tick += (_, _) =>
+        imageControlsClock.Tick += (_, _) =>
         {
-            if (!ComicReadingActive || imageSlideState != ImageSlideState.Playing)
+            if (!CanFadeImageControls)
             {
-                comicChromeClock.Stop();
+                imageControlsClock.Stop();
                 return;
             }
-            if (comicSwipe is null && Stopwatch.GetElapsedTime(comicChromeLastInput) >= ComicChromeDelay)
+            if (comicSwipe is null && Stopwatch.GetElapsedTime(imageControlsLastInput) >= ImageControlsDelay)
             {
-                comicChromeClock.Stop();
-                SetComicChromeHidden(true);
+                imageControlsClock.Stop();
+                SetImageControlsHidden(true);
             }
         };
         comicPlaybackShortcut.ScopeOwner = PreviewOverlay;
@@ -81,65 +81,73 @@ public sealed partial class MainWindow
                 comicPlaybackShortcutHeld = false;
         }), true);
         PreviewOverlay.AddHandler(UIElement.PointerWheelChangedEvent,
-            new PointerEventHandler(ComicPointerWheelChanged), true);
+            new PointerEventHandler(ImagePreviewPointerWheelChanged), true);
         PreviewOverlay.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) =>
         {
-            if (!ComicReadingActive)
+            if (!CanFadeImageControls)
                 return;
-            comicPointer = args.GetCurrentPoint(PreviewOverlay).Position;
-            RenewComicChrome();
+            imagePreviewPointer = args.GetCurrentPoint(PreviewOverlay).Position;
+            ArmImageControls();
         }), true);
         PreviewOverlay.PointerMoved += (_, args) =>
         {
-            if (!ComicReadingActive)
+            if (!CanFadeImageControls)
                 return;
             var position = args.GetCurrentPoint(PreviewOverlay).Position;
-            if (comicPointer is Point last && Math.Abs(position.X - last.X) < 5 && Math.Abs(position.Y - last.Y) < 5)
+            if (imagePreviewPointer is Point last && Math.Abs(position.X - last.X) < 5 && Math.Abs(position.Y - last.Y) < 5)
                 return;
-            comicPointer = position;
-            RenewComicChrome();
+            imagePreviewPointer = position;
+            ArmImageControls();
         };
     }
 
-    private void RenewComicChrome()
+    private void RenewImageControls()
     {
-        if (ComicReadingActive && !previewClosing)
-            ArmComicChrome();
+        if (CanFadeImageControls)
+            ArmImageControls();
     }
 
-    private void ArmComicChrome()
+    private void ArmImageControls()
     {
-        comicChromeLastInput = Stopwatch.GetTimestamp();
-        SetComicChromeHidden(false);
-        if (ComicReadingActive && imageSlideState == ImageSlideState.Playing)
+        imageControlsLastInput = Stopwatch.GetTimestamp();
+        SetImageControlsHidden(false);
+        if (CanFadeImageControls)
         {
-            if (!comicChromeClock.IsEnabled)
-                comicChromeClock.Start();
+            if (!imageControlsClock.IsEnabled)
+                imageControlsClock.Start();
         }
         else
         {
-            comicChromeClock.Stop();
+            imageControlsClock.Stop();
         }
     }
 
-    private void SetComicChromeHidden(bool hidden)
+    private void SetImageControlsHidden(bool hidden)
     {
-        if (hidden == comicChromeHidden)
+        if (hidden == imageControlsHidden)
             return;
-        comicChromeHidden = hidden;
+        imageControlsHidden = hidden;
         if (hidden)
             PreviewCanvas.Focus(FocusState.Programmatic);
-        Control[] interactive = [PreviewCloseAction, PreviewSortButton, ComicReadingToggle, ComicCoverToggle,
-                                 ImageSlideToggle, ImageSlideStop, ImageSlideInterval, PreviewLeft, PreviewRight];
-        foreach (var command in interactive)
-            command.IsTabStop = !hidden;
+        FrameworkElement[] accessible = [PreviewCloseAction, PreviewSortButton, ComicReadingToggle, ComicCoverToggle,
+                                         ImageSlideToggle, ImageSlideStop, ImageSlideInterval, PreviewLeft, PreviewRight,
+                                         PreviewUp, PreviewDown, PreviewTitle, PreviewCopyFeedback, PreviewHint, IndexLabel];
+        foreach (var element in accessible)
+        {
+            if (element is Control command)
+                command.IsTabStop = !hidden;
+            if (hidden)
+                AutomationProperties.SetAccessibilityView(element, AccessibilityView.Raw);
+            else
+                element.ClearValue(AutomationProperties.AccessibilityViewProperty);
+        }
 
-        FrameworkElement[] controls = [PreviewTopBar, ImagePreviewBar, PreviewInfoBar, PreviewLeft, PreviewRight];
+        FrameworkElement[] controls = [PreviewTopBar, ImagePreviewBar, PreviewInfoBar, PreviewLeft, PreviewRight,
+                                       PreviewUp, PreviewDown];
         var nextOpacity = hidden ? 0d : 1d;
         foreach (var control in controls)
         {
             control.IsHitTestVisible = !hidden;
-            AutomationProperties.SetAccessibilityView(control, hidden ? AccessibilityView.Raw : AccessibilityView.Content);
             control.OpacityTransition = workMotionSettings.AnimationsEnabled
                 ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(210) }
                 : null;
@@ -147,8 +155,9 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ComicPointerWheelChanged(object sender, PointerRoutedEventArgs args)
+    private void ImagePreviewPointerWheelChanged(object sender, PointerRoutedEventArgs args)
     {
+        RenewImageControls();
         if (!ComicReadingActive || previewClosing || comicDisplayed is not { } displayed)
             return;
         var pointer = args.GetCurrentPoint(PreviewOverlay).Properties;
@@ -158,7 +167,6 @@ public sealed partial class MainWindow
         // Precision touchpads report horizontal packets without explicit begin/end phases.
         // Wait for the whole burst, including momentum, before accepting another turn.
         args.Handled = true;
-        RenewComicChrome();
         comicWheelIdle.Stop();
         comicWheelIdle.Start();
         if (comicWheelSettling || comicAnimation is not null)
@@ -243,7 +251,7 @@ public sealed partial class MainWindow
         else
         {
             RestartImageSlideClock();
-            ArmComicChrome();
+            ArmImageControls();
         }
     }
 
@@ -268,7 +276,9 @@ public sealed partial class MainWindow
         RestartImageSlideClock();
     }
 
-    private bool ComicReadingActive => comicReading && previewIndex >= 0 && previewTiles[previewIndex].Media.IsImage;
+    private bool ImagePreviewActive => previewIndex >= 0 && previewTiles[previewIndex].Media.IsImage && !BrowsingVideoWork;
+    private bool CanFadeImageControls => ImagePreviewActive && !previewClosing && imageSlideState == ImageSlideState.Playing;
+    private bool ComicReadingActive => comicReading && ImagePreviewActive;
     private PhotoSpread? CurrentComicSpread => ComicReadingActive
         ? PhotoSpread.Around(previewIndex, previewTiles.Count, comicCoverSingle, IsPreviewImage)
         : null;
@@ -298,8 +308,7 @@ public sealed partial class MainWindow
         comicReading = false;
         comicPlaybackShortcut.IsEnabled = false;
         comicPlaybackShortcutHeld = false;
-        ArmComicChrome();
-        comicPointer = null;
+        imagePreviewPointer = null;
         ComicReadingToggle.IsChecked = false;
         ComicCoverToggle.Visibility = Visibility.Collapsed;
         ClearComicImages();
@@ -335,7 +344,7 @@ public sealed partial class MainWindow
         comicReading = ComicReadingToggle.IsChecked == true;
         comicPlaybackShortcut.IsEnabled = comicReading;
         comicPlaybackShortcutHeld = false;
-        ArmComicChrome();
+        ArmImageControls();
         ComicCoverToggle.Visibility = comicReading ? Visibility.Visible : Visibility.Collapsed;
         var page = !comicReading && comicDisplayed is { } displayed
             ? previewTiles.FindIndex(tile => tile.Media.Id == displayed.ActivePage)
@@ -476,7 +485,7 @@ public sealed partial class MainWindow
     private void SetImageSlideState(ImageSlideState state)
     {
         imageSlideState = state;
-        ArmComicChrome();
+        ArmImageControls();
         ImageSlideToggle.Content = state switch
         {
             ImageSlideState.Playing => "暂停自动播放",
@@ -519,6 +528,7 @@ public sealed partial class MainWindow
             return;
         imageSlideClock.Interval = TimeSpan.FromSeconds(args.NewValue);
         ImageSlideInterval.Content = $"{args.NewValue:g} 秒";
+        RenewImageControls();
         RestartImageSlideClock();
     }
 }

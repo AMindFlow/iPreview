@@ -57,7 +57,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        InitializeComicControls();
+        InitializeImagePreviewControls();
         Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelinePointerPressed), true);
         Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelinePointerEnded), true);
         Timeline.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TimelinePointerEnded), true);
@@ -98,7 +98,7 @@ public sealed partial class MainWindow : Window
             sidebarAnimation = null;
             previewCopyTimer.Stop();
             imageSlideClock.Stop();
-            comicChromeClock.Stop();
+            imageControlsClock.Stop();
             comicPageLoad?.Cancel();
             ClearComicImages();
             previewGeneration++;
@@ -950,7 +950,7 @@ public sealed partial class MainWindow : Window
 
     private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        RenewComicChrome();
+        RenewImageControls();
         if (BrowsingVideoWork)
         {
             WorkWorkspaceKeyDown(args);

@@ -12,11 +12,12 @@ final class PreviewSession {
     var index: Int
     private(set) var closingSelection: Int64?
     var presentedComicSelection: Int64?
-    var comicChromeHidden = false
-    var comicChromeActivity: Date?
+    var imageControlsHidden = false
+    var imageControlsActivity: Date?
     private var audioSelection: Media?
 
     var media: Media { audioSelection ?? items[index] }
+    var hidesImageControls: Bool { media.kind == .image && imageControlsHidden }
 
     init(items: [Media], selection: Int64, layout: BrowseLayout) {
         originalItems = items
@@ -45,10 +46,10 @@ final class PreviewSession {
         index = destination
     }
 
-    func recordComicChromeActivity() {
-        guard let lastActivity = comicChromeActivity else { return }
-        if comicChromeHidden || lastActivity.timeIntervalSinceNow < -0.1 {
-            comicChromeActivity = .now
+    func recordImageControlsActivity() {
+        guard let lastActivity = imageControlsActivity else { return }
+        if imageControlsHidden || lastActivity.timeIntervalSinceNow < -0.1 {
+            imageControlsActivity = .now
         }
     }
 
@@ -170,15 +171,15 @@ struct MediaPreview: View {
                                       position: spread.first, activePage: session.items[index].id)
     }
 
-    private var shouldFadeComicChrome: Bool {
-        comic && slideState == .playing && !comicGestureActive && session.closingSelection == nil
+    private var shouldFadeImageControls: Bool {
+        media.kind == .image && slideState == .playing && !comicGestureActive && session.closingSelection == nil
     }
 
-    private func revealComicChrome() {
-        if shouldFadeComicChrome { session.recordComicChromeActivity() }
+    private func revealImageControls() {
+        if shouldFadeImageControls { session.recordImageControlsActivity() }
     }
 
-    private var comicChromeAnimation: Animation? {
+    private var imageControlsAnimation: Animation? {
         reduceMotion ? nil : .easeOut(duration: 0.22)
     }
 
@@ -242,7 +243,7 @@ struct MediaPreview: View {
             let destination = CGRect(x: sideInset, y: topInset, width: max(0, size.width - 2 * sideInset),
                                      height: max(0, size.height - topInset - bottomInset))
             let origin = session.closingSelection == nil ? thumbnail(session.selection) : closingThumbnail
-            let showChrome = expanded && !(spread != nil && session.comicChromeHidden)
+            let showChrome = expanded && !session.hidesImageControls
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
             ZStack {
@@ -280,7 +281,7 @@ struct MediaPreview: View {
                                          },
                                          trackpadActivity: { active in
                                              comicGestureActive = active
-                                             revealComicChrome()
+                                             revealImageControls()
                                          })
                     } else {
                         stage(poster: displayedThumbnail?.image)
@@ -311,7 +312,10 @@ struct MediaPreview: View {
                         .disabled(session.closingSelection != nil)
                 } else if media.kind == .image {
                     ImagePreviewControls(comic: comicReadingSetting, coverSingle: comicCoverSetting, slideState: $slideState,
-                                         interval: $slideInterval, focusCanvas: { focus = .canvas })
+                                         interval: $slideInterval, focusCanvas: {
+                                             revealImageControls()
+                                             focus = .canvas
+                                         })
                         .padding(.bottom, 16)
                         .opacity(showChrome ? 1 : 0)
                         .allowsHitTesting(showChrome)
@@ -320,32 +324,32 @@ struct MediaPreview: View {
                 }
             }
             .onContinuousHover { phase in
-                if case .active = phase { revealComicChrome() }
+                if case .active = phase { revealImageControls() }
             }
-            .simultaneousGesture(TapGesture().onEnded { revealComicChrome() })
+            .simultaneousGesture(TapGesture().onEnded { revealImageControls() })
         }
         .foregroundStyle(.primary)
-        .onChange(of: shouldFadeComicChrome) { _, active in
-            if active { session.comicChromeActivity = .now }
+        .onChange(of: shouldFadeImageControls) { _, active in
+            if active { session.imageControlsActivity = .now }
             else {
-                session.comicChromeActivity = nil
-                withAnimation(comicChromeAnimation) { session.comicChromeHidden = false }
+                session.imageControlsActivity = nil
+                withAnimation(imageControlsAnimation) { session.imageControlsHidden = false }
             }
         }
-        .onChange(of: session.comicChromeActivity) { _, _ in
-            if session.comicChromeHidden {
-                withAnimation(comicChromeAnimation) { session.comicChromeHidden = false }
+        .onChange(of: session.imageControlsActivity) { _, _ in
+            if session.imageControlsHidden {
+                withAnimation(imageControlsAnimation) { session.imageControlsHidden = false }
             }
         }
-        .task(id: session.comicChromeActivity) {
-            guard shouldFadeComicChrome, session.comicChromeActivity != nil else { return }
+        .task(id: session.imageControlsActivity) {
+            guard shouldFadeImageControls, session.imageControlsActivity != nil else { return }
             do {
                 try await Task.sleep(for: .seconds(5))
             } catch {
                 return
             }
-            guard !Task.isCancelled, shouldFadeComicChrome else { return }
-            withAnimation(comicChromeAnimation) { session.comicChromeHidden = true }
+            guard !Task.isCancelled, shouldFadeImageControls else { return }
+            withAnimation(imageControlsAnimation) { session.imageControlsHidden = true }
             focus = .canvas
         }
         .task(id: slideStep) {
@@ -375,9 +379,11 @@ struct MediaPreview: View {
             guard session.closingSelection == nil else { return }
             videoLocked = false
             timelineKeyboardFocus = false
-            if media.kind == .video {
+            if media.kind != .image {
                 slideState = .stopped
                 comic = false
+            }
+            if media.kind == .video {
                 video.start(media)
             } else {
                 video.stop()
@@ -389,10 +395,15 @@ struct MediaPreview: View {
                 focus = .canvas
             }
         }
+        .onChange(of: session.sort) { _, _ in revealImageControls() }
         .onChange(of: session.closingSelection) { _, selection in
             if let selection { dismiss(returningTo: selection) }
         }
-        .onDisappear { video.stop() }
+        .onDisappear {
+            session.imageControlsActivity = nil
+            session.imageControlsHidden = false
+            video.stop()
+        }
         .focusedSceneValue(\.previewPlayAction, session.closingSelection == nil && video.message == nil ? startPlayback : nil)
         .accessibilityIdentifier("media-preview")
     }
@@ -414,7 +425,7 @@ struct MediaPreview: View {
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         if session.closingSelection != nil { return .handled }
-        revealComicChrome()
+        revealImageControls()
         switch press.key {
         case .escape:
             if press.phase == .down { session.dismiss() }
@@ -642,16 +653,17 @@ private struct PreviewTitleBar: View {
     var body: some View {
         ZStack {
             Color.clear.contentShape(Rectangle())
+                .onTapGesture { session.recordImageControlsActivity() }
                 .accessibilityHidden(true)
             titleControls
-                .opacity(session.comicChromeHidden ? 0 : 1)
-                .allowsHitTesting(!session.comicChromeHidden)
-                .accessibilityHidden(session.comicChromeHidden)
-                .disabled(session.comicChromeHidden)
+                .opacity(session.hidesImageControls ? 0 : 1)
+                .allowsHitTesting(!session.hidesImageControls)
+                .accessibilityHidden(session.hidesImageControls)
+                .disabled(session.hidesImageControls)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.comicChromeHidden)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.hidesImageControls)
         .onContinuousHover { phase in
-            if case .active = phase { session.recordComicChromeActivity() }
+            if case .active = phase { session.recordImageControlsActivity() }
         }
     }
 
@@ -737,11 +749,14 @@ struct PreviewWindowChrome: NSViewRepresentable {
     }
 
     final class WindowChromeView: NSView {
+        private let session: PreviewSession
         private let titleBar: TitleBarHost
+        private var wheelActivityMonitor: Any?
         private var hiddenButtons: [(button: NSButton, wasHidden: Bool)] = []
         private var layoutObservation: NSKeyValueObservation?
 
         init(session: PreviewSession) {
+            self.session = session
             titleBar = TitleBarHost(rootView: PreviewTitleBar(session: session))
             super.init(frame: .zero)
             titleBar.sizingOptions = []
@@ -770,6 +785,12 @@ struct PreviewWindowChrome: NSViewRepresentable {
             frameView.addSubview(titleBar, positioned: .above, relativeTo: nil)
             titleBar.autoresizingMask = frameView.isFlipped ? [.width, .maxYMargin] : [.width, .minYMargin]
             updateTitleBarFrame()
+            wheelActivityMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                if let self, event.window === self.window, event.momentumPhase.isEmpty {
+                    session.recordImageControlsActivity()
+                }
+                return event
+            }
             layoutObservation = window.observe(\.contentLayoutRect) { [weak self] _, _ in
                 Task { @MainActor [weak self] in self?.updateTitleBarFrame() }
             }
@@ -786,6 +807,8 @@ struct PreviewWindowChrome: NSViewRepresentable {
         }
 
         func uninstallTitleBar() {
+            if let wheelActivityMonitor { NSEvent.removeMonitor(wheelActivityMonitor) }
+            wheelActivityMonitor = nil
             layoutObservation = nil
             titleBar.removeFromSuperview()
             for (button, wasHidden) in hiddenButtons { button.isHidden = wasHidden }
