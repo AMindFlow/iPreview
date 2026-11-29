@@ -41,21 +41,59 @@ struct LibrarySettingsSheet: View {
     @State private var failure = false
 
     var body: some View {
-        Group {
-            if let restore {
-                LibraryRestorePanel(backup: restore, model: model, back: { self.restore = nil }, close: { dismiss() })
-            } else {
-                menu
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("设置").font(.title2.bold())
+                Button {
+                    restore = nil
+                } label: {
+                    Label("备份", systemImage: "externaldrive")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.accentColor.opacity(0.16), in: .rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isSelected)
+                .disabled(model.isWorking)
+                Spacer(minLength: 0)
             }
+            .padding(16)
+            .frame(width: 150)
+            .background(.bar)
+
+            Divider()
+            Group {
+                if let restore {
+                    LibraryRestorePanel(backup: restore, model: model, back: { self.restore = nil }, close: { dismiss() })
+                } else {
+                    menu
+                }
+            }
+            .frame(width: 560, height: 470, alignment: .topLeading)
         }
         .interactiveDismissDisabled(model.isWorking)
     }
 
     private var menu: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("设置").font(.title2.bold())
+            Text("资料库备份与恢复").font(.title2.bold())
+            ScrollView {
+                backupOptions
+            }
+            HStack {
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.isWorking)
+            }
+        }
+        .padding(24)
+    }
+
+    private var backupOptions: some View {
+        VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("资料库备份与恢复").font(.headline)
                 HStack {
                     Button("导出组织备份…", action: export)
                     Button("恢复组织备份…", action: openRestore)
@@ -113,15 +151,8 @@ struct LibrarySettingsSheet: View {
                     .foregroundStyle(failure ? Color.red : .secondary)
                     .accessibilityAddTraits(.updatesFrequently)
             }
-            HStack {
-                Spacer()
-                Button("关闭") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(model.isWorking)
-            }
         }
-        .padding(24)
-        .frame(width: 520)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func export() {
@@ -205,7 +236,7 @@ private struct LibraryRestorePanel: View {
             .disabled(model.isWorking)
         }
         .padding(24)
-        .frame(width: 650, height: 480)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: Request(mappings: mappings, recheck: recheck)) {
             let selected = mappings
             preview = nil

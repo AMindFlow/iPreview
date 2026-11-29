@@ -243,7 +243,40 @@ public sealed partial class MainWindow
         if (busy || catalog is null)
             return;
         var panel = new StackPanel { Spacing = 14 };
-        var dialog = OrganizationDialog("设置", panel);
+        var categories = new ListView
+        {
+            SelectionMode = ListViewSelectionMode.Single,
+            Margin = new Thickness(0, 0, 16, 0)
+        };
+        AutomationProperties.SetName(categories, "设置分类");
+        var backupCategory = new ListViewItem { Content = "备份" };
+        categories.Items.Add(backupCategory);
+        categories.SelectedItem = backupCategory;
+        var details = new ScrollViewer
+        {
+            Content = panel,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = Math.Max(160, Root.ActualHeight - 205),
+            Padding = new Thickness(8, 0, 8, 0)
+        };
+        var settings = new Grid { Width = Math.Clamp(Root.ActualWidth - 85, 340, 635) };
+        settings.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(125) });
+        settings.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        settings.Children.Add(categories);
+        Grid.SetColumn(details, 1);
+        settings.Children.Add(details);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+            Title = "设置",
+            Content = settings,
+            CloseButtonText = "完成",
+            DefaultButton = ContentDialogButton.Close
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 720d;
         Func<Task>? manualAction = null;
         var export = new Button { Content = "导出资料库…" };
         var restore = new Button { Content = "恢复资料库…" };
@@ -274,6 +307,11 @@ public sealed partial class MainWindow
         automatic.Children.Add(choose);
         automatic.Children.Add(stop);
         panel.Children.Add(automatic);
+        details.SizeChanged += (_, size) =>
+        {
+            var direction = size.NewSize.Width < 320 ? Orientation.Vertical : Orientation.Horizontal;
+            manual.Orientation = automatic.Orientation = direction;
+        };
         var feedback = new InfoBar { IsClosable = false };
         panel.Children.Add(feedback);
         RenderBackupSettings();
