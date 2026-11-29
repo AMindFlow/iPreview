@@ -1,6 +1,6 @@
 # iPreview
 
-iPreview 是用于本地图片和视频的原生媒体库。可以从已有创作者目录建立索引，按文件名或目录名搜索，用键盘预览，并把不同来源的媒体加入同一合集。媒体目录由应用读取，索引和合集保存在本机应用数据目录。
+iPreview 是用于本地图片、视频和音乐的原生媒体库。可以从已有创作者目录建立索引，按文件名或目录名搜索，用键盘预览，并把不同来源的媒体加入同一合集。媒体目录由应用读取，索引和合集保存在本机应用数据目录，可从设置备份或恢复。
 
 ## 打开应用
 
@@ -26,4 +26,4 @@ dotnet publish apps/windows/iPreview/iPreview.csproj -c Release -r win-x64 --sel
 ./scripts/package-windows.ps1 -PublishDirectory dist/iPreview-windows-x64 -OutputDirectory dist
 ```
 
-[0.2.0 发布与验收](docs/project/releases/0.2.0.md) · [实机验收与样例](docs/project/acceptance.md) · [文档索引](docs/README.md)
+[0.4.0 范围与验收](docs/project/releases/0.4.0.md) · [实机验收与样例](docs/project/acceptance.md) · [文档索引](docs/README.md)

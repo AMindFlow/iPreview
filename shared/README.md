@@ -20,4 +20,4 @@
 
 `video_works` 以主视频媒体 ID 标识作品，保存完整或简化结构。`video_work_images` 保存随目录扫描的样张、写真集封面、照片及组内次序。作品路径根据主视频路径和结构派生。媒体路径重命名后沿用相同 ID。在线扫描一并更新媒体索引和归组，离线保留，删除对应媒体时由外键级联清理。
 
-打开资料库时在同一个迁移事务里[检查应有表和字段](migrations/verify-catalog.sql)，升级完成前验证外键。发现不兼容结构时使用只读 SQLite 备份接口生成独立快照。可移植 JSON 格式及恢复规则见 [LIB-005](../docs/specs/spike/library.md#lib-005-旧库迁移备份与恢复)。
+打开资料库时在同一个迁移事务里[检查应有表和字段](migrations/verify-catalog.sql)，升级完成前验证外键。发现不兼容结构时使用只读 SQLite 备份接口生成独立快照。可移植 JSON 格式及恢复规则见 [LIB-005](../docs/specs/official/library.md#lib-005-旧库迁移备份与恢复)。
