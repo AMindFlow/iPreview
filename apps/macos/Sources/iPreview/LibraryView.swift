@@ -266,6 +266,9 @@ struct LibraryView: View {
             self.videoWorkPreview = nil
             focusBrowser()
         }
+        .onChange(of: model.revision) { _, _ in
+            audio.refreshCatalog(model.snapshot.media)
+        }
         .onChange(of: preview?.media.kind) { _, kind in
             if kind != .audio { audio.leavePreview() }
         }

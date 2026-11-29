@@ -30,8 +30,8 @@ struct AudioAlbum: Hashable, Sendable {
             indexedTracks.append(track)
             indexedTracks.sort { compareNaturally($0.name, $1.name) == .orderedAscending }
         }
-        let trackIDs = Set(indexedTracks.map(\.id))
-        let shown = ordered.filter { trackIDs.contains($0.id) }
+        let tracksByID = Dictionary(uniqueKeysWithValues: indexedTracks.map { ($0.id, $0) })
+        let shown = ordered.compactMap { tracksByID[$0.id] }
         tracks = shown.count == indexedTracks.count ? shown : indexedTracks
     }
 

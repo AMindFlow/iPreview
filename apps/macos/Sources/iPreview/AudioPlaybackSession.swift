@@ -10,11 +10,23 @@ final class AudioPlaybackSession {
     private(set) var playsInBackground = false
 
     func open(_ track: Media, in album: AudioAlbum) {
-        if self.album?.id != album.id { playsInBackground = false }
-        self.album = album
-        if self.track?.id != track.id {
+        playsInBackground = false
+        if self.track?.id == track.id {
+            self.track = track
+        } else {
             select(track)
         }
+        self.album = album
+    }
+
+    func refreshCatalog(_ indexed: [Media]) {
+        guard let track, let album else { return }
+        guard let updated = indexed.first(where: { $0.id == track.id && $0.kind == .audio && $0.isAvailable }) else {
+            end()
+            return
+        }
+        self.track = updated
+        self.album = AudioAlbum(track: updated, ordered: album.tracks, indexed: indexed)
     }
 
     func continueInBackground() {
@@ -23,9 +35,7 @@ final class AudioPlaybackSession {
 
     func leavePreview() {
         guard !playsInBackground, track != nil else { return }
-        playback.stop()
-        track = nil
-        album = nil
+        end()
     }
 
     func neighbor(by offset: Int) -> Media? {
@@ -63,5 +73,12 @@ final class AudioPlaybackSession {
     private func select(_ track: Media) {
         self.track = track
         playback.start(track)
+    }
+
+    private func end() {
+        playback.stop()
+        track = nil
+        album = nil
+        playsInBackground = false
     }
 }
