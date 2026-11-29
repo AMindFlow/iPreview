@@ -404,7 +404,7 @@ struct MediaPreview: View {
             session.imageControlsHidden = false
             video.stop()
         }
-        .focusedSceneValue(\.previewPlayAction, session.closingSelection == nil && video.message == nil ? performPlaybackCommand : nil)
+        .focusedSceneValue(\.previewPlayAction, media.kind == .image && session.closingSelection == nil ? toggleSlideshowFromCommand : nil)
         .focusedSceneValue(\.previewPlayLabel, media.kind == .image ? slideState.action : nil)
         .accessibilityIdentifier("media-preview")
     }
@@ -469,13 +469,9 @@ struct MediaPreview: View {
         focus = .canvas
     }
 
-    private func performPlaybackCommand() {
-        if media.kind == .image {
-            if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
-            slideState.togglePlayback()
-        } else if !video.isPlaying {
-            video.toggle()
-        }
+    private func toggleSlideshowFromCommand() {
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        slideState.togglePlayback()
     }
 
     @ViewBuilder

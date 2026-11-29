@@ -59,7 +59,6 @@ struct VideoWorkWorkspace: View {
             if !Task.isCancelled { focus = .video }
         }
         .accessibilityIdentifier("video-work-workspace")
-        .focusedSceneValue(\.previewPlayAction, video.message == nil ? startPlayback : nil)
     }
 
     private var videoPane: some View {
@@ -181,10 +180,6 @@ struct VideoWorkWorkspace: View {
     private func movePhoto(_ step: Int, in photos: [Media], position: Int) {
         let next = min(max(position + step, 0), photos.count - 1)
         selectedPhoto = photos[next].id
-    }
-
-    private func startPlayback() {
-        if !video.isPlaying { video.toggle() }
     }
 
     private func handle(_ event: NSEvent, photos: [Media], position: Int) -> Bool {
