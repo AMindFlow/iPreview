@@ -29,7 +29,11 @@ public sealed partial class MainWindow
     private readonly DispatcherTimer musicClock = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private readonly VideoSeek musicSeek = new();
     private readonly Dictionary<long, Task<BitmapImage?>> musicQueueArtwork = [];
+    private (MusicAlbum Album, Media Track)? miniMusicArtworkFor;
+    private CancellationTokenSource? miniMusicArtworkLoad;
+    private (MusicAlbum Album, BitmapImage? Cover)? miniMusicAlbumArtwork;
     private bool musicBackground;
+    private bool musicQueueShown;
     private bool musicLocked;
     private bool musicWantsPlay;
     private bool musicCanPlay;
@@ -131,8 +135,9 @@ public sealed partial class MainWindow
 
         musicTrack = updated;
         var album = AlbumForTrack(updated);
-        if (musicSession is not { } current || current.Name != album.Name ||
-            !current.Tracks.SequenceEqual(album.Tracks) || !current.Covers.SequenceEqual(album.Covers))
+        var albumChanged = musicSession is not { } current || current.Name != album.Name ||
+            !current.Tracks.SequenceEqual(album.Tracks) || !current.Covers.SequenceEqual(album.Covers);
+        if (albumChanged)
         {
             musicSession = album;
             if (musicPreview is not null)
@@ -147,7 +152,7 @@ public sealed partial class MainWindow
         }
 
         if (musicPreview is not null)
-            FocusMusicTrack(updated);
+            FocusMusicTrack(updated, revealTrack: albumChanged);
         RenderMusic();
     }
 
@@ -165,7 +170,7 @@ public sealed partial class MainWindow
     private static bool ContainsMusicTrack(MusicAlbum album, Media track) =>
         album.Tracks.Any(item => item.Id == track.Id);
 
-    private void FocusMusicTrack(Media track)
+    private void FocusMusicTrack(Media track, bool revealTrack = true)
     {
         var index = previewTiles.FindIndex(tile => tile.Media.Id == track.Id);
         if (index >= 0)
@@ -175,9 +180,38 @@ public sealed partial class MainWindow
         MusicSongTitle.Text = Path.GetFileNameWithoutExtension(track.FileName);
         var queuedTrack = musicPreview?.Tracks.FirstOrDefault(item => item.Id == track.Id);
         MusicTracks.SelectedItem = queuedTrack;
-        if (queuedTrack is not null && MusicQueue.Visibility == Visibility.Visible)
-            MusicTracks.ScrollIntoView(queuedTrack);
+        if (revealTrack)
+            RevealSelectedMusicTrack();
         UpdatePreviewNavigation();
+    }
+
+    private void RevealSelectedMusicTrack()
+    {
+        if (!musicQueueShown || MusicTracks.SelectedItem is not Media track)
+            return;
+
+        if (MusicTracks.ContainerFromItem(track) is FrameworkElement row)
+        {
+            for (var parent = VisualTreeHelper.GetParent(row); parent is not null && parent != MusicTracks;
+                 parent = VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollContentPresenter { ViewportHeight: > 0 } viewport)
+                    continue;
+
+                const double layoutTolerance = 0.5;
+                var top = row.TransformToVisual(viewport).TransformPoint(default).Y;
+                if (top < -layoutTolerance || top + row.ActualHeight > viewport.ViewportHeight + layoutTolerance)
+                    row.StartBringIntoView(new BringIntoViewOptions
+                    {
+                        VerticalAlignmentRatio = top < -layoutTolerance ? 0 : 1,
+                        AnimationDesired = false,
+                    });
+                return;
+            }
+        }
+
+        // An unrealized item needs the ListView to create its container first.
+        MusicTracks.ScrollIntoView(track, ScrollIntoViewAlignment.Default);
     }
 
     private async void StartMusicTrack(Media track, bool play)
@@ -365,10 +399,9 @@ public sealed partial class MainWindow
             index = CurrentMusicIndex;
             layout = new(BrowseMode.List, 1);
         }
+        MiniMusicCoverButton.Flyout.Hide();
         OpenPreview(items, index, layout);
     }
-
-    private void ExpandMiniMusic(object sender, RoutedEventArgs args) => ToggleSidebar(sender, args);
 
     private void PreviousMusic(object sender, RoutedEventArgs args) => MoveMusicTrack(-1);
     private void NextMusic(object sender, RoutedEventArgs args) => MoveMusicTrack(1);
@@ -422,6 +455,11 @@ public sealed partial class MainWindow
     private bool HandleMusicPreviewKey(KeyRoutedEventArgs args)
     {
         if (musicPreview is null)
+            return false;
+
+        if (args.Key is VirtualKey.Enter or VirtualKey.Space &&
+            FocusManager.GetFocusedElement(Root.XamlRoot) is Button { FocusState: FocusState.Keyboard } button &&
+            (button == OpenMusicQueueButton || button == CloseMusicQueueButton))
             return false;
 
         if (args.Key == VirtualKey.Enter)
@@ -516,8 +554,7 @@ public sealed partial class MainWindow
 
         MusicDeck.IsPlaying = playing && musicPreview is not null;
         var mini = musicBackground && musicPreview is null;
-        MiniMusicSection.Visibility = mini ? Visibility.Visible : Visibility.Collapsed;
-        UpdateMiniMusicForSidebar();
+        UpdateMiniMusicArtwork(mini);
         if (musicPreview is not null)
         {
             MusicPrevious.IsEnabled = index > 0;
@@ -554,10 +591,70 @@ public sealed partial class MainWindow
         }
     }
 
-    private void UpdateMiniMusicForSidebar()
+    private void UpdateMiniMusicArtwork(bool visible)
     {
-        MiniMusicPanel.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        MiniMusicCollapsed.Visibility = sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        if (visible && musicSession is { } album && musicTrack is { } track)
+        {
+            if (MiniMusicCoverButton.Visibility != Visibility.Visible)
+            {
+                MiniMusicCoverButton.Visibility = Visibility.Visible;
+                UpdateSidebarFooterLayout();
+            }
+            if (miniMusicArtworkFor is not { } artwork ||
+                !ReferenceEquals(artwork.Album, album) || artwork.Track != track)
+            {
+                miniMusicArtworkFor = (album, track);
+                MiniMusicCover.ImageSource = null;
+                MiniMusicCoverPlaceholder.Visibility = Visibility.Visible;
+                miniMusicArtworkLoad?.Cancel();
+                _ = ReadMiniMusicArtwork(album, track);
+            }
+        }
+        else if (MiniMusicCoverButton.Visibility == Visibility.Visible)
+        {
+            MiniMusicCoverButton.Flyout.Hide();
+            MiniMusicCoverButton.Visibility = Visibility.Collapsed;
+            UpdateSidebarFooterLayout();
+            MiniMusicCover.ImageSource = null;
+            miniMusicArtworkFor = null;
+            miniMusicArtworkLoad?.Cancel();
+        }
+
+        if (miniMusicAlbumArtwork is { } cached && !ReferenceEquals(cached.Album, musicSession))
+            miniMusicAlbumArtwork = null;
+    }
+
+    private async Task ReadMiniMusicArtwork(MusicAlbum album, Media track)
+    {
+        using var request = new CancellationTokenSource();
+        miniMusicArtworkLoad = request;
+        try
+        {
+            const int width = 96;
+            var cover = track.Available ? await ReadTrackMusicCover(track, width, request.Token) : null;
+            if (cover is null && !request.IsCancellationRequested)
+            {
+                if (miniMusicAlbumArtwork is { } cached && ReferenceEquals(cached.Album, album))
+                    cover = cached.Cover;
+                else
+                {
+                    cover = await ReadMusicCover(album, width, request.Token);
+                    request.Token.ThrowIfCancellationRequested();
+                    miniMusicAlbumArtwork = (album, cover);
+                }
+            }
+            if (!request.IsCancellationRequested)
+            {
+                MiniMusicCover.ImageSource = cover;
+                MiniMusicCoverPlaceholder.Visibility = cover is null ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(miniMusicArtworkLoad, request))
+                miniMusicArtworkLoad = null;
+        }
     }
 
     private void ResetMusicPreview()

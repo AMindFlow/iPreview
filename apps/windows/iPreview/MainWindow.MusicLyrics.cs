@@ -97,11 +97,27 @@ public sealed partial class MainWindow
         RenderMusic();
     }
 
-    private void ToggleMusicQueue(object sender, RoutedEventArgs args)
+    private void OpenMusicQueue(object sender, RoutedEventArgs args) =>
+        SetMusicQueueShown(true, (Button)sender);
+
+    private void CloseMusicQueue(object sender, RoutedEventArgs args) =>
+        SetMusicQueueShown(false, (Button)sender);
+
+    private void SetMusicQueueShown(bool shown, Button source)
     {
+        var keyboard = source.FocusState == FocusState.Keyboard;
+        musicQueueShown = shown;
         ApplyMusicLayout();
-        if (MusicQueue.Visibility == Visibility.Visible && musicTrack is { } track)
-            MusicTracks.ScrollIntoView(track);
+        if (shown)
+        {
+            MusicTracks.UpdateLayout();
+            RevealSelectedMusicTrack();
+        }
+
+        if (keyboard)
+            (shown ? CloseMusicQueueButton : OpenMusicQueueButton).Focus(FocusState.Keyboard);
+        else
+            PreviewCanvas.Focus(FocusState.Programmatic);
     }
 
     private void MusicStageResized(object sender, SizeChangedEventArgs args)
@@ -113,19 +129,17 @@ public sealed partial class MainWindow
     private void ApplyMusicLayout()
     {
         var lyrics = MusicLyricsButton.IsChecked == true;
-        var queue = MusicQueueButton.IsChecked == true;
         var lyricsWereVisible = MusicLyricsPane.Visibility == Visibility.Visible;
         MusicLyricsPane.Visibility = lyrics ? Visibility.Visible : Visibility.Collapsed;
-        MusicLyricsColumn.Width = lyrics ? new GridLength(.96, GridUnitType.Star) : new GridLength(0);
+        MusicLyricsColumn.Width = lyrics ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        MusicPresentation.ColumnSpacing = lyrics ? 12 : 0;
         MusicDeck.MaxWidth = lyrics ? 400 : 680;
-        MusicQueue.Visibility = queue ? Visibility.Visible : Visibility.Collapsed;
-        MusicQueueColumn.Width = new GridLength(queue ? Math.Clamp(MusicStage.ActualWidth * .24, 132, 254) : 0);
+        MusicQueue.Visibility = musicQueueShown ? Visibility.Visible : Visibility.Collapsed;
+        MusicQueueColumn.Width = new GridLength(musicQueueShown ? Math.Clamp(MusicStage.ActualWidth * .24, 132, 254) : 0);
+        OpenMusicQueueButton.Visibility = musicQueueShown ? Visibility.Collapsed : Visibility.Visible;
         var lyricsLabel = lyrics ? "隐藏歌词" : "显示歌词";
-        var queueLabel = queue ? "收起播放列表" : "展开播放列表";
         AutomationProperties.SetName(MusicLyricsButton, lyricsLabel);
-        AutomationProperties.SetName(MusicQueueButton, queueLabel);
         ToolTipService.SetToolTip(MusicLyricsButton, lyricsLabel);
-        ToolTipService.SetToolTip(MusicQueueButton, queueLabel);
         if (lyrics != lyricsWereVisible)
             activeMusicLyric = -1;
     }

@@ -65,7 +65,7 @@ public sealed partial class MainWindow
         sidebarAnimation = null;
         Sidebar.Width = width;
         sidebarCollapsed = !sidebarCollapsed;
-        UpdateMiniMusicForSidebar();
+        UpdateSidebarFooterLayout();
         SidebarContent.Visibility = Visibility.Visible;
         SidebarContent.IsHitTestVisible = !sidebarCollapsed;
         SidebarToggleDivider.Height = sidebarCollapsed ? 5 : 12;
@@ -102,6 +102,17 @@ public sealed partial class MainWindow
         };
         sidebarAnimation = animation;
         animation.Begin();
+    }
+
+    private void UpdateSidebarFooterLayout()
+    {
+        var inlineMusic = !sidebarCollapsed && MiniMusicCoverButton.Visibility == Visibility.Visible;
+        Grid.SetColumn(SettingsButton, inlineMusic ? 1 : 0);
+        Grid.SetRow(SettingsButton, inlineMusic ? 0 : 1);
+        SettingsButton.Margin = new Thickness(0, inlineMusic ? 0 : 4, 0, 0);
+        Grid.SetColumn(MiniMusicCoverButton, sidebarCollapsed ? 0 : 2);
+        Grid.SetRow(MiniMusicCoverButton, sidebarCollapsed ? 2 : 0);
+        MiniMusicCoverButton.Margin = new Thickness(0, sidebarCollapsed ? 4 : 0, 0, 0);
     }
 
     private void SidebarSizeChanged(object sender, SizeChangedEventArgs args) =>
