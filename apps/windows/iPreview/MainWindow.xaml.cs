@@ -894,7 +894,7 @@ public sealed partial class MainWindow : Window
             LibraryView.IsHitTestVisible = true;
         }
         MainImage.Source = null;
-        ResetComicReading();
+        ResetImagePreview();
         comicCoverSingle = true;
         ComicCoverToggle.IsChecked = true;
         ComicCoverLabel.Text = "首页单页";

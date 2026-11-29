@@ -29,7 +29,7 @@ public sealed partial class MainWindow
     private ComicSwipe? comicSwipe;
     private readonly DispatcherTimer comicWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(190) };
     private readonly DispatcherTimer imageControlsClock = new() { Interval = TimeSpan.FromMilliseconds(100) };
-    private readonly KeyboardAccelerator comicPlaybackShortcut = new()
+    private readonly KeyboardAccelerator imagePlaybackShortcut = new()
     {
         Key = VirtualKey.P, Modifiers = VirtualKeyModifiers.Control, IsEnabled = false
     };
@@ -40,7 +40,7 @@ public sealed partial class MainWindow
     private Point? imagePreviewPointer;
     private CursorPoint? imagePreviewCursor;
     private long imageControlsLastInput;
-    private bool comicPlaybackShortcutHeld;
+    private bool imagePlaybackShortcutHeld;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorPoint
@@ -78,22 +78,22 @@ public sealed partial class MainWindow
                 SetImageControlsHidden(true);
             }
         };
-        comicPlaybackShortcut.ScopeOwner = PreviewOverlay;
-        comicPlaybackShortcut.Invoked += (_, args) =>
+        imagePlaybackShortcut.ScopeOwner = PreviewOverlay;
+        imagePlaybackShortcut.Invoked += (_, args) =>
         {
-            if (!ComicReadingActive || previewClosing)
+            if (!ImagePreviewActive || previewClosing)
                 return;
             args.Handled = true;
-            if (comicPlaybackShortcutHeld)
+            if (imagePlaybackShortcutHeld)
                 return;
-            comicPlaybackShortcutHeld = true;
+            imagePlaybackShortcutHeld = true;
             ToggleImageSlidePlayback();
         };
-        ImageSlideToggle.KeyboardAccelerators.Add(comicPlaybackShortcut);
+        ImageSlideToggle.KeyboardAccelerators.Add(imagePlaybackShortcut);
         PreviewOverlay.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler((_, args) =>
         {
             if (args.Key is VirtualKey.P or VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl)
-                comicPlaybackShortcutHeld = false;
+                imagePlaybackShortcutHeld = false;
         }), true);
         PreviewOverlay.AddHandler(UIElement.PointerWheelChangedEvent,
             new PointerEventHandler(ImagePreviewPointerWheelChanged), true);
@@ -321,10 +321,12 @@ public sealed partial class MainWindow
         imageSlideClock.Stop();
         comicPageLoad?.Cancel();
         ImagePreviewBar.Visibility = image ? Visibility.Visible : Visibility.Collapsed;
-        if (!image)
+        if (image)
+            imagePlaybackShortcut.IsEnabled = true;
+        else
         {
             SetImageSlideState(ImageSlideState.Stopped);
-            ResetComicReading();
+            ResetImagePreview();
         }
         var spread = CurrentComicSpread;
         PreviewLeftRail.Width = PreviewRightRail.Width = new GridLength(
@@ -332,11 +334,11 @@ public sealed partial class MainWindow
         return spread;
     }
 
-    private void ResetComicReading()
+    private void ResetImagePreview()
     {
         comicReading = false;
-        comicPlaybackShortcut.IsEnabled = false;
-        comicPlaybackShortcutHeld = false;
+        imagePlaybackShortcut.IsEnabled = false;
+        imagePlaybackShortcutHeld = false;
         imagePreviewPointer = null;
         ComicReadingToggle.IsChecked = false;
         ComicCoverToggle.Visibility = Visibility.Collapsed;
@@ -371,8 +373,6 @@ public sealed partial class MainWindow
         if (ComicReadingToggle.IsChecked != true)
             RestoreSettledComicFrame();
         comicReading = ComicReadingToggle.IsChecked == true;
-        comicPlaybackShortcut.IsEnabled = comicReading;
-        comicPlaybackShortcutHeld = false;
         ArmImageControls();
         ComicCoverToggle.Visibility = comicReading ? Visibility.Visible : Visibility.Collapsed;
         var page = !comicReading && comicDisplayed is { } displayed

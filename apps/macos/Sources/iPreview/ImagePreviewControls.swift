@@ -5,6 +5,10 @@ import iPreviewCore
 enum ImageSlideState: Equatable {
     case stopped, playing, paused
 
+    mutating func togglePlayback() {
+        self = self == .playing ? .paused : .playing
+    }
+
     var action: String {
         switch self {
         case .stopped: "开始自动播放"
@@ -54,7 +58,7 @@ struct ImagePreviewControls: View {
             Divider().frame(height: 14)
 
             Button {
-                slideState = slideState == .playing ? .paused : .playing
+                slideState.togglePlayback()
                 focusCanvas()
             } label: {
                 Image(systemName: slideState == .playing ? "pause.fill" : "play.fill")

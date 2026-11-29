@@ -41,6 +41,10 @@ private struct PreviewPlayActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
 
+private struct PreviewPlayLabelKey: FocusedValueKey {
+    typealias Value = String
+}
+
 extension FocusedValues {
     var libraryImportAction: (@MainActor () -> Void)? {
         get { self[LibraryImportActionKey.self] }
@@ -61,20 +65,26 @@ extension FocusedValues {
         get { self[PreviewPlayActionKey.self] }
         set { self[PreviewPlayActionKey.self] = newValue }
     }
+
+    var previewPlayLabel: String? {
+        get { self[PreviewPlayLabelKey.self] }
+        set { self[PreviewPlayLabelKey.self] = newValue }
+    }
 }
 
 private struct MediaPreviewCommands: Commands {
     @FocusedValue(\.libraryMetadataAction) private var showMetadata
-    @FocusedValue(\.previewPlayAction) private var startPlayback
+    @FocusedValue(\.previewPlayAction) private var play
+    @FocusedValue(\.previewPlayLabel) private var playLabel
 
     var body: some Commands {
         CommandGroup(replacing: .printItem) {
             Button("媒体元信息") { showMetadata?() }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(showMetadata == nil)
-            Button("开始播放") { startPlayback?() }
+            Button(playLabel ?? "开始播放") { play?() }
                 .keyboardShortcut("p", modifiers: .command)
-                .disabled(startPlayback == nil)
+                .disabled(play == nil)
         }
     }
 }
