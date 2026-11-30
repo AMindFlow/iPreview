@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 enum Mp3EditError: LocalizedError {
-    case unsupported, unavailable, invalidText, changed, verification
+    case unsupported, unavailable, invalidText, changed, verification, overlappingSources
     case recovery(backup: URL, staging: URL)
 
     var errorDescription: String? {
@@ -13,6 +13,7 @@ enum Mp3EditError: LocalizedError {
         case .invalidText: "请输入有效的标题和艺人，且写入后的 MP3 标签不能过大。"
         case .changed: "源文件在编辑期间已变化。请重新打开元信息。"
         case .verification: "无法校验待保存的文件或备份，原文件未替换。"
+        case .overlappingSources: "此项与另一个已导入的媒体源重叠。"
         case .recovery(let backup, let staging):
             "无法确认写入结果。请先核对原位置的文件，再查阅恢复说明「\(backup.path)」与暂存文件「\(staging.path)」。"
         }
@@ -23,10 +24,10 @@ public struct Mp3MetadataEdit: Sendable {
     public let title: String
     public let artist: String
 
-    private let media: Media
+    let media: Media
     private let expected: Mp3FileFingerprint
 
-    public init(media: Media) throws {
+    init(media: Media) throws {
         let directory = try Mp3SourceDirectory(media)
         let source = try directory.openOriginal()
         defer { try? source.close() }
@@ -38,7 +39,7 @@ public struct Mp3MetadataEdit: Sendable {
         self.expected = expected
     }
 
-    public func save(title: String, artist: String, in dataDirectory: URL) throws -> URL? {
+    func save(title: String, artist: String, in dataDirectory: URL, commit: (() throws -> Void) throws -> Void) throws -> URL? {
         let title = normalized(title)
         let artist = normalized(artist)
         let directory = try Mp3SourceDirectory(media)
@@ -51,19 +52,23 @@ public struct Mp3MetadataEdit: Sendable {
         let backup = try makeBackup(in: dataDirectory, source: source, original: directory.original)
         var keepBackup = false
         defer {
-            if !keepBackup { try? FileManager.default.removeItem(at: backup) }
+            if !keepBackup { backup.discard() }
         }
 
         let staging = ".ipreview-\(UUID().uuidString).tmp"
         let staged = try directory.createStaging(staging)
+        var stageOwner = try Mp3FileIdentity(staged)
         var stageMayContainOriginal = false
         defer {
-            if !stageMayContainOriginal { directory.discardStaging(staging) }
+            if !stageMayContainOriginal {
+                directory.discardStaging(staging, ownedBy: stageOwner)
+            }
         }
         defer { try? staged.close() }
 
         try staged.write(contentsOf: replacement)
-        let verified = try FileHandle(forReadingFrom: backup.appendingPathComponent("original.mp3"))
+        let verified = try backup.openOriginal()
+        guard try Self.digest(verified) == expected.digest else { throw Mp3EditError.verification }
         defer { try? verified.close() }
         try verified.seek(toOffset: tags.payloadOffset)
         let payload = try Self.digest(verified, copyingTo: staged)
@@ -80,23 +85,27 @@ public struct Mp3MetadataEdit: Sendable {
               try Self.digest(staged) == payload else { throw Mp3EditError.verification }
         let stageIdentity = try Mp3FileIdentity(staged)
 
-        try directory.verifyLocation(for: media)
         try verifyCurrent(in: directory)
-        guard try directory.identity(of: staging) == stageIdentity else { throw Mp3EditError.changed }
-
-        try directory.swapOriginal(with: staging)
-        keepBackup = true
-        stageMayContainOriginal = true
         do {
-            let displaced = try directory.openFile(staging, writable: false)
-            defer { try? displaced.close() }
-            guard try Mp3FileFingerprint(reading: displaced) == expected,
-                  try directory.identity(of: directory.original.lastPathComponent) == stageIdentity else {
-                throw Mp3EditError.changed
+            try commit {
+                try directory.verifyLocation(for: media)
+                guard try directory.identity(of: staging) == stageIdentity else { throw Mp3EditError.changed }
+
+                try directory.swapOriginal(with: staging)
+                keepBackup = true
+                stageMayContainOriginal = true
+                let displaced = try directory.openFile(staging, writable: false)
+                defer { try? displaced.close() }
+                guard try Mp3FileFingerprint(reading: displaced) == expected,
+                      try directory.identity(of: directory.original.lastPathComponent) == stageIdentity else {
+                    throw Mp3EditError.changed
+                }
+                try directory.sync()
             }
-            try directory.sync()
+            stageOwner = expected.identity
             stageMayContainOriginal = false
         } catch {
+            guard stageMayContainOriginal else { throw error }
             do {
                 guard try directory.identity(of: directory.original.lastPathComponent) == stageIdentity else {
                     throw Mp3EditError.changed
@@ -106,11 +115,11 @@ public struct Mp3MetadataEdit: Sendable {
                 stageMayContainOriginal = false
                 keepBackup = false
             } catch {
-                throw Mp3EditError.recovery(backup: backup, staging: directory.parent.appendingPathComponent(staging))
+                throw Mp3EditError.recovery(backup: backup.url, staging: directory.parent.appendingPathComponent(staging))
             }
             throw error
         }
-        return backup
+        return backup.url
     }
 
     private func verifyCurrent(in directory: Mp3SourceDirectory) throws {
@@ -121,19 +130,15 @@ public struct Mp3MetadataEdit: Sendable {
         }
     }
 
-    private func makeBackup(in dataDirectory: URL, source: FileHandle, original: URL) throws -> URL {
+    private func makeBackup(in dataDirectory: URL, source: FileHandle, original: URL) throws -> Mp3OriginalBackup {
         let manager = FileManager.default
         let root = dataDirectory.appendingPathComponent("MP3 Originals", isDirectory: true)
         guard hasUnredirectedPath(root) else { throw Mp3EditError.unavailable }
         try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard hasUnredirectedPath(root) else { throw Mp3EditError.unavailable }
-        let bundle = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: bundle, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let bundle = try Mp3OriginalBackup(root.appendingPathComponent(UUID().uuidString, isDirectory: true))
         do {
-            let path = bundle.appendingPathComponent("original.mp3").path
-            let descriptor = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY, 0o600)
-            guard descriptor >= 0 else { throw mp3FileError() }
-            let copy = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            let copy = try bundle.createFile("original.mp3")
             defer { try? copy.close() }
             try source.seek(toOffset: 0)
             guard fcopyfile(source.fileDescriptor, copy.fileDescriptor, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else {
@@ -149,16 +154,15 @@ public struct Mp3MetadataEdit: Sendable {
 
             恢复时先关闭正在使用该文件的应用。保留当前位置的文件副本，再把 original.mp3 的副本放回原路径并改回原文件名。备份文件可继续保留。
             """
-            let note = bundle.appendingPathComponent("恢复说明.txt")
-            try Data(instructions.utf8).write(to: note, options: .withoutOverwriting)
-            let noteHandle = try FileHandle(forWritingTo: note)
-            defer { try? noteHandle.close() }
-            try noteHandle.synchronize()
-            try Self.syncDirectory(at: bundle)
+            let note = try bundle.createFile("恢复说明.txt")
+            defer { try? note.close() }
+            try note.write(contentsOf: Data(instructions.utf8))
+            try note.synchronize()
+            try bundle.sync()
             try Self.syncDirectory(at: root)
             try Self.syncDirectory(at: dataDirectory)
         } catch {
-            try? manager.removeItem(at: bundle)
+            bundle.discard()
             throw error
         }
         return bundle
@@ -182,6 +186,58 @@ public struct Mp3MetadataEdit: Sendable {
         guard fd >= 0 else { throw mp3FileError() }
         defer { close(fd) }
         guard fsync(fd) == 0 else { throw mp3FileError() }
+    }
+}
+
+private final class Mp3OriginalBackup {
+    let url: URL
+    private let descriptor: Int32
+    private var owners: [String: Mp3FileIdentity] = [:]
+
+    init(_ url: URL) throws {
+        guard mkdir(url.path, 0o700) == 0 else { throw mp3FileError() }
+        let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { throw mp3FileError() }
+        self.url = url
+        descriptor = fd
+    }
+
+    deinit { close(descriptor) }
+
+    func createFile(_ name: String) throws -> FileHandle {
+        let fd = openat(descriptor, name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw mp3FileError() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        owners[name] = try Mp3FileIdentity(file)
+        return file
+    }
+
+    func openOriginal() throws -> FileHandle {
+        let name = "original.mp3"
+        let fd = openat(descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw mp3FileError() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let current = try Mp3FileIdentity(file)
+        guard let saved = owners[name], current.device == saved.device, current.inode == saved.inode else {
+            throw Mp3EditError.verification
+        }
+        return file
+    }
+
+    func sync() throws {
+        guard fsync(descriptor) == 0 else { throw mp3FileError() }
+    }
+
+    func discard() {
+        for (name, owner) in owners {
+            discardOwnedMp3File(in: descriptor, name: name, owner: owner)
+        }
+        var entry = stat()
+        var opened = stat()
+        if lstat(url.path, &entry) == 0, fstat(descriptor, &opened) == 0,
+           entry.st_dev == opened.st_dev, entry.st_ino == opened.st_ino {
+            _ = rmdir(url.path)
+        }
     }
 }
 
@@ -264,8 +320,8 @@ private final class Mp3SourceDirectory {
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
-    func discardStaging(_ name: String) {
-        _ = unlinkat(descriptor, name, 0)
+    func discardStaging(_ name: String, ownedBy owner: Mp3FileIdentity) {
+        discardOwnedMp3File(in: descriptor, name: name, owner: owner)
     }
 
     func identity(of name: String) throws -> Mp3FileIdentity {
@@ -296,4 +352,12 @@ private final class Mp3SourceDirectory {
 
 private func mp3FileError() -> CocoaError {
     CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)])
+}
+
+private func discardOwnedMp3File(in descriptor: Int32, name: String, owner: Mp3FileIdentity) {
+    var entry = stat()
+    if fstatat(descriptor, name, &entry, AT_SYMLINK_NOFOLLOW) == 0,
+       entry.st_dev == owner.device, entry.st_ino == owner.inode {
+        _ = unlinkat(descriptor, name, 0)
+    }
 }

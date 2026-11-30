@@ -201,10 +201,16 @@ struct SourceRename {
         return source
     }
 
+    func hasOtherSource(containing file: URL, sourceID: Int64) throws -> Bool {
+        try otherSourcePaths(excluding: sourceID).contains { sameOrInside(file.path, $0) }
+    }
+
+    private func otherSourcePaths(excluding sourceID: Int64) throws -> [String] {
+        try database.select("SELECT path FROM sources WHERE id <> ?", [.integer(sourceID)]) { textColumn($0, 0) }
+    }
+
     private func checkOverlaps(source: Source, intent: RenameIntent) throws {
-        let paths = try database.select("SELECT path FROM sources WHERE id <> ?", [.integer(source.id)]) {
-            textColumn($0, 0)
-        }
+        let paths = try otherSourcePaths(excluding: source.id)
         let old = source.url.appendingPathComponent(intent.oldPath).path
         let new = source.url.appendingPathComponent(intent.newPath).path
         if paths.contains(where: { other in

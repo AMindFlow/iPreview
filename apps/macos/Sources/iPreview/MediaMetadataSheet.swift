@@ -113,7 +113,7 @@ struct MediaMetadataSheet: View {
         editError = nil
         defer { working = false }
         do {
-            if let saved = try await model.saveMp3Metadata(edit, media: media, title: title, artist: artist) {
+            if let saved = try await model.saveMp3Metadata(edit, title: title, artist: artist) {
                 backup = saved
             }
             self.edit = nil
