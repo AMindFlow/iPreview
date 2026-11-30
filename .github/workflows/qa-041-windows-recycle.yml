@@ -1,4 +1,4 @@
-name: QA 0.4.1 Windows recycle
+name: QA 0.4.1 Windows native APIs
 on:
   push:
     branches: [qa/041-windows-recycle]
@@ -11,3 +11,4 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: dotnet run --project .qa/windows-recycle/RecycleChecks.csproj -c Release
+      - run: dotnet run --project .qa/windows-metadata/MetadataChecks.csproj -c Release
