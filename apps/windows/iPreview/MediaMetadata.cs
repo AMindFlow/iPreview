@@ -50,7 +50,16 @@ internal sealed record MediaMetadata(uint Width, uint Height, TimeSpan Duration,
         {
             author = TextValue(music?.Artist);
         }
-        return new(0, 0, duration, TextValue(music?.Title), author);
+        var title = TextValue(music?.Title);
+        if ((title is null || author is null) && file.FileType.Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            using var stream = await file.OpenReadAsync().AsTask(token);
+            using var input = stream.AsStreamForRead();
+            var tags = await WaveInfo.ReadAsync(input, token);
+            title ??= tags.Title;
+            author ??= tags.Artist;
+        }
+        return new(0, 0, duration, title, author);
     }
 
     private static async Task<string?> ReadAuthorAsync(StorageFile file, CancellationToken token)
