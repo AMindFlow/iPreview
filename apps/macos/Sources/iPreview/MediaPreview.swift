@@ -134,7 +134,6 @@ struct MediaPreview: View {
     @ViewState private var closingThumbnail: PreviewThumbnail?
     @ViewState private var video = VideoPlayback()
     @ViewState private var videoLocked = false
-    @ViewState private var timelineKeyboardFocus = false
     @ViewState private var comic = false
     @ViewState private var coverSingle = true
     @ViewState private var comicTurnTarget: Int64?
@@ -147,10 +146,11 @@ struct MediaPreview: View {
     @ViewState private var resolvedRightPage: Int64?
     @FocusState private var focus: Focus?
 
-    private enum Focus: Hashable { case canvas, timeline }
+    private enum Focus: Hashable { case canvas }
     private static let keypadEnter = KeyEquivalent("\u{3}")
+    private static let backTab = KeyEquivalent("\u{19}")
     private static let previewKeys: Set<KeyEquivalent> = [
-        .escape, .space, .return, keypadEnter, .tab, .leftArrow, .rightArrow, .upArrow, .downArrow,
+        .escape, .space, .return, keypadEnter, .tab, backTab, .leftArrow, .rightArrow, .upArrow, .downArrow,
     ]
 
     private var media: Media { session.media }
@@ -389,7 +389,6 @@ struct MediaPreview: View {
         .task(id: media.id) {
             guard session.closingSelection == nil else { return }
             videoLocked = false
-            timelineKeyboardFocus = false
             if media.kind != .image {
                 slideState = .stopped
                 comic = false
@@ -453,21 +452,13 @@ struct MediaPreview: View {
                 guard focus == .canvas else { return .ignored }
                 if press.phase == .down { session.dismiss() }
             }
-        case .tab:
+        case .tab, Self.backTab:
             if media.kind == .image { return .ignored }
-            guard video.message == nil, video.duration > 0 else { return .handled }
-            if press.phase == .down {
-                focus = focus == .timeline ? .canvas : .timeline
-                timelineKeyboardFocus = focus == .timeline
-            }
+            if press.phase == .down { focus = .canvas }
         default:
             if videoLocked {
                 if press.key == .leftArrow { video.seek(video.elapsed - 15) }
                 if press.key == .rightArrow { video.seek(video.elapsed + 15) }
-            } else if focus == .timeline {
-                timelineKeyboardFocus = true
-                let backward = press.key == .leftArrow || press.key == .downArrow
-                video.seek(video.elapsed + (backward ? -0.25 : 0.25))
             } else if let destination = neighbor(toward: press.key) {
                 move(to: destination)
             }
@@ -614,9 +605,8 @@ struct MediaPreview: View {
 
             skipButton(seconds: 15, icon: "goforward.15", label: "前进 15 秒")
 
-            VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 12,
-                          showsKeyboardFocus: $timelineKeyboardFocus,
-                          keys: Self.previewKeys, handleKey: handleKey)
+            VideoTimeline(video: video, focus: $focus, control: .canvas, spacing: 12,
+                          showsKeyboardFocus: .constant(false), allowsKeyboardFocus: false)
                 .id(media.id)
 
             Button(action: toggleVideoLock) {
