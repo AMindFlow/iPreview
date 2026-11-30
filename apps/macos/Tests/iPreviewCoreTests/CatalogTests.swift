@@ -57,6 +57,8 @@ struct CatalogChecks {
         try await checkOrderingAndBatchReferenceRemoval()
         try await checkAlbumDeletion()
         try await checkSourceDeletion()
+        try await checkSourceMaintenance()
+        try await checkPartialSourceScan()
         try await checkSearch()
         try await checkSourceRename()
         try await checkReservedDirectoryName()
@@ -991,6 +993,80 @@ struct CatalogChecks {
         try await reopened.remove(mediaIDs: [memberIDs[0]], from: albumID)
         let removed = try await reopened.snapshot()
         try verify(removed.albums.first?.mediaIDs == [memberIDs[1]])
+    }
+
+    static func checkSourceMaintenance() async throws {
+        let fixtures = try Fixtures()
+        for path in ["Original/Album/keep.jpg", "Original/Album/missing.jpg", "Original/Album/.ignore.jpg",
+                     "Original/Album/notes.txt", "Target/Album/keep.jpg", "Target/Album/new.jpg", "Other/file.jpg"] {
+            try fixtures.file(path)
+        }
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let original = try SourceScanner.inspect(fixtures.directory("Original"), dataDirectory: fixtures.databaseDirectory)
+        let candidate = try required(original.candidates.first)
+        try verify(original.summary(for: candidate).ignoredCount == 2)
+        try await catalog.importSource(root: original.root, candidate: candidate, displayName: "  测试来源  ")
+        let other = try SourceScanner.inspect(fixtures.directory("Other"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: other.root, candidate: try required(other.candidates.first))
+        let before = try await catalog.snapshot()
+        let source = try required(before.sources.first { $0.name == "测试来源" })
+        let sourceItems = before.media.filter { $0.source.id == source.id }
+        let album = try await catalog.createAlbum(named: "保留顺序")
+        let orderedIDs = Array(sourceItems.reversed().map(\.id))
+        try await catalog.append(mediaIDs: orderedIDs, to: album)
+        try await catalog.setFavorite(true, for: SourceAlbumKey(sourceID: source.id, relativePath: "Album"))
+
+        try await expectAsyncError(ScanError.self) { _ = try await catalog.previewReconnect(source, to: other.root) }
+        let plan = try await catalog.previewReconnect(source, to: fixtures.directory("Target"))
+        try verify(plan.matchingCount == 1 && plan.missingPaths == ["Album/missing.jpg"])
+        _ = try await catalog.reconnect(plan)
+        let reconnected = try await catalog.snapshot()
+        let updated = try required(reconnected.sources.first { $0.id == source.id })
+        try verify(updated.name == source.name && updated.path == plan.directory.path && updated.layout == source.layout)
+        try verify(reconnected.albums.first?.mediaIDs == orderedIDs)
+        try verify(reconnected.media.first { $0.id == sourceItems.first?.id }?.existsInSource == true)
+        let organization = try await catalog.sourceAlbumOrganization(for: SourceAlbumKey(sourceID: source.id, relativePath: "Album"))
+        try verify(organization.favorite)
+        let cleanup = try await catalog.previewCleanup(updated)
+        try verify(cleanup.paths == ["Album/missing.jpg"] && cleanup.collectionReferences == 1)
+        try fixtures.file("Target/Album/missing.jpg")
+        try await expectAsyncError(SourceRenameError.self) { try await catalog.cleanMissing(cleanup) }
+        try FileManager.default.moveItem(at: fixtures.directory("Target/Album/missing.jpg"), to: fixtures.directory("Moved.jpg"))
+        try await catalog.cleanMissing(cleanup)
+        let cleaned = try await catalog.snapshot()
+        let keepID = try required(sourceItems.first).id
+        try verify(cleaned.albums.first?.mediaIDs == [keepID])
+        try verify(cleaned.media.filter { $0.source.id == updated.id }.map(\.name) == ["keep.jpg", "new.jpg"])
+        try verify(FileManager.default.fileExists(atPath: fixtures.directory("Original/Album/missing.jpg").path))
+    }
+
+    static func checkPartialSourceScan() async throws {
+        guard geteuid() != 0 else { return }
+        let fixtures = try Fixtures()
+        try fixtures.file("Source/Locked/keep.jpg")
+        try fixtures.file("Source/Readable/missing.jpg")
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: fixtures.databaseDirectory)
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let initial = try await catalog.snapshot()
+        let source = try required(initial.sources.first)
+        let lockedID = try required(initial.media.first { $0.name == "keep.jpg" }).id
+        let album = try await catalog.createAlbum(named: "保留引用", mediaID: lockedID)
+        let locked = source.url.appendingPathComponent("Locked")
+        try verify(chmod(locked.path, 0) == 0)
+        defer { _ = chmod(locked.path, S_IRWXU) }
+        try FileManager.default.moveItem(at: source.url.appendingPathComponent("Readable/missing.jpg"),
+                                         to: fixtures.directory("Missing.jpg"))
+        try fixtures.file("Source/Readable/new.jpg")
+        let scan = try SourceScanner.scan(source)
+        try verify(scan.summary.issues.map(\.path) == ["Locked"])
+        try await catalog.update(source: source, entries: scan.entries, issues: scan.summary.issues)
+        let indexed = try await catalog.snapshot()
+        try verify(indexed.media.first { $0.id == lockedID }?.existsInSource == true)
+        try verify(indexed.media.first { $0.name == "missing.jpg" }?.existsInSource == false)
+        try verify(indexed.media.first { $0.name == "new.jpg" }?.existsInSource == true)
+        try verify(indexed.albums.first { $0.id == album }?.mediaIDs == [lockedID])
+        try await expectAsyncError(ScanError.self) { try await catalog.previewCleanup(source) }
     }
 
     static func checkOrderingAndBatchReferenceRemoval() async throws {

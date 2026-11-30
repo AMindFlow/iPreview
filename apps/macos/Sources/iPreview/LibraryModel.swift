@@ -23,6 +23,7 @@ final class LibraryModel {
 
     @ObservationIgnored private var cachedScope: (page: LibraryPage, value: ContentScope)?
     @ObservationIgnored private var inspectionVersion: Int64?
+    @ObservationIgnored private var pendingSourceScans: [Int64: ContinuousClock.Instant] = [:]
     private let dataDirectory: URL
     private let isolatedCatalog: Bool
 
@@ -108,12 +109,13 @@ final class LibraryModel {
         self.inspection = nil
         guard let version = inspectionVersion else { return }
         inspectionVersion = nil
+        let summary = inspection.summary(for: candidate)
         let registered = await change { catalog in
             try await catalog.importSource(root: inspection.root, candidate: candidate,
-                                           expectedVersion: version, displayName: displayName)
+                                           expectedVersion: version, displayName: displayName, issues: summary.issues)
         }
         if registered, let source = snapshot.sources.first(where: { $0.path == inspection.root.path }) {
-            scanSummaries[source.id] = inspection.summary(for: candidate)
+            scanSummaries[source.id] = summary
         }
     }
 
@@ -127,7 +129,7 @@ final class LibraryModel {
                         try SourceScanner.scan(source)
                     }.value
                     try await catalog.update(source: source, entries: scan.entries, expectedVersion: version,
-                                             complete: scan.summary.issues.isEmpty)
+                                             issues: scan.summary.issues)
                     scanSummaries[source.id] = scan.summary
                 } catch ScanError.inaccessibleRoot {
                     try await catalog.markUnavailable(source: source, expectedVersion: version)
@@ -137,6 +139,102 @@ final class LibraryModel {
                 try await refresh(catalog, rebuildSearch: true)
                 throw SourceRenameError.staleScan
             }
+        }
+    }
+
+    func monitorSources(whenAllowed: () -> Bool) async {
+        var streams: [Int64: SourceDirectoryEvents] = [:]
+        var watchedRoots: [Int64: WatchedRoot] = [:]
+        let clock = ContinuousClock()
+        var nextRootCheck = clock.now
+        defer { streams.values.forEach { $0.close() } }
+        while !Task.isCancelled {
+            let sources = snapshot.sources
+            let knownIDs = Set(sources.map(\.id))
+            for id in streams.keys.filter({ !knownIDs.contains($0) }) {
+                streams.removeValue(forKey: id)?.close()
+            }
+            watchedRoots = watchedRoots.filter { knownIDs.contains($0.key) }
+            pendingSourceScans = pendingSourceScans.filter { knownIDs.contains($0.key) }
+            if clock.now >= nextRootCheck || sources.contains(where: { watchedRoots[$0.id]?.path != $0.path }) {
+                let statuses = await Task.detached(priority: .utility) {
+                    sources.map { ($0, SourceScanner.monitoringIdentity($0)) }
+                }.value
+                let latest = Dictionary(uniqueKeysWithValues: snapshot.sources.map { ($0.id, $0) })
+                for (source, identity) in statuses where latest[source.id] == source {
+                    let root = WatchedRoot(path: source.path, identity: identity)
+                    let previous = watchedRoots.updateValue(root, forKey: source.id)
+                    if previous != root {
+                        streams.removeValue(forKey: source.id)?.close()
+                        if identity != nil || source.isAvailable { pendingSourceScans[source.id] = clock.now }
+                    }
+                    if identity != nil && streams[source.id] == nil {
+                        streams[source.id] = SourceDirectoryEvents(path: source.path) { [weak self] in
+                            self?.pendingSourceScans[source.id] = clock.now + .milliseconds(350)
+                        }
+                        if streams[source.id] == nil {
+                            pendingSourceScans[source.id] = pendingSourceScans[source.id] ?? clock.now
+                        }
+                    }
+                }
+                nextRootCheck = clock.now + .seconds(2)
+            }
+            if whenAllowed(), !isWorking {
+                for source in snapshot.sources {
+                    guard let deadline = pendingSourceScans[source.id], clock.now >= deadline else { continue }
+                    pendingSourceScans.removeValue(forKey: source.id)
+                    await rescan(source)
+                    if !whenAllowed() { break }
+                }
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch is CancellationError {
+                break
+            } catch {
+                preconditionFailure("Unexpected source monitor wait error: \(error)")
+            }
+        }
+    }
+
+    private struct WatchedRoot: Equatable {
+        let path: String
+        let identity: String?
+    }
+
+    func prepareReconnect(_ source: Source, to directory: URL) async -> SourceReconnectPlan? {
+        guard let catalog, !isWorking else { return nil }
+        beginProtectedWork()
+        defer { endProtectedWork() }
+        do {
+            return try await catalog.previewReconnect(source, to: directory)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    func reconnect(_ plan: SourceReconnectPlan) async {
+        await change { catalog in
+            scanSummaries[plan.id] = try await catalog.reconnect(plan)
+        }
+    }
+
+    func prepareCleanup(_ source: Source) async -> SourceCleanupPlan? {
+        guard let catalog, !isWorking else { return nil }
+        beginProtectedWork()
+        defer { endProtectedWork() }
+        do {
+            return try await catalog.previewCleanup(source)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    func cleanMissing(_ plan: SourceCleanupPlan) async {
+        await change { catalog in
+            try await catalog.cleanMissing(plan)
         }
     }
 

@@ -7,6 +7,8 @@ struct SourceSwipeRow<Label: View>: View {
     let enabled: Bool
     let setRevealed: (Bool) -> Void
     let rescan: () -> Void
+    let reconnect: () -> Void
+    let cleanup: (() -> Void)?
     let delete: () -> Void
     @ViewBuilder let label: () -> Label
 
@@ -36,6 +38,10 @@ struct SourceSwipeRow<Label: View>: View {
             }
             .contextMenu {
                 Button("重新扫描", action: rescan).disabled(!enabled)
+                Button("重连媒体源…", action: reconnect).disabled(!enabled)
+                if let cleanup {
+                    Button("清理失效索引…", action: cleanup).disabled(!enabled)
+                }
                 Button("删除媒体源", role: .destructive, action: delete).disabled(!enabled)
             }
             .accessibilityAction(named: Text("重新扫描")) { if enabled { rescan() } }

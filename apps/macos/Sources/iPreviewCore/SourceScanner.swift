@@ -71,12 +71,16 @@ public enum ScanError: LocalizedError {
     case inaccessibleRoot(String)
     case noSupportedMedia
     case overlappingCatalog
+    case duplicateSource
+    case incomplete(path: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
         case .inaccessibleRoot(let name): "无法读取媒体源「\(name)」。请确认磁盘已连接并允许访问。"
         case .noSupportedMedia: "此目录未发现支持的媒体或专辑结构。"
         case .overlappingCatalog: "请选择应用数据目录之外的媒体目录。"
+        case .duplicateSource: "这个目录已登记为另一个媒体源。"
+        case .incomplete(let path, let reason): "未能完成扫描：\(path)。\(reason)"
         }
     }
 }
@@ -121,6 +125,35 @@ public enum SourceScanner {
         isReadableRoot(source.url)
     }
 
+    public static func monitoringIdentity(_ source: Source) -> String? {
+        try? rootIdentity(source.url)
+    }
+
+    static func rootIdentity(_ url: URL) throws -> String {
+        guard isReadableRoot(url) else { throw ScanError.inaccessibleRoot(url.lastPathComponent) }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard let volume = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber else {
+            throw ScanError.inaccessibleRoot(url.lastPathComponent)
+        }
+        return "\(volume):\(inode)"
+    }
+
+    static func confirmedMissing(_ path: String, in source: Source) throws -> Bool {
+        var url = source.url
+        for component in path.split(separator: "/", omittingEmptySubsequences: false) {
+            guard !component.isEmpty, component != ".", component != ".." else { throw FileError.unavailable }
+            url.appendPathComponent(String(component))
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else { return false }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func isReadableRoot(_ url: URL) -> Bool {
         guard let values = try? url.resourceValues(forKeys: keys) else { return false }
         return values.isDirectory == true && values.isSymbolicLink != true
@@ -139,7 +172,7 @@ public enum SourceScanner {
         }
     }
 
-    private static func validatedRoot(_ selected: URL, dataDirectory: URL) throws -> URL {
+    static func validatedRoot(_ selected: URL, dataDirectory: URL) throws -> URL {
         let root = selected.standardizedFileURL.resolvingSymlinksInPath()
         let dataPath = dataDirectory.standardizedFileURL.resolvingSymlinksInPath().path
         if dataPath == root.path || dataPath.hasPrefix(root.path == "/" ? "/" : root.path + "/")
@@ -155,18 +188,23 @@ public enum SourceScanner {
         var levels = Array(repeating: [ScanEntry](), count: maximumDepth + 1)
         var diagnostics = Diagnostics()
         var readings: [URL: Result<[(URL, URLResourceValues)], Error>] = [:]
-
-        func path(of url: URL) -> String {
-            url.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
-        }
+        var relativeDirectories = [root: ""]
 
         func read(_ directory: URL) throws -> [(URL, URLResourceValues)] {
             if let reading = readings[directory] { return try reading.get() }
+            let parent = relativeDirectories[directory]!
+            func path(of url: URL) -> String {
+                parent.isEmpty ? url.lastPathComponent : parent + "/" + url.lastPathComponent
+            }
             let reading = Result {
                 try children(of: directory, onEntry: { url, values in
                     let relativePath = path(of: url)
-                    if values.isDirectory == true && !isSkipped(url, values) { return }
-                    if values.isRegularFile == true, !isSkipped(url, values), MediaKind(extension: url.pathExtension) != nil {
+                    let skipped = isSkipped(url, values)
+                    if values.isDirectory == true && !skipped {
+                        relativeDirectories[url] = relativePath
+                        return
+                    }
+                    if values.isRegularFile == true, !skipped, MediaKind(extension: url.pathExtension) != nil {
                         diagnostics.observedMedia.insert(relativePath)
                     } else {
                         diagnostics.ignored.insert(relativePath)
@@ -177,7 +215,7 @@ public enum SourceScanner {
             }
             readings[directory] = reading
             if case .failure(let error) = reading {
-                diagnostics.failures[path(of: directory)] = error.localizedDescription
+                diagnostics.failures[parent] = error.localizedDescription
             }
             return try reading.get()
         }
