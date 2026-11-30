@@ -79,6 +79,7 @@ try
     CheckNativeVideoFormats(work);
     CheckAudioCatalogUpgrade(work);
     PortableLibraryChecks.Run(Path.Combine(work, "portable-library"));
+    await CheckSourceMaintenance(work);
     var creator = Path.Combine(work, "北京");
     var mixed = Path.Combine(work, "catalog");
     var flat = Path.Combine(work, "flat");
@@ -288,6 +289,103 @@ static void CheckNativeVideoFormats(string work)
         var results = MediaSearch.Find(library.Sources.Values, library.Media, new("clip." + extension, true), GlobalSearchScope.Files);
         Check(results.Single().Name == "clip." + extension.ToUpperInvariant(), "native video suffix filters exact results");
     }
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static async Task CheckSourceMaintenance(string work)
+{
+    var original = Path.Combine(work, "maintenance-original");
+    var replacement = Path.Combine(work, "maintenance-replacement");
+    var occupied = Path.Combine(work, "maintenance-occupied");
+    AddFile(original, "Album/Keep.jpg");
+    AddFile(original, "Album/Missing.jpg");
+    AddFile(original, "Unreadable/Held.jpg");
+    AddFile(replacement, "Album/Keep.jpg");
+    AddFile(replacement, "Album/New.jpg");
+    AddFile(occupied, "Occupied.jpg");
+
+    using var catalog = new Catalog(Path.Combine(work, "maintenance-index"));
+    var id = catalog.Import(original, Layout.Creator, MediaFiles.Scan(original, Layout.Creator), displayName: "原始媒体");
+    catalog.Import(occupied, Layout.Flat, MediaFiles.Scan(occupied, Layout.Flat));
+    var before = catalog.Read().Media.Where(item => item.Source.Id == id).ToDictionary(item => item.RelativePath);
+    var collection = catalog.CreateAlbum("测试合集");
+    var organized = new SourceAlbumKey(id, "Album");
+    catalog.AppendToAlbum(collection, [before["Album/Missing.jpg"].Id, before["Album/Keep.jpg"].Id]);
+    catalog.SetFavorite(true, organized);
+    catalog.ReplaceCover([before["Album/Missing.jpg"].Id], organized);
+
+    catalog.Rescan(id, [new ScannedMedia("Album/Keep.jpg", MediaKind.Image)],
+        issues: [new SourceScanIssue("Unreadable", "fixture access denied")]);
+    var partial = catalog.Read().Media.Where(item => item.Source.Id == id).ToDictionary(item => item.RelativePath);
+    Check(!partial["Album/Missing.jpg"].Present && partial["Unreadable/Held.jpg"].Present &&
+        partial["Unreadable/Held.jpg"].Id == before["Unreadable/Held.jpg"].Id,
+        "partial source scan preserves prior availability under the failed subtree");
+
+    var offlinePath = original + "-offline";
+    Directory.Move(original, offlinePath);
+    catalog.Rescan(id, null);
+    var offline = catalog.Read().Sources[id];
+    try
+    {
+        await catalog.PreviewReconnectAsync(offline, occupied, CancellationToken.None);
+        throw new Exception("accepted a root registered to a different source");
+    }
+    catch (InvalidOperationException) { }
+
+    var reconnect = await catalog.PreviewReconnectAsync(offline, replacement, CancellationToken.None);
+    Check(reconnect.MatchingCount == 1 && reconnect.MissingPaths.SequenceEqual(["Album/Missing.jpg", "Unreadable/Held.jpg"]) &&
+        catalog.Read().Sources[id] == offline, "preview shows missing paths without updating the source");
+    await catalog.ReconnectAsync(reconnect, CancellationToken.None);
+    var reconnected = catalog.Read();
+    var source = reconnected.Sources[id];
+    Check(source is { Name: "原始媒体", Available: true } && source.Path == replacement && source.Layout == Layout.Creator &&
+        reconnected.Media.Single(item => item.Id == before["Album/Keep.jpg"].Id).Present &&
+        reconnected.AlbumMembers[collection].Select(item => item.Id).SequenceEqual(
+            [before["Album/Missing.jpg"].Id, before["Album/Keep.jpg"].Id]) &&
+        catalog.ReadSourceAlbumOrganization(organized).Favorite,
+        "reattach keeps the source identity, matching IDs, collection order, and source album organization");
+
+    var locked = Directory.CreateDirectory(Path.Combine(replacement, "Unreadable"));
+    using var identity = WindowsIdentity.GetCurrent();
+    var restricted = locked.GetAccessControl();
+    var denyListing = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+    restricted.AddAccessRule(denyListing);
+    locked.SetAccessControl(restricted);
+    try
+    {
+        await catalog.PreviewCleanupAsync(source, CancellationToken.None);
+        throw new Exception("offered cleanup after a partial source scan");
+    }
+    catch (IOException) { }
+    finally
+    {
+        restricted.RemoveAccessRuleSpecific(denyListing);
+        locked.SetAccessControl(restricted);
+    }
+
+    var plan = await catalog.PreviewCleanupAsync(source, CancellationToken.None);
+    Check(plan.Paths.SequenceEqual(reconnect.MissingPaths) && plan.CollectionReferences == 1 && plan.CoverReferences == 1,
+        "cleanup reports the exact source paths and affected references");
+    AddFile(replacement, "Album/Missing.jpg");
+    try
+    {
+        await catalog.CleanMissingAsync(plan, CancellationToken.None);
+        throw new Exception("cleaned an index entry whose source file reappeared");
+    }
+    catch (SourceMaintenanceChangedException) { }
+
+    var cleaned = await catalog.PreviewCleanupAsync(source, CancellationToken.None);
+    Check(cleaned.Paths.SequenceEqual(["Unreadable/Held.jpg"]), "reappearance prevents a path from being cleaned");
+    await catalog.CleanMissingAsync(cleaned, CancellationToken.None);
+    Check(!catalog.Read().Media.Any(item => item.Id == before["Unreadable/Held.jpg"].Id) &&
+        catalog.Read().AlbumMembers[collection].Count == 2 && File.Exists(Path.Combine(offlinePath, "Unreadable", "Held.jpg")) &&
+        File.Exists(Path.Combine(replacement, "Album", "Missing.jpg")), "cleanup only removes confirmed missing index records");
+
+    File.Delete(Path.Combine(replacement, "Album", "Missing.jpg"));
+    await catalog.CleanMissingAsync(await catalog.PreviewCleanupAsync(source, CancellationToken.None), CancellationToken.None);
+    Check(catalog.Read().AlbumMembers[collection].Single().Id == before["Album/Keep.jpg"].Id &&
+        catalog.ReadSourceAlbumOrganization(organized).ConfiguredCoverIds.Count == 0 &&
+        File.Exists(Path.Combine(offlinePath, "Album", "Missing.jpg")), "cleanup removes only the listed collection and cover references");
 }
 
 static void AddFile(string folder, string relative)

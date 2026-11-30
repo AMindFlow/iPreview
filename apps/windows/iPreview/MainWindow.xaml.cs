@@ -11,7 +11,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
-using Windows.Storage.Pickers;
+using Windows.Storage.FileProperties;
 using Windows.System;
 
 namespace IPreview;
@@ -107,6 +107,7 @@ public sealed partial class MainWindow : Window
             EndMusicSession();
             StopVideo();
             FinishLibraryBackup();
+            StopSourceMonitoring();
             catalog?.Dispose();
         };
     }
@@ -124,6 +125,7 @@ public sealed partial class MainWindow : Window
             var dataDirectory = isolated ?? Path.Combine(localAppData, "iPreview");
             catalog = new Catalog(dataDirectory);
             Reload();
+            StartSourceMonitoring();
             LibraryHomeButton.Focus(FocusState.Programmatic);
             if (catalog.RenameRecoveryNotice is { } warning)
                 ShowNotice("有待恢复的重命名", warning, InfoBarSeverity.Warning);
@@ -160,6 +162,7 @@ public sealed partial class MainWindow : Window
         sourceAlbumIndex = Database.ReadSourceAlbumIndex();
         sourceAlbumKeys = media.Where(item => item.Present).Select(SourceAlbumKey.FromMedia).ToHashSet();
         videoWorks = snapshot.VideoWorks;
+        SyncSourceWatches();
 
         RevealSourceActions(null);
         AlbumNavigation.ItemsSource = albums.Select(album => new Navigation(album.Name, Album: album.Id,
@@ -451,15 +454,12 @@ public sealed partial class MainWindow : Window
         SetBusy(true);
         try
         {
-            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
-            picker.FileTypeFilter.Add("*");
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is null)
+            var directory = await PickSourceDirectoryAsync();
+            if (directory is null)
                 return;
-            Database.CheckSourcePath(folder.Path);
+            Database.CheckSourcePath(directory);
             var scanVersion = Database.DataVersion;
-            var summary = await Task.Run(() => MediaFiles.Probe(folder.Path));
+            var summary = await Task.Run(() => MediaFiles.Probe(directory));
             if (summary.Options.Count == 0)
             {
                 ShowNotice("未找到支持的媒体", "请选择媒体所在目录，或包含创作者与专辑的文件夹。", InfoBarSeverity.Warning);
@@ -505,7 +505,8 @@ public sealed partial class MainWindow : Window
 
             if (result == ContentDialogResult.Primary)
             {
-                var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion, displayName.Text);
+                var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion,
+                    displayName.Text, summary.Summaries[layout].Issues);
                 current = new Navigation(MediaFiles.FolderName(summary.Path), Source: imported);
                 scanSummaries[imported] = summary.Summaries[layout];
                 Notice.IsOpen = false;
@@ -536,6 +537,7 @@ public sealed partial class MainWindow : Window
         if (busy || catalog is null)
             return;
         SetBusy(true);
+        var token = sourceMonitorLifetime.Token;
         try
         {
             var offline = new List<string>();
@@ -547,21 +549,12 @@ public sealed partial class MainWindow : Window
                     pending.Add(source.Name);
                     continue;
                 }
-                SourceScan? scan = null;
                 var scanVersion = libraryDataVersion;
-                try
-                {
-                    scan = await Task.Run(() => MediaFiles.ScanSource(source.Path, source.Layout));
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
+                var scan = await ReadSourceScanAsync(source, token);
+                token.ThrowIfCancellationRequested();
+                if (scan is null)
                     offline.Add(source.Name);
-                }
-                Database.Rescan(source.Id, scan?.Entries, scanVersion, scan?.Summary.Issues.Count == 0);
-                if (scan is not null)
-                    scanSummaries[source.Id] = scan.Summary;
-                else
-                    scanSummaries.Remove(source.Id);
+                ApplySourceScan(source, scan, scanVersion);
             }
             if (pending.Count > 0)
             {
@@ -576,6 +569,7 @@ public sealed partial class MainWindow : Window
                 ShowNotice("部分媒体源不可用", string.Join("、", offline), InfoBarSeverity.Warning);
             Reload(Selection?.Media.Id);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (InvalidOperationException error)
         {
             if (libraryDataVersion != Database.DataVersion)
@@ -584,12 +578,15 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            SetBusy(false);
+            if (!token.IsCancellationRequested)
+                SetBusy(false);
         }
     }
 
     private void SetBusy(bool value)
     {
+        if (value)
+            sourceOperationRevision++;
         busy = value;
         AddSourceButton.IsEnabled = !value && catalog is not null;
         SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
