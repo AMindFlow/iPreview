@@ -115,19 +115,23 @@ struct PhotoCanvas: View {
     var poster: CGImage?
     var alignment: Alignment = .center
     var onResolved: ((Int64) -> Void)?
+    var onAspectChange: ((CGFloat?) -> Void)?
     @ViewState private var loadedID: Int64?
     @ViewState private var photo: PreviewPhoto?
     @ViewState private var failure: PreviewPhoto?
 
+    private var displayedPhoto: PreviewPhoto? {
+        if loadedID == media.id, let failure { return failure }
+        if loadedID != media.id, let poster { return .still(poster) }
+        return photo
+    }
+
     var body: some View {
+        let displayed = displayedPhoto
         GeometryReader { geometry in
             Group {
-                if loadedID == media.id, let failure {
-                    failure.view(alignment: alignment)
-                } else if loadedID != media.id, let poster {
-                    PreviewPhoto.still(poster).view(alignment: alignment)
-                } else if let photo {
-                    photo.view(alignment: alignment)
+                if let displayed {
+                    displayed.view(alignment: alignment)
                 } else {
                     ProgressView()
                         .controlSize(.small)
@@ -136,6 +140,7 @@ struct PhotoCanvas: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: alignment)
         }
+        .onChange(of: displayed?.aspectRatio, initial: true) { _, aspect in onAspectChange?(aspect) }
         .task(id: media.id) {
             let id = media.id
             let result = await PreviewPhoto.load(media)

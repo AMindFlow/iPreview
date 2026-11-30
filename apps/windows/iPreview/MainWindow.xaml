@@ -1502,15 +1502,17 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition x:Name="PreviewRightRail" Width="44" />
                                 </Grid.ColumnDefinitions>
-                                <Image x:Name="NeighborTop" Grid.Column="1" Width="72" Height="28" Opacity=".20" Stretch="UniformToFill" />
-                                <Image x:Name="NeighborLeft" Grid.Row="1" Width="32" Height="72" Opacity=".20" Stretch="UniformToFill" />
-                                <Image x:Name="NeighborRight" Grid.Row="1" Grid.Column="2" Width="32" Height="72"
-                                       Opacity=".20" Stretch="UniformToFill" />
-                                <Image x:Name="NeighborBottom" Grid.Row="2" Grid.Column="1" Width="72" Height="28"
-                                       Opacity=".20" Stretch="UniformToFill" />
-                                <Border x:Name="PreviewStage" Grid.Row="1" Grid.Column="1"
-                                        Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="8">
+                                <Canvas x:Name="PreviewNeighborLayer" Grid.RowSpan="3" Grid.ColumnSpan="3" IsHitTestVisible="False"
+                                        AutomationProperties.AccessibilityView="Raw">
+                                    <Image x:Name="NeighborTop" Stretch="UniformToFill" />
+                                    <Image x:Name="NeighborLeft" Stretch="UniformToFill" />
+                                    <Image x:Name="NeighborRight" Stretch="UniformToFill" />
+                                    <Image x:Name="NeighborBottom" Stretch="UniformToFill" />
+                                </Canvas>
+                                <Border x:Name="PreviewStage" Grid.Row="1" Grid.Column="1" CornerRadius="8" Background="Transparent">
                                     <Grid>
+                                        <Border x:Name="PreviewStageSurface" Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                                CornerRadius="8" IsHitTestVisible="False" />
                                         <Image x:Name="MainImage" Stretch="Uniform" />
                                         <Grid x:Name="ComicPages" Visibility="Collapsed">
                                             <Grid.ColumnDefinitions>

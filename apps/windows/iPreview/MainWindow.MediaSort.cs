@@ -10,7 +10,6 @@ public sealed partial class MainWindow
     private readonly MediaSortSession browserSort = new();
     private readonly MediaSortSession previewSort = new();
     private List<Tile> originalPreviewTiles = [];
-    private int previewNeighborGeneration;
 
     private void InitializeMediaSort()
     {
@@ -73,19 +72,5 @@ public sealed partial class MainWindow
         }
         if (!previewVideoLocked)
             PreviewCanvas.Focus(FocusState.Programmatic);
-    }
-
-    private void RefreshPreviewNeighbors()
-    {
-        var generation = ++previewNeighborGeneration;
-        if (ComicReadingActive || musicPreview is not null)
-        {
-            NeighborLeft.Source = NeighborRight.Source = NeighborTop.Source = NeighborBottom.Source = null;
-            return;
-        }
-        LoadNeighbor(NeighborLeft, BrowseDirection.Left, generation);
-        LoadNeighbor(NeighborRight, BrowseDirection.Right, generation);
-        LoadNeighbor(NeighborTop, BrowseDirection.Up, generation);
-        LoadNeighbor(NeighborBottom, BrowseDirection.Down, generation);
     }
 }
