@@ -174,11 +174,6 @@ struct SourceRename {
         }
     }
 
-    static func mediaIdentity(at url: URL) throws -> String? {
-        let parent = try RenameParent(root: url.deletingLastPathComponent().path, components: [])
-        return try parent.exactIdentity(of: url.lastPathComponent, directory: false)
-    }
-
     private func pending() throws -> RenameIntent? {
         try database.select(pendingSQL) { row in
             RenameIntent(sourceID: sqlite3_column_int64(row, 0), oldPath: textColumn(row, 1),
