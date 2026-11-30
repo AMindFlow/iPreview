@@ -575,7 +575,8 @@ struct MediaPreview: View {
     @ViewBuilder
     private func neighborThumbnail(toward key: KeyEquivalent, width: CGFloat, height: CGFloat) -> some View {
         if let position = neighbor(toward: key) {
-            MediaThumbnail(media: session.items[position])
+            let neighbor = session.items[position]
+            PreviewNeighborThumbnail(media: neighbor, poster: thumbnail(neighbor.id)?.image)
                 .frame(width: width, height: height)
                 .clipShape(.rect(cornerRadius: 12))
         }
@@ -633,6 +634,45 @@ struct MediaPreview: View {
         .disabled(video.duration <= 0)
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+private struct PreviewNeighborThumbnail: View {
+    private struct Load: Equatable {
+        let media: Media
+        let poster: CGImage?
+    }
+
+    let media: Media
+    let poster: CGImage?
+    @ViewState private var displayedImage: CGImage?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let image = poster ?? displayedImage {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        }
+        .task(id: Load(media: media, poster: poster)) {
+            guard !Task.isCancelled else { return }
+            if let poster {
+                displayedImage = poster
+                return
+            }
+            let load = Task.detached(priority: .utility) { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                return await MediaImages.thumbnail(for: media)
+            }
+            let image = await withTaskCancellationHandler {
+                await load.value
+            } onCancel: {
+                load.cancel()
+            }
+            if !Task.isCancelled { displayedImage = image }
+        }
     }
 }
 
