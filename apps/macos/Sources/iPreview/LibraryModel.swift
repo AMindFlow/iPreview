@@ -188,6 +188,22 @@ final class LibraryModel {
         return path
     }
 
+    func prepareMediaTrash(_ media: Media) async -> SourceMediaTrashTarget? {
+        guard let catalog, !isWorking else { return nil }
+        do {
+            return try await catalog.prepareMediaTrash(media)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    func trashMedia(_ target: SourceMediaTrashTarget) async {
+        await change { catalog in
+            _ = try await catalog.trashMedia(target)
+        }
+    }
+
     @discardableResult
     func add(mediaIDs: [Int64], to albumID: Int64) async -> Bool {
         await change(rebuildSearch: false) { catalog in
