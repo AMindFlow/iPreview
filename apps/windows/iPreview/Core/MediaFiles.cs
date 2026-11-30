@@ -26,7 +26,39 @@ internal sealed record ScannedMedia(string RelativePath, MediaKind Kind, VideoWo
     public bool IsImage => Kind == MediaKind.Image;
     public bool IsVideo => Kind == MediaKind.Video;
 }
-internal sealed record ImportSummary(string Path, IReadOnlyDictionary<Layout, List<ScannedMedia>> Options);
+internal sealed record SourceScanIssue(string Path, string Reason);
+internal sealed record SourceScanSummary(int IgnoredCount, IReadOnlyList<SourceScanIssue> Issues);
+internal sealed record SourceScan(List<ScannedMedia> Entries, SourceScanSummary Summary);
+internal sealed record ImportSummary(string Path, IReadOnlyDictionary<Layout, List<ScannedMedia>> Options,
+    IReadOnlyDictionary<Layout, SourceScanSummary> Summaries);
+
+internal sealed class SourceScanDiagnostics(string root)
+{
+    private readonly HashSet<string> ignored = new(StringComparer.Ordinal);
+    private readonly HashSet<string> observedMedia = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> failures = new(StringComparer.Ordinal);
+
+    public void Observe(FileSystemInfo item, FileAttributes attributes, bool skipped)
+    {
+        var path = RelativePath(item.FullName);
+        if (skipped || ((attributes & FileAttributes.Directory) == 0 &&
+            !MediaFiles.IsSupportedExtension(item.Extension)))
+            ignored.Add(path);
+        else if ((attributes & FileAttributes.Directory) == 0)
+            observedMedia.Add(path);
+    }
+
+    public void Report(string path, Exception error) => failures[RelativePath(path)] = error.Message;
+
+    public SourceScanSummary Summarize(IEnumerable<ScannedMedia> entries)
+    {
+        var excludedMedia = observedMedia.Except(entries.Select(entry => entry.RelativePath), StringComparer.Ordinal);
+        return new(ignored.Union(excludedMedia, StringComparer.Ordinal).Count(), failures.OrderBy(item => item.Key)
+            .Select(item => new SourceScanIssue(item.Key, item.Value)).ToArray());
+    }
+
+    private string RelativePath(string path) => Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
+}
 
 internal static class MediaFiles
 {
@@ -40,7 +72,8 @@ internal static class MediaFiles
     public static ImportSummary Probe(string path)
     {
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        var directories = ReadDirectoryTree(path);
+        var diagnostics = new SourceScanDiagnostics(path);
+        var directories = ReadDirectoryTree(path, diagnostics);
         var options = new Dictionary<Layout, List<ScannedMedia>>();
         foreach (var layout in new[] { Layout.Creator, Layout.MultiCreator })
         {
@@ -50,7 +83,7 @@ internal static class MediaFiles
         }
         if (options.Count == 0 && directories[Layout.Flat].Count != 0)
             options.Add(Layout.Flat, directories[Layout.Flat]);
-        return new(path, options);
+        return new(path, options, options.ToDictionary(item => item.Key, item => diagnostics.Summarize(item.Value)));
     }
 
     public static VideoWorkRecognition ProbeVideoWork(string path)
@@ -61,13 +94,17 @@ internal static class MediaFiles
         return ProbeVideoWork(path, children, ReadFiles(path, children), out _);
     }
 
-    public static List<ScannedMedia> Scan(string root, Layout layout)
+    public static List<ScannedMedia> Scan(string root, Layout layout) => ScanSource(root, layout).Entries;
+
+    public static SourceScan ScanSource(string root, Layout layout)
     {
-        var directories = ReadDirectoryTree(root, (int)layout, retainingLayoutDepth: true);
+        var diagnostics = new SourceScanDiagnostics(root);
+        var directories = ReadDirectoryTree(root, diagnostics, (int)layout, retainingLayoutDepth: true);
         var workEntries = directories.Values.SelectMany(level => level)
             .Where(item => item.VideoWork is not null).ToList();
         var workPaths = workEntries.Select(item => item.RelativePath).ToHashSet(StringComparer.Ordinal);
-        return directories[layout].Where(item => !workPaths.Contains(item.RelativePath)).Concat(workEntries).ToList();
+        var entries = directories[layout].Where(item => !workPaths.Contains(item.RelativePath)).Concat(workEntries).ToList();
+        return new(entries, diagnostics.Summarize(entries));
     }
 
     public static bool IsLocalRootAvailable(string path)
@@ -114,22 +151,40 @@ internal static class MediaFiles
     }
 
     private static Dictionary<Layout, List<ScannedMedia>> ReadDirectoryTree(
-        string path, int maximumDepth = 2, bool retainingLayoutDepth = false)
+        string path, SourceScanDiagnostics diagnostics, int maximumDepth = 2, bool retainingLayoutDepth = false)
     {
         EnsureReadableLocalRoot(path);
         var files = Enum.GetValues<Layout>().ToDictionary(layout => layout, _ => new List<ScannedMedia>());
-        Scan(path, path, 0, recognizeWorks: true);
+        var listings = new Dictionary<string, FileSystemInfo[]?>(StringComparer.Ordinal);
+        Scan(path, path, ReadChildren(path, diagnostics), 0, recognizeWorks: true);
         return files;
 
-        void Scan(string root, string directory, int depth, bool recognizeWorks)
+        FileSystemInfo[]? ReadSubtree(string directory)
         {
-            var children = ReadChildren(directory);
+            if (listings.TryGetValue(directory, out var cached))
+                return cached;
+            FileSystemInfo[]? children;
+            try
+            {
+                children = ReadChildren(directory, diagnostics);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                diagnostics.Report(directory, error);
+                children = null;
+            }
+            listings.Add(directory, children);
+            return children;
+        }
+
+        void Scan(string root, string directory, FileSystemInfo[] children, int depth, bool recognizeWorks)
+        {
             var direct = ReadFiles(directory, children);
             var prefix = depth == 0 ? "" : RelativePath(root, directory) + "/";
             var level = files[(Layout)depth];
             ScannedMedia Scoped(ScannedMedia item) => item with { RelativePath = prefix + item.RelativePath };
             if (recognizeWorks &&
-                ProbeVideoWork(directory, children, direct, out var workMedia) is VideoWorkRecognition.Recognized(var work))
+                ProbeVideoWork(directory, children, direct, out var workMedia, ReadSubtree) is VideoWorkRecognition.Recognized(var work))
             {
                 var tagged = work.IndexEntries(prefix);
                 var included = tagged.Select(item => item.RelativePath).ToHashSet(StringComparer.Ordinal);
@@ -151,24 +206,33 @@ internal static class MediaFiles
 
             if (depth < maximumDepth)
                 foreach (var child in children.OfType<DirectoryInfo>())
-                    Scan(root, child.FullName, depth + 1, recognizeWorks);
+                    if (ReadSubtree(child.FullName) is { } descendants)
+                        Scan(root, child.FullName, descendants, depth + 1, recognizeWorks);
         }
     }
 
     private static VideoWorkRecognition ProbeVideoWork(
-        string root, FileSystemInfo[] children, ScannedMedia[] direct, out List<ScannedMedia> files)
+        string root, FileSystemInfo[] children, ScannedMedia[] direct, out List<ScannedMedia> files,
+        Func<string, FileSystemInfo[]?>? readSubtree = null)
     {
+        readSubtree ??= directory => ReadChildren(directory);
         files = direct.ToList();
         try
         {
-            var folders = children.OfType<DirectoryInfo>().Select(folder => ReadChildren(folder.FullName)).ToArray();
+            var folders = children.OfType<DirectoryInfo>().Select(folder => readSubtree(folder.FullName)).ToArray();
+            if (folders.Any(folder => folder is null))
+                return new VideoWorkRecognition.Unrecognized();
             foreach (var folder in folders)
-                files.AddRange(ReadFiles(root, folder));
+                files.AddRange(ReadFiles(root, folder!));
             if (!files.Any(media => media.IsVideo))
                 return new VideoWorkRecognition.Unrecognized();
 
-            foreach (var folder in folders.SelectMany(items => items.OfType<DirectoryInfo>()))
-                files.AddRange(ReadFiles(root, ReadChildren(folder.FullName)));
+            foreach (var folder in folders.SelectMany(items => items!.OfType<DirectoryInfo>()))
+            {
+                if (readSubtree(folder.FullName) is not { } descendants)
+                    return new VideoWorkRecognition.Unrecognized();
+                files.AddRange(ReadFiles(root, descendants));
+            }
             return VideoWork.Recognize(root, files);
         }
         catch (UnauthorizedAccessException)
@@ -178,8 +242,28 @@ internal static class MediaFiles
         }
     }
 
-    private static FileSystemInfo[] ReadChildren(string path) => new DirectoryInfo(path).EnumerateFileSystemInfos()
-        .Where(item => !IsSkipped(item.Name, item.Attributes)).ToArray();
+    private static FileSystemInfo[] ReadChildren(string path, SourceScanDiagnostics? diagnostics = null)
+    {
+        var children = new List<FileSystemInfo>();
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("重解析点不可扫描。");
+        foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos())
+        {
+            try
+            {
+                var attributes = item.Attributes;
+                var skipped = IsSkipped(item.Name, attributes);
+                diagnostics?.Observe(item, attributes, skipped);
+                if (!skipped)
+                    children.Add(item);
+            }
+            catch (Exception error) when (diagnostics is not null && error is IOException or UnauthorizedAccessException)
+            {
+                diagnostics.Report(item.FullName, error);
+            }
+        }
+        return children.ToArray();
+    }
 
     private static ScannedMedia[] ReadFiles(string root, FileSystemInfo[] items) => items.OfType<FileInfo>()
         .Select(item => KindForExtension(item.Extension) is { } kind

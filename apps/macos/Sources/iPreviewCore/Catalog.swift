@@ -206,12 +206,12 @@ public actor Catalog {
         }
     }
 
-    public func update(source: Source, entries: [ScanEntry], expectedVersion: Int64? = nil) throws {
+    public func update(source: Source, entries: [ScanEntry], expectedVersion: Int64? = nil, complete: Bool = true) throws {
         try database.transaction {
             try validateScan(expectedVersion)
             try SourceRename(database: database).blockScan(sourceID: source.id)
             try database.execute("UPDATE sources SET available = 1 WHERE id = ?", [.integer(source.id)])
-            try replaceMedia(sourceID: source.id, entries: entries)
+            try replaceMedia(sourceID: source.id, entries: entries, complete: complete)
         }
     }
 
@@ -328,7 +328,7 @@ public actor Catalog {
         }
     }
 
-    private func replaceMedia(sourceID: Int64, entries: [ScanEntry]) throws {
+    private func replaceMedia(sourceID: Int64, entries: [ScanEntry], complete: Bool = true) throws {
         let source = SQLiteValue.integer(sourceID)
         try database.execute("UPDATE media SET available = 0 WHERE source_id = ?", [source])
         try database.repeated("""
@@ -336,7 +336,7 @@ public actor Catalog {
             SELECT last_id + 1, ?, ?, ? FROM catalog_identity_sequence WHERE entity = 'media'
             ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1
             """, bindings: entries.map { [source, .text($0.relativePath), .text($0.kind.rawValue)] })
-        try VideoWorkIndex.replace(in: database, source: source, entries: entries)
+        if complete { try VideoWorkIndex.replace(in: database, source: source, entries: entries) }
     }
 
     private func validatedAlbumName(_ name: String) throws -> String {

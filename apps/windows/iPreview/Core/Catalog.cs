@@ -211,7 +211,7 @@ internal sealed partial class Catalog : IDisposable
         return id;
     }
 
-    public void Rescan(long source, List<ScannedMedia>? files, long? scanVersion = null)
+    public void Rescan(long source, List<ScannedMedia>? files, long? scanVersion = null, bool complete = true)
     {
         database.InTransaction(() =>
         {
@@ -221,7 +221,7 @@ internal sealed partial class Catalog : IDisposable
             if (files is null)
                 database.Execute("UPDATE sources SET available = 0 WHERE id = ?;", source);
             else
-                ReplaceScan(source, files);
+                ReplaceScan(source, files, complete);
         });
     }
 
@@ -231,7 +231,7 @@ internal sealed partial class Catalog : IDisposable
             throw new InvalidOperationException("另一个 iPreview 窗口在扫描期间修改了媒体库，请重试。");
     }
 
-    private void ReplaceScan(long source, List<ScannedMedia> files)
+    private void ReplaceScan(long source, List<ScannedMedia> files, bool complete = true)
     {
         database.Execute("UPDATE sources SET available = 1 WHERE id = ?;", source);
         database.Execute("UPDATE media SET available = 0 WHERE source_id = ?;", source);
@@ -243,7 +243,8 @@ internal sealed partial class Catalog : IDisposable
                 ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1;
                 """, source, file.RelativePath, MediaFiles.StoreKind(file.Kind));
         }
-        ReplaceVideoWorks(source, files);
+        if (complete)
+            ReplaceVideoWorks(source, files);
     }
 
     public long CreateAlbum(string name, long? media = null)

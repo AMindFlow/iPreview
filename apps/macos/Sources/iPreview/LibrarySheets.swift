@@ -32,6 +32,9 @@ struct ImportSheet: View {
             } else if let candidate = inspection.candidates.first {
                 Label(summary(candidate), systemImage: "folder")
             }
+            if let candidate = inspection.candidates.first(where: { $0.layout == layout }) {
+                SourceScanSummaryView(summary: inspection.summary(for: candidate))
+            }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
@@ -57,6 +60,29 @@ struct ImportSheet: View {
             return "视频作品 · \(candidate.entries.count) 项"
         }
         return "\(candidate.layout.title) · \(candidate.albumCount) 个专辑，\(candidate.entries.count) 项"
+    }
+}
+
+struct SourceScanSummaryView: View {
+    let summary: SourceScanSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("忽略 \(summary.ignoredCount) 项，扫描问题 \(summary.issues.count) 项")
+            if !summary.issues.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(summary.issues) { issue in
+                            Text("\(issue.path)：\(issue.reason)")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
     }
 }
 
