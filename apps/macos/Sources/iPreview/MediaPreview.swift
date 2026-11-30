@@ -247,12 +247,15 @@ struct MediaPreview: View {
             let showChrome = expanded && !session.hidesImageControls
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
-            let photoBounds: CGRect? = if media.kind == .image,
-                                         let aspect = displayedThumbnail?.aspectRatio ?? displayedPhotoAspect {
-                previewMediaBounds(in: destination, aspectRatio: aspect)
+            let photoAspect = displayedThumbnail?.aspectRatio ?? displayedPhotoAspect
+            let photoLayout: PreviewPhotoLayout? = if spread == nil, media.kind == .image, let photoAspect {
+                PreviewPhotoLayout(viewport: size, photo: previewMediaBounds(in: destination, aspectRatio: photoAspect),
+                                   left: neighbor(toward: .leftArrow) != nil, right: neighbor(toward: .rightArrow) != nil,
+                                   top: neighbor(toward: .upArrow) != nil, bottom: neighbor(toward: .downArrow) != nil)
             } else {
                 nil
             }
+            let stageAspect = photoLayout == nil ? displayedThumbnail?.aspectRatio : photoAspect
             ZStack {
                 Color.clear
                     .contentShape(Rectangle())
@@ -264,11 +267,12 @@ struct MediaPreview: View {
                     .opacity(expanded ? 1 : 0)
                     .allowsHitTesting(false)
                 if spread == nil {
-                    neighbors(in: size, around: photoBounds)
+                    neighbors(in: size, layout: photoLayout)
                         .opacity(expanded ? 1 : 0)
                 }
-                PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source, destination: destination,
-                             aspectRatio: spread == nil ? displayedThumbnail?.aspectRatio : nil) {
+                PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source,
+                             destination: photoLayout?.photo ?? destination,
+                             aspectRatio: spread == nil ? stageAspect : nil) {
                     if let spread, let target = comicTarget(startingAt: session.index) {
                         ComicPhotoSpread(target: target,
                                          previous: spread.previous.flatMap(comicTarget(startingAt:)),
@@ -560,22 +564,19 @@ struct MediaPreview: View {
         session.index = index
     }
 
-    private func neighbors(in size: CGSize, around photo: CGRect?) -> some View {
-        let sideWidth = photo.map { _ in min(140, size.width * 0.18) } ?? size.width * 0.27
-        let sideHeight = photo.map { min(280, $0.height * 0.62) } ?? size.height * 0.54
-        let edgeWidth = photo.map { min(280, $0.width * 0.62) } ?? size.width * 0.54
-        let edgeHeight = photo.map { _ in min(110, size.height * 0.18) } ?? size.height * 0.22
-        let centerX = photo?.midX ?? size.width / 2
-        let centerY = photo?.midY ?? size.height / 2
+    private func neighbors(in size: CGSize, layout: PreviewPhotoLayout?) -> some View {
+        let side = CGSize(width: size.width * 0.27, height: size.height * 0.54)
+        let edge = CGSize(width: size.width * 0.54, height: size.height * 0.22)
+        let fit = layout != nil
         return ZStack {
-            neighborThumbnail(toward: .leftArrow, width: sideWidth, height: sideHeight)
-                .position(x: photo.map { $0.minX - sideWidth * 0.18 } ?? size.width * 0.07, y: centerY)
-            neighborThumbnail(toward: .rightArrow, width: sideWidth, height: sideHeight)
-                .position(x: photo.map { $0.maxX + sideWidth * 0.18 } ?? size.width * 0.93, y: centerY)
-            neighborThumbnail(toward: .upArrow, width: edgeWidth, height: edgeHeight)
-                .position(x: centerX, y: photo.map { $0.minY - edgeHeight * 0.18 } ?? size.height * 0.07)
-            neighborThumbnail(toward: .downArrow, width: edgeWidth, height: edgeHeight)
-                .position(x: centerX, y: photo.map { $0.maxY + edgeHeight * 0.18 } ?? size.height * 0.93)
+            neighborThumbnail(toward: .leftArrow, size: layout?.left.size ?? side, fit: fit)
+                .position(x: layout?.left.midX ?? size.width * 0.07, y: layout?.left.midY ?? size.height / 2)
+            neighborThumbnail(toward: .rightArrow, size: layout?.right.size ?? side, fit: fit)
+                .position(x: layout?.right.midX ?? size.width * 0.93, y: layout?.right.midY ?? size.height / 2)
+            neighborThumbnail(toward: .upArrow, size: layout?.top.size ?? edge, fit: fit)
+                .position(x: layout?.top.midX ?? size.width / 2, y: layout?.top.midY ?? size.height * 0.07)
+            neighborThumbnail(toward: .downArrow, size: layout?.bottom.size ?? edge, fit: fit)
+                .position(x: layout?.bottom.midX ?? size.width / 2, y: layout?.bottom.midY ?? size.height * 0.93)
         }
         .frame(width: size.width, height: size.height)
         .opacity(0.31)
@@ -585,13 +586,14 @@ struct MediaPreview: View {
     }
 
     @ViewBuilder
-    private func neighborThumbnail(toward key: KeyEquivalent, width: CGFloat, height: CGFloat) -> some View {
+    private func neighborThumbnail(toward key: KeyEquivalent, size: CGSize, fit: Bool) -> some View {
         if let position = neighbor(toward: key) {
             let neighbor = session.items[position]
-            PreviewNeighborThumbnail(media: neighbor, poster: thumbnail(neighbor.id)?.image)
-                .frame(width: width, height: height)
-                .clipShape(.rect(cornerRadius: 12))
+            PreviewNeighborThumbnail(media: neighbor, poster: thumbnail(neighbor.id)?.image, fit: fit)
+                .frame(width: size.width, height: size.height)
+                .clipShape(.rect(cornerRadius: fit ? 0 : 12))
                 .blur(radius: 7)
+                .opacity(size.width > 0 && size.height > 0 ? 1 : 0)
         }
     }
 
@@ -658,6 +660,7 @@ private struct PreviewNeighborThumbnail: View {
 
     let media: Media
     let poster: CGImage?
+    var fit = false
     @ViewState private var displayedImage: CGImage?
 
     var body: some View {
@@ -665,7 +668,7 @@ private struct PreviewNeighborThumbnail: View {
             if let image = poster ?? displayedImage {
                 Image(decorative: image, scale: 1)
                     .resizable()
-                    .scaledToFill()
+                    .aspectRatio(contentMode: fit ? .fit : .fill)
                     .frame(width: geometry.size.width, height: geometry.size.height)
             }
         }
@@ -869,6 +872,62 @@ struct PreviewWindowChrome: NSViewRepresentable {
 
     private final class TitleBarHost: NSHostingView<PreviewTitleBar> {
         override var mouseDownCanMoveWindow: Bool { false }
+    }
+}
+
+private struct PreviewPhotoLayout {
+    let photo: CGRect
+    let left: CGRect
+    let right: CGRect
+    let top: CGRect
+    let bottom: CGRect
+
+    init(viewport: CGSize, photo original: CGRect, left: Bool, right: Bool, top: Bool, bottom: Bool) {
+        let gap: CGFloat = 8
+        let outerPadding: CGFloat = 4
+        let growth: CGFloat = 1.35
+        let minimumPhotoScale: CGFloat = 0.80
+        // The baseline placed 32% of each card under the photo before viewport clipping.
+        let sideDepth = min(140, viewport.width * 0.18) * 0.68
+        let edgeDepth = min(110, viewport.height * 0.18) * 0.68
+
+        func neighborDepth(_ present: Bool, space: CGFloat, halfPhoto: CGFloat, oldDepth: CGFloat) -> CGFloat {
+            guard present else { return 0 }
+            let desired = growth * min(oldDepth, max(0, space - halfPhoto))
+            let available = space - halfPhoto * minimumPhotoScale - gap - outerPadding
+            let depth = min(desired, available, halfPhoto)
+            return depth >= 12 ? depth : 0
+        }
+
+        func scaleLimit(_ depth: CGFloat, space: CGFloat, halfPhoto: CGFloat) -> CGFloat {
+            depth == 0 ? 1 : (space - gap - outerPadding - depth) / halfPhoto
+        }
+
+        let halfWidth = original.width / 2
+        let halfHeight = original.height / 2
+        let leftSpace = original.midX
+        let rightSpace = viewport.width - original.midX
+        let topSpace = original.midY
+        let bottomSpace = viewport.height - original.midY
+        let leftDepth = neighborDepth(left, space: leftSpace, halfPhoto: halfWidth, oldDepth: sideDepth)
+        let rightDepth = neighborDepth(right, space: rightSpace, halfPhoto: halfWidth, oldDepth: sideDepth)
+        let topDepth = neighborDepth(top, space: topSpace, halfPhoto: halfHeight, oldDepth: edgeDepth)
+        let bottomDepth = neighborDepth(bottom, space: bottomSpace, halfPhoto: halfHeight, oldDepth: edgeDepth)
+        let scale = min(1, scaleLimit(leftDepth, space: leftSpace, halfPhoto: halfWidth),
+                        scaleLimit(rightDepth, space: rightSpace, halfPhoto: halfWidth),
+                        scaleLimit(topDepth, space: topSpace, halfPhoto: halfHeight),
+                        scaleLimit(bottomDepth, space: bottomSpace, halfPhoto: halfHeight))
+        photo = original.insetBy(dx: halfWidth * (1 - scale), dy: halfHeight * (1 - scale))
+        let sideHeight = min(growth * min(280, original.height * 0.62), photo.height)
+        let edgeWidth = min(growth * min(280, original.width * 0.62), photo.width)
+        self.left = leftDepth == 0 ? .zero : CGRect(x: photo.minX - gap - leftDepth, y: photo.midY - sideHeight / 2,
+                                                   width: leftDepth, height: sideHeight)
+        self.right = rightDepth == 0 ? .zero : CGRect(x: photo.maxX + gap, y: photo.midY - sideHeight / 2,
+                                                     width: rightDepth, height: sideHeight)
+        self.top = topDepth == 0 ? .zero : CGRect(x: photo.midX - edgeWidth / 2, y: photo.minY - gap - topDepth,
+                                                 width: edgeWidth, height: topDepth)
+        self.bottom = bottomDepth == 0 ? .zero : CGRect(x: photo.midX - edgeWidth / 2, y: photo.maxY + gap,
+                                                       width: edgeWidth, height: bottomDepth)
     }
 }
 

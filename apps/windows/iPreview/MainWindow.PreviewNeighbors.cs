@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage.FileProperties;
 using Windows.Storage.Streams;
@@ -38,31 +39,100 @@ public sealed partial class MainWindow
         if (LayeredPhotoPreview && MainImage.Visibility == Visibility.Visible &&
             MainImage.Source is BitmapImage { PixelWidth: > 0, PixelHeight: > 0 } photo)
         {
-            var bounds = MediaBounds(new(PreviewLeftRail.ActualWidth, PreviewTopRail.ActualHeight, width, height),
-                (double)photo.PixelWidth / photo.PixelHeight, fill: false);
-            var sideWidth = Math.Min(140, PreviewNeighborLayer.ActualWidth * 0.18);
-            var sideHeight = Math.Min(280, bounds.Height * 0.62);
-            var edgeWidth = Math.Min(280, bounds.Width * 0.62);
-            var edgeHeight = Math.Min(110, PreviewNeighborLayer.ActualHeight * 0.18);
-            Place(NeighborLeft, bounds.Left - sideWidth * 0.18, centerY, sideWidth, sideHeight, 0.31);
-            Place(NeighborRight, bounds.Right + sideWidth * 0.18, centerY, sideWidth, sideHeight, 0.31);
-            Place(NeighborTop, centerX, bounds.Top - edgeHeight * 0.18, edgeWidth, edgeHeight, 0.31);
-            Place(NeighborBottom, centerX, bounds.Bottom + edgeHeight * 0.18, edgeWidth, edgeHeight, 0.31);
+            var layout = GetPreviewPhotoLayout((double)photo.PixelWidth / photo.PixelHeight);
+            var xInset = Math.Max(0, (width - layout.Photo.Width) / 2);
+            var yInset = Math.Max(0, (height - layout.Photo.Height) / 2);
+            MainImage.Margin = new(xInset, yInset, xInset, yInset);
+            Place(NeighborLeft, layout.Left, fit: true);
+            Place(NeighborRight, layout.Right, fit: true);
+            Place(NeighborTop, layout.Top, fit: true);
+            Place(NeighborBottom, layout.Bottom, fit: true);
             return;
         }
 
-        Place(NeighborLeft, PreviewLeftRail.ActualWidth / 2, centerY, 32, 72, 0.20);
-        Place(NeighborRight, PreviewLeftRail.ActualWidth + width + PreviewRightRail.ActualWidth / 2, centerY, 32, 72, 0.20);
-        Place(NeighborTop, centerX, PreviewTopRail.ActualHeight / 2, 72, 28, 0.20);
-        Place(NeighborBottom, centerX, PreviewTopRail.ActualHeight + height + PreviewBottomRail.ActualHeight / 2, 72, 28, 0.20);
+        MainImage.Margin = new();
+        Place(NeighborLeft, new(PreviewLeftRail.ActualWidth / 2 - 16, centerY - 36, 32, 72), fit: false);
+        Place(NeighborRight, new(PreviewLeftRail.ActualWidth + width + PreviewRightRail.ActualWidth / 2 - 16,
+            centerY - 36, 32, 72), fit: false);
+        Place(NeighborTop, new(centerX - 36, PreviewTopRail.ActualHeight / 2 - 14, 72, 28), fit: false);
+        Place(NeighborBottom, new(centerX - 36, PreviewTopRail.ActualHeight + height + PreviewBottomRail.ActualHeight / 2 - 14,
+            72, 28), fit: false);
 
-        static void Place(Image image, double x, double y, double width, double height, double opacity)
+        static void Place(Image image, Rect bounds, bool fit)
         {
-            image.Width = width;
-            image.Height = height;
-            image.Opacity = opacity;
-            Canvas.SetLeft(image, x - width / 2);
-            Canvas.SetTop(image, y - height / 2);
+            image.Width = bounds.Width;
+            image.Height = bounds.Height;
+            image.Stretch = fit ? Stretch.Uniform : Stretch.UniformToFill;
+            image.Opacity = bounds.Width == 0 || bounds.Height == 0 ? 0 : fit ? 0.31 : 0.20;
+            Canvas.SetLeft(image, bounds.X);
+            Canvas.SetTop(image, bounds.Y);
+        }
+    }
+
+    private PreviewPhotoLayout GetPreviewPhotoLayout(double aspect)
+    {
+        var stage = new Rect(PreviewLeftRail.ActualWidth, PreviewTopRail.ActualHeight, PreviewStage.ActualWidth, PreviewStage.ActualHeight);
+        var photo = MediaBounds(stage, aspect, fill: false);
+        return PreviewPhotoLayout.Create(new(PreviewNeighborLayer.ActualWidth, PreviewNeighborLayer.ActualHeight), photo,
+            PreviewNeighborMedia(BrowseDirection.Left) is not null, PreviewNeighborMedia(BrowseDirection.Right) is not null,
+            PreviewNeighborMedia(BrowseDirection.Up) is not null, PreviewNeighborMedia(BrowseDirection.Down) is not null);
+    }
+
+    private Media? PreviewNeighborMedia(BrowseDirection direction)
+    {
+        if (previewLayout.NeighborOf(previewIndex, previewTiles.Count, direction) is not int index)
+            return null;
+        var media = previewTiles[index].Media;
+        return media.IsAudio ? null : media;
+    }
+
+    private readonly record struct PreviewPhotoLayout(Rect Photo, Rect Left, Rect Right, Rect Top, Rect Bottom)
+    {
+        public static PreviewPhotoLayout Create(Size viewport, Rect original, bool left, bool right, bool top, bool bottom)
+        {
+            const double gap = 8;
+            const double outerPadding = 4;
+            const double growth = 1.35;
+            const double minimumPhotoScale = 0.80;
+            // The baseline placed 32% of each card under the photo before viewport clipping.
+            var sideDepth = Math.Min(140, viewport.Width * 0.18) * 0.68;
+            var edgeDepth = Math.Min(110, viewport.Height * 0.18) * 0.68;
+
+            static double NeighborDepth(bool present, double space, double halfPhoto, double oldDepth)
+            {
+                if (!present)
+                    return 0;
+                var desired = growth * Math.Min(oldDepth, Math.Max(0, space - halfPhoto));
+                var available = space - halfPhoto * minimumPhotoScale - gap - outerPadding;
+                var depth = Math.Min(desired, Math.Min(available, halfPhoto));
+                return depth >= 12 ? depth : 0;
+            }
+
+            static double ScaleLimit(double depth, double space, double halfPhoto) =>
+                depth == 0 ? 1 : (space - gap - outerPadding - depth) / halfPhoto;
+
+            var halfWidth = original.Width / 2;
+            var halfHeight = original.Height / 2;
+            var centerX = original.X + halfWidth;
+            var centerY = original.Y + halfHeight;
+            var rightSpace = viewport.Width - centerX;
+            var bottomSpace = viewport.Height - centerY;
+            var leftDepth = NeighborDepth(left, centerX, halfWidth, sideDepth);
+            var rightDepth = NeighborDepth(right, rightSpace, halfWidth, sideDepth);
+            var topDepth = NeighborDepth(top, centerY, halfHeight, edgeDepth);
+            var bottomDepth = NeighborDepth(bottom, bottomSpace, halfHeight, edgeDepth);
+            var scale = Math.Min(1, Math.Min(
+                Math.Min(ScaleLimit(leftDepth, centerX, halfWidth), ScaleLimit(rightDepth, rightSpace, halfWidth)),
+                Math.Min(ScaleLimit(topDepth, centerY, halfHeight), ScaleLimit(bottomDepth, bottomSpace, halfHeight))));
+            var photo = new Rect(centerX - halfWidth * scale, centerY - halfHeight * scale,
+                original.Width * scale, original.Height * scale);
+            var sideHeight = Math.Min(growth * Math.Min(280, original.Height * 0.62), photo.Height);
+            var edgeWidth = Math.Min(growth * Math.Min(280, original.Width * 0.62), photo.Width);
+            return new(photo,
+                leftDepth == 0 ? new() : new(photo.Left - gap - leftDepth, centerY - sideHeight / 2, leftDepth, sideHeight),
+                rightDepth == 0 ? new() : new(photo.Right + gap, centerY - sideHeight / 2, rightDepth, sideHeight),
+                topDepth == 0 ? new() : new(centerX - edgeWidth / 2, photo.Top - gap - topDepth, edgeWidth, topDepth),
+                bottomDepth == 0 ? new() : new(centerX - edgeWidth / 2, photo.Bottom + gap, edgeWidth, bottomDepth));
         }
     }
 
@@ -95,14 +165,12 @@ public sealed partial class MainWindow
 
     private async void LoadNeighbor(Image image, BrowseDirection direction, bool layered, CancellationToken token)
     {
-        if (previewLayout.NeighborOf(previewIndex, previewTiles.Count, direction) is not int index ||
-            previewTiles[index].Media.IsAudio)
+        if (PreviewNeighborMedia(direction) is not { } media)
         {
             image.Source = null;
             return;
         }
 
-        var media = previewTiles[index].Media;
         if (!layered)
             image.Source = null;
         try
