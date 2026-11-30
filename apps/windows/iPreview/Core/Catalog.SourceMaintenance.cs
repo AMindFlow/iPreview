@@ -81,11 +81,16 @@ internal sealed partial class Catalog
             SELECT cover.media_id FROM source_album_cover_media AS cover JOIN media ON media.id = cover.media_id
             WHERE media.source_id = ?;
             """, source.Id, ids);
+        var retainedWorkImages = new HashSet<(string Video, string Photo, VideoWorkImageRole Role)>();
+        foreach (var entry in scan.Entries)
+            if (entry.VideoWork is VideoWorkMembership.Image image)
+                retainedWorkImages.Add((image.VideoPath, entry.RelativePath, image.Role));
         var workReferences = database.Query("""
-            SELECT image.video_id, image.media_id FROM video_work_images AS image
-            JOIN media ON media.id = image.video_id WHERE media.source_id = ?;
-            """, row => (Video: row.Number(0), Image: row.Number(1)), source.Id)
-            .Count(item => ids.Contains(item.Video) || ids.Contains(item.Image));
+            SELECT video.relative_path, photo.relative_path, image.role FROM video_work_images AS image
+            JOIN media AS video ON video.id = image.video_id JOIN media AS photo ON photo.id = image.media_id
+            WHERE video.source_id = ?;
+            """, row => (row.Text(0), row.Text(1), Enum.Parse<VideoWorkImageRole>(row.Text(2), ignoreCase: true)), source.Id)
+            .Count(reference => !retainedWorkImages.Contains(reference));
         return (new(source, missing.Select(item => item.Path).ToArray(), collectionReferences, coverReferences, workReferences,
             missing.Select(item => item.Id).ToArray(), identity, version), scan);
     }
