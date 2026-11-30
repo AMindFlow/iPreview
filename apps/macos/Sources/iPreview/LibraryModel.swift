@@ -12,6 +12,7 @@ final class LibraryModel {
     private(set) var sourceAlbumIndex = SourceAlbumIndex.empty
     private(set) var searchIndex = SearchIndex(media: [])
     private(set) var revision = 0
+    private(set) var scanSummaries: [Int64: SourceScanSummary] = [:]
     var error: String?
     var inspection: SourceInspection?
     var compatibilityNotice: CatalogCompatibilityError?
@@ -107,9 +108,12 @@ final class LibraryModel {
         self.inspection = nil
         guard let version = inspectionVersion else { return }
         inspectionVersion = nil
-        await change { catalog in
+        let registered = await change { catalog in
             try await catalog.importSource(root: inspection.root, candidate: candidate,
                                            expectedVersion: version, displayName: displayName)
+        }
+        if registered, let source = snapshot.sources.first(where: { $0.path == inspection.root.path }) {
+            scanSummaries[source.id] = inspection.summary(for: candidate)
         }
     }
 
@@ -119,12 +123,15 @@ final class LibraryModel {
                 let version = try await catalog.scanVersion(for: source.id)
                 guard version == snapshot.dataVersion else { throw SourceRenameError.staleScan }
                 do {
-                    let entries = try await Task.detached(priority: .userInitiated) {
-                        try SourceScanner.rescan(source)
+                    let scan = try await Task.detached(priority: .userInitiated) {
+                        try SourceScanner.scan(source)
                     }.value
-                    try await catalog.update(source: source, entries: entries, expectedVersion: version)
+                    try await catalog.update(source: source, entries: scan.entries, expectedVersion: version,
+                                             complete: scan.summary.issues.isEmpty)
+                    scanSummaries[source.id] = scan.summary
                 } catch ScanError.inaccessibleRoot {
                     try await catalog.markUnavailable(source: source, expectedVersion: version)
+                    scanSummaries.removeValue(forKey: source.id)
                 }
             } catch SourceRenameError.staleScan {
                 try await refresh(catalog, rebuildSearch: true)

@@ -473,6 +473,7 @@ public sealed partial class MainWindow : Window
                 PlaceholderText = MediaFiles.FolderName(summary.Path)
             };
             var optionPicker = new StackPanel { Spacing = 10 };
+            var scanDetails = new ContentControl { Content = ScanDetails(summary.Summaries[layout]) };
             optionPicker.Children.Add(displayName);
             foreach (var option in summary.Options)
             {
@@ -482,9 +483,14 @@ public sealed partial class MainWindow : Window
                     Content = $"{ImportLayoutName(option.Key, option.Value)} · {option.Value.Count} 项",
                     IsChecked = option.Key == layout
                 };
-                choice.Checked += (_, _) => layout = option.Key;
+                choice.Checked += (_, _) =>
+                {
+                    layout = option.Key;
+                    scanDetails.Content = ScanDetails(summary.Summaries[layout]);
+                };
                 optionPicker.Children.Add(choice);
             }
+            optionPicker.Children.Add(scanDetails);
 
             var result = await new ContentDialog
             {
@@ -501,6 +507,7 @@ public sealed partial class MainWindow : Window
             {
                 var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion, displayName.Text);
                 current = new Navigation(MediaFiles.FolderName(summary.Path), Source: imported);
+                scanSummaries[imported] = summary.Summaries[layout];
                 Notice.IsOpen = false;
                 Reload();
                 if (browsingFolders)
@@ -540,17 +547,21 @@ public sealed partial class MainWindow : Window
                     pending.Add(source.Name);
                     continue;
                 }
-                List<ScannedMedia>? scan = null;
+                SourceScan? scan = null;
                 var scanVersion = libraryDataVersion;
                 try
                 {
-                    scan = await Task.Run(() => MediaFiles.Scan(source.Path, source.Layout));
+                    scan = await Task.Run(() => MediaFiles.ScanSource(source.Path, source.Layout));
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
                     offline.Add(source.Name);
                 }
-                Database.Rescan(source.Id, scan, scanVersion);
+                Database.Rescan(source.Id, scan?.Entries, scanVersion, scan?.Summary.Issues.Count == 0);
+                if (scan is not null)
+                    scanSummaries[source.Id] = scan.Summary;
+                else
+                    scanSummaries.Remove(source.Id);
             }
             if (pending.Count > 0)
             {

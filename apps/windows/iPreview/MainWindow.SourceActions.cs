@@ -8,6 +8,39 @@ namespace IPreview;
 public sealed partial class MainWindow
 {
     private Grid? revealedSourceRow;
+    private readonly Dictionary<long, SourceScanSummary> scanSummaries = [];
+
+    private static FrameworkElement ScanDetails(SourceScanSummary summary)
+    {
+        var details = new StackPanel { Spacing = 6 };
+        details.Children.Add(new TextBlock
+        {
+            Text = $"忽略 {summary.IgnoredCount} 项，扫描问题 {summary.Issues.Count} 项"
+        });
+        if (summary.Issues.Count > 0)
+        {
+            var issues = new StackPanel { Spacing = 4 };
+            foreach (var issue in summary.Issues)
+                issues.Children.Add(new TextBlock { Text = $"{issue.Path}：{issue.Reason}", TextWrapping = TextWrapping.Wrap });
+            details.Children.Add(new ScrollViewer { MaxHeight = 140, Content = issues });
+        }
+        return details;
+    }
+
+    private async Task ShowScanDetailsAsync(FrameworkElement row)
+    {
+        if (row.DataContext is not Navigation { Source: long id } ||
+            !scanSummaries.TryGetValue(id, out var summary) || !sources.TryGetValue(id, out var source))
+            return;
+        await new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+            Title = $"{source.Name} · 扫描结果",
+            Content = ScanDetails(summary),
+            CloseButtonText = "完成"
+        }.ShowAsync();
+    }
 
     private void SourceRowLoaded(object sender, RoutedEventArgs args) => UpdateSourceRowMenu((Grid)sender);
 
@@ -28,12 +61,19 @@ public sealed partial class MainWindow
         }
         var menu = new MenuFlyout();
         var scan = new MenuFlyoutItem { Text = "重新扫描" };
+        var report = new MenuFlyoutItem { Text = "扫描结果" };
         var delete = new MenuFlyoutItem { Text = "删除媒体源" };
         scan.Click += async (_, _) => await RescanSidebarSourceAsync(row);
+        report.Click += async (_, _) => await ShowScanDetailsAsync(row);
         delete.Click += async (_, _) => await DeleteSidebarSourceAsync(row);
         menu.Items.Add(scan);
+        menu.Items.Add(report);
         menu.Items.Add(delete);
-        menu.Opening += (_, _) => scan.IsEnabled = delete.IsEnabled = !busy;
+        menu.Opening += (_, _) =>
+        {
+            scan.IsEnabled = delete.IsEnabled = !busy;
+            report.IsEnabled = row.DataContext is Navigation { Source: long source } && scanSummaries.ContainsKey(source);
+        };
         row.ContextFlyout = menu;
     }
 

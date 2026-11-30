@@ -19,6 +19,7 @@ struct LibraryView: View {
     @ViewState private var creatingAlbum = false
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
+    @State private var scanReportSource: Source?
     @ViewState private var revealedSource: Int64?
     @ViewState private var organizationTarget: AlbumOrganizationTarget?
     @ViewState private var editSourceName: SourceNameEdit?
@@ -86,6 +87,19 @@ struct LibraryView: View {
                         navigate(.source(imported.id))
                     }
                 }
+            }
+        }
+        .sheet(item: $scanReportSource, onDismiss: focusBrowser) { source in
+            if let summary = model.scanSummaries[source.id] {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("\(source.name) · 扫描结果").font(.title2.weight(.semibold))
+                    SourceScanSummaryView(summary: summary)
+                    Button("完成") { scanReportSource = nil }
+                        .keyboardShortcut(.defaultAction)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(24)
+                .frame(width: 460)
             }
         }
         .sheet(isPresented: $creatingAlbum, onDismiss: focusBrowser) {
@@ -666,6 +680,10 @@ struct LibraryView: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 6)
                     if let source = scope.source {
+                        if model.scanSummaries[source.id] != nil {
+                            Button("扫描结果") { scanReportSource = source }
+                                .buttonStyle(.borderless)
+                        }
                         Button {
                             Task { await model.rescan(source) }
                         } label: {
