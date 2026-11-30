@@ -23,9 +23,11 @@ public sealed partial class MainWindow
         private long changedAt = Environment.TickCount64;
         private int failed;
 
-        public SourceWatch(string path)
+        public SourceWatch(Source source)
         {
-            watcher = new FileSystemWatcher(path)
+            // Capture the named directory before the watcher opens its handle.
+            RootIdentity = TryWatchRootIdentity(source);
+            watcher = new FileSystemWatcher(source.Path)
             {
                 IncludeSubdirectories = true,
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite |
@@ -45,6 +47,7 @@ public sealed partial class MainWindow
         }
 
         public string Path => watcher.Path;
+        public string? RootIdentity { get; }
         public bool Failed => Volatile.Read(ref failed) != 0;
 
         public bool TakeChange(long now)
@@ -94,7 +97,7 @@ public sealed partial class MainWindow
         {
             if (!source.Available || sourceWatches.ContainsKey(source.Id))
                 continue;
-            try { sourceWatches.Add(source.Id, new SourceWatch(source.Path)); }
+            try { sourceWatches.Add(source.Id, new SourceWatch(source)); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 // The next root check also covers roots removed before the watcher could open them.
@@ -138,17 +141,24 @@ public sealed partial class MainWindow
             if (checkAvailability)
             {
                 var roots = sources.Values.ToArray();
-                var checks = await Task.Run(() => roots.Select(source => (source, Available: CanScanRoot(source.Path)))
-                    .ToArray(), token);
+                var checks = await Task.Run(() => roots.Select(source =>
+                {
+                    var available = CanScanRoot(source.Path);
+                    return (source, available, identity: available ? TryWatchRootIdentity(source) : null);
+                }).ToArray(), token);
                 if (token.IsCancellationRequested)
                     return;
                 nextSourceAvailabilityCheck = Environment.TickCount64 + SourceAvailabilityCheckMilliseconds;
-                foreach (var (source, available) in checks)
+                foreach (var (source, available, identity) in checks)
                 {
                     if (!sources.TryGetValue(source.Id, out var current) || current != source)
                         continue;
-                    if (!available && sourceWatches.Remove(source.Id, out var watch))
+                    if (sourceWatches.TryGetValue(source.Id, out var watch) &&
+                        (!available || identity is not null && identity != watch.RootIdentity))
+                    {
+                        sourceWatches.Remove(source.Id);
                         watch.Dispose();
+                    }
                     if (source.Available != available || available && !sourceWatches.ContainsKey(source.Id))
                         pendingSourceScans.Add(source.Id);
                 }
@@ -200,6 +210,16 @@ public sealed partial class MainWindow
         finally
         {
             sourceMonitorScanning = false;
+        }
+    }
+
+    private static string? TryWatchRootIdentity(Source source)
+    {
+        try { return SourceRename.Identity(source, "", isDirectory: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A readable local root may be monitored without a stable identity API.
+            return null;
         }
     }
 
