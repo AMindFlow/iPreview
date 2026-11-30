@@ -417,6 +417,7 @@ static async Task CheckVideoWorkCleanup(string root)
     var plan = await catalog.PreviewCleanupAsync(before.Sources[id], CancellationToken.None);
     Check(plan.Paths.Count == 2 && plan.Paths.All(path => path.EndsWith(originalPhoto, StringComparison.Ordinal)),
         "only entries for the physically missing photos are scheduled for deletion");
+    Check(plan.VideoWorkReferences == 3, "cleanup counts the removed cover relationship of the work that loses its last photo");
     await catalog.CleanMissingAsync(plan, CancellationToken.None);
 
     var after = catalog.Read();
