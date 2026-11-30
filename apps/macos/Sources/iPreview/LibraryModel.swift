@@ -103,12 +103,13 @@ final class LibraryModel {
         }
     }
 
-    func register(_ inspection: SourceInspection, candidate: ImportCandidate) async {
+    func register(_ inspection: SourceInspection, candidate: ImportCandidate, displayName: String) async {
         self.inspection = nil
         guard let version = inspectionVersion else { return }
         inspectionVersion = nil
         await change { catalog in
-            try await catalog.importSource(root: inspection.root, candidate: candidate, expectedVersion: version)
+            try await catalog.importSource(root: inspection.root, candidate: candidate,
+                                           expectedVersion: version, displayName: displayName)
         }
     }
 

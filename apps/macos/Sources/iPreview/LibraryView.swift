@@ -79,9 +79,9 @@ struct LibraryView: View {
             await model.monitorAutomaticBackups()
         }
         .sheet(item: $model.inspection) { inspection in
-            ImportSheet(inspection: inspection) { candidate in
+            ImportSheet(inspection: inspection) { candidate, displayName in
                 Task {
-                    await model.register(inspection, candidate: candidate)
+                    await model.register(inspection, candidate: candidate, displayName: displayName)
                     if let imported = model.snapshot.sources.first(where: { $0.path == inspection.root.path }) {
                         navigate(.source(imported.id))
                     }

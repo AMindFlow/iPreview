@@ -178,9 +178,13 @@ internal sealed partial class Catalog : IDisposable
 
     public long DataVersion => database.Query("PRAGMA data_version;", row => row.Number(0)).Single();
 
-    public long Import(string path, Layout layout, List<ScannedMedia> files, long? scanVersion = null)
+    public long Import(string path, Layout layout, List<ScannedMedia> files, long? scanVersion = null,
+        string displayName = "")
     {
         CheckSourcePath(path);
+        var name = displayName.Trim();
+        if (name.Contains('\0'))
+            throw new InvalidOperationException("请输入有效的媒体源显示名称。");
         long id = 0;
         database.InTransaction(() =>
         {
@@ -192,9 +196,9 @@ internal sealed partial class Catalog : IDisposable
             if (id == 0)
             {
                 database.Execute("""
-                    INSERT INTO sources (id, path, layout)
-                    SELECT last_id + 1, ?, ? FROM catalog_identity_sequence WHERE entity = 'source';
-                    """, path, MediaFiles.Store(layout));
+                    INSERT INTO sources (id, path, layout, display_name)
+                    SELECT last_id + 1, ?, ?, ? FROM catalog_identity_sequence WHERE entity = 'source';
+                    """, path, MediaFiles.Store(layout), name.Length == 0 ? null : name);
                 id = database.Query("SELECT last_insert_rowid();", row => row.Number(0)).Single();
             }
             else
