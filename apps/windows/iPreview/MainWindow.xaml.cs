@@ -1185,6 +1185,7 @@ public sealed partial class MainWindow : Window
         StopVideo();
         ClearComicImages();
         MainImage.Visibility = Visibility.Collapsed;
+        PositionPreviewNeighbors();
         VideoSurface.Visibility = Visibility.Collapsed;
         PlayPause.IsEnabled = false;
         SetPreviewSeekEnabled(false);
