@@ -44,13 +44,26 @@ public sealed partial class MainWindow
             return;
 
         string? backup = null;
-        while (await ShowMediaMetadataPanel(item, backup) == ContentDialogResult.Secondary)
+        while (true)
         {
-            backup = await EditMp3Metadata(item) ?? backup;
+            var action = await ShowMediaMetadataPanel(item, backup);
+            switch (action)
+            {
+                case MediaMetadataAction.Edit:
+                    backup = await EditMp3Metadata(item) ?? backup;
+                    break;
+                case MediaMetadataAction.History:
+                    backup = await ShowMp3HistoryAsync(item) ?? backup;
+                    break;
+                default:
+                    return;
+            }
         }
     }
 
-    private async Task<ContentDialogResult> ShowMediaMetadataPanel(Media item, string? backup)
+    private enum MediaMetadataAction { Close, Edit, History }
+
+    private async Task<MediaMetadataAction> ShowMediaMetadataPanel(Media item, string? backup)
     {
         var values = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetLiveSetting(values, AutomationLiveSetting.Polite);
@@ -82,22 +95,38 @@ public sealed partial class MainWindow
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
         };
+        HyperlinkButton? openHistory = null;
+        var showingHistory = false;
         if (item.IsAudio && Path.GetExtension(item.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
         {
             dialog.SecondaryButtonText = "编辑";
             dialog.IsSecondaryButtonEnabled = false;
+            openHistory = new HyperlinkButton { Content = "编辑历史", IsEnabled = false };
+            openHistory.Click += (_, _) =>
+            {
+                showingHistory = true;
+                dialog.Hide();
+            };
+            panel.Children.Add(openHistory);
         }
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         dialog.Opened += async (_, _) =>
         {
-            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested)
+            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested &&
+                openHistory is not null)
+            {
                 dialog.IsSecondaryButtonEnabled = true;
+                openHistory.IsEnabled = true;
+            }
         };
         try
         {
-            return await dialog.ShowAsync();
+            var result = await dialog.ShowAsync();
+            if (showingHistory)
+                return MediaMetadataAction.History;
+            return result == ContentDialogResult.Secondary ? MediaMetadataAction.Edit : MediaMetadataAction.Close;
         }
         finally
         {

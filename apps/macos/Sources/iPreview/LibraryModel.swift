@@ -375,7 +375,24 @@ final class LibraryModel {
         guard let catalog, !isWorking else { throw FileError.unavailable }
         beginProtectedWork()
         defer { endProtectedWork() }
-        return try await catalog.saveMp3Metadata(edit, title: title, artist: artist, in: dataDirectory)
+        return try await catalog.saveMp3Metadata(edit, title: title, artist: artist)
+    }
+
+    func mp3MetadataHistory(_ media: Media) async throws -> [Mp3MetadataVersion] {
+        guard let catalog, !isWorking else { throw FileError.unavailable }
+        return try await catalog.mp3MetadataHistory(media)
+    }
+
+    func previewMp3MetadataRollback(_ media: Media, to version: Mp3MetadataVersion) async throws -> Mp3MetadataRollback {
+        guard let catalog, !isWorking else { throw FileError.unavailable }
+        return try await catalog.previewMp3MetadataRollback(media, to: version)
+    }
+
+    func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) async throws -> URL? {
+        guard let catalog, !isWorking else { throw FileError.unavailable }
+        beginProtectedWork()
+        defer { endProtectedWork() }
+        return try await catalog.rollbackMp3Metadata(plan)
     }
 
     private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {

@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 enum Mp3EditError: LocalizedError {
-    case unsupported, unavailable, invalidText, changed, verification, overlappingSources
+    case unsupported, unavailable, invalidText, changed, verification, overlappingSources, differentAudio, changedHistory
     case recovery(backup: URL, staging: URL)
 
     var errorDescription: String? {
@@ -14,6 +14,8 @@ enum Mp3EditError: LocalizedError {
         case .changed: "源文件在编辑期间已变化。请重新打开元信息。"
         case .verification: "无法校验待保存的文件或备份，原文件未替换。"
         case .overlappingSources: "此项与另一个已导入的媒体源重叠。"
+        case .differentAudio: "当前文件的音频内容与这条历史记录不一致。"
+        case .changedHistory: "编辑历史已变化。请重新选择要恢复的版本。"
         case .recovery(let backup, let staging):
             "无法确认写入结果。请先核对原位置的文件，再查阅恢复说明「\(backup.path)」与暂存文件「\(staging.path)」。"
         }
@@ -25,6 +27,7 @@ public struct Mp3MetadataEdit: Sendable {
     public let artist: String
 
     let media: Media
+    let audioPayloadSHA256: String
     private let expected: Mp3FileFingerprint
 
     init(media: Media) throws {
@@ -33,15 +36,48 @@ public struct Mp3MetadataEdit: Sendable {
         defer { try? source.close() }
         let expected = try Mp3FileFingerprint(reading: source)
         let tags = try Mp3Tags(reading: source)
+        try source.seek(toOffset: tags.payloadOffset)
+        audioPayloadSHA256 = try Self.hex(Self.digest(source))
+        guard try Mp3FileIdentity(source) == expected.identity else { throw Mp3EditError.changed }
         title = tags.title
         artist = tags.artist
         self.media = media
         self.expected = expected
     }
 
-    func save(title: String, artist: String, in dataDirectory: URL, commit: (() throws -> Void) throws -> Void) throws -> URL? {
-        let title = normalized(title)
-        let artist = normalized(artist)
+    static func historyPayload(for media: Media) throws -> String {
+        let source = try Mp3SourceDirectory(media).openFile(media.name, writable: false)
+        defer { try? source.close() }
+        let before = try Mp3FileIdentity(source)
+        let tags = try Mp3Tags(reading: source)
+        try source.seek(toOffset: tags.payloadOffset)
+        let hash = try hex(digest(source))
+        guard try Mp3FileIdentity(source) == before else { throw Mp3EditError.changed }
+        return hash
+    }
+
+    func validateOriginal(for version: Mp3MetadataVersion, in dataDirectory: URL) throws {
+        guard audioPayloadSHA256 == version.audioPayloadSHA256 else { throw Mp3EditError.differentAudio }
+        let file = Mp3MetadataHistory.bundle(in: dataDirectory, media: media, version: version)
+            .appendingPathComponent("original.mp3")
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard fd >= 0 else { throw Mp3EditError.verification }
+        let source = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? source.close() }
+        let before = try Mp3FileIdentity(source)
+        guard try Self.hex(Self.digest(source)) == version.beforeSHA256 else { throw Mp3EditError.verification }
+        let tags = try Mp3Tags(reading: source)
+        try source.seek(toOffset: tags.payloadOffset)
+        guard tags.title.utf8.elementsEqual(version.beforeTitle.utf8),
+              tags.artist.utf8.elementsEqual(version.beforeArtist.utf8),
+              try Self.hex(Self.digest(source)) == audioPayloadSHA256,
+              try Mp3FileIdentity(source) == before else { throw Mp3EditError.verification }
+    }
+
+    func save(title: String, artist: String, restores: UUID? = nil, in dataDirectory: URL,
+              commit: (() throws -> Void) throws -> Void) throws -> URL? {
+        let title = restores == nil ? normalized(title) : title
+        let artist = restores == nil ? normalized(artist) : artist
         let directory = try Mp3SourceDirectory(media)
         let source = try directory.openOriginal()
         defer { try? source.close() }
@@ -49,7 +85,8 @@ public struct Mp3MetadataEdit: Sendable {
         let tags = try Mp3Tags(reading: source)
         guard let replacement = try tags.replacement(title: title, artist: artist) else { return nil }
 
-        let backup = try makeBackup(in: dataDirectory, source: source, original: directory.original)
+        let id = UUID()
+        let backup = try makeBackup(in: dataDirectory, id: id, source: source, original: directory.original)
         var keepBackup = false
         defer {
             if !keepBackup { backup.discard() }
@@ -84,6 +121,15 @@ public struct Mp3MetadataEdit: Sendable {
         guard stagedTags.title.utf8.elementsEqual(title.utf8), stagedTags.artist.utf8.elementsEqual(artist.utf8),
               try Self.digest(staged) == payload else { throw Mp3EditError.verification }
         let stageIdentity = try Mp3FileIdentity(staged)
+        try staged.seek(toOffset: 0)
+        let version = Mp3MetadataVersion(
+            id: id, timestamp: Int64(Date().timeIntervalSince1970 * 1_000),
+            beforeTitle: self.title, beforeArtist: self.artist, afterTitle: title, afterArtist: artist,
+            restores: restores, audioPayloadSHA256: Self.hex(payload),
+            beforeSHA256: Self.hex(expected.digest), afterSHA256: try Self.hex(Self.digest(staged)),
+            sourceID: media.source.id, mediaID: media.id
+        )
+        try backup.prepare(version)
 
         try verifyCurrent(in: directory)
         do {
@@ -100,7 +146,10 @@ public struct Mp3MetadataEdit: Sendable {
                       try directory.identity(of: directory.original.lastPathComponent) == stageIdentity else {
                     throw Mp3EditError.changed
                 }
+                try staged.seek(toOffset: 0)
+                guard try Self.hex(Self.digest(staged)) == version.afterSHA256 else { throw Mp3EditError.changed }
                 try directory.sync()
+                try backup.publish()
             }
             stageOwner = expected.identity
             stageMayContainOriginal = false
@@ -130,13 +179,13 @@ public struct Mp3MetadataEdit: Sendable {
         }
     }
 
-    private func makeBackup(in dataDirectory: URL, source: FileHandle, original: URL) throws -> Mp3OriginalBackup {
+    private func makeBackup(in dataDirectory: URL, id: UUID, source: FileHandle, original: URL) throws -> Mp3OriginalBackup {
         let manager = FileManager.default
-        let root = dataDirectory.appendingPathComponent("MP3 Originals", isDirectory: true)
-        guard hasUnredirectedPath(root) else { throw Mp3EditError.unavailable }
-        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard hasUnredirectedPath(root) else { throw Mp3EditError.unavailable }
-        let bundle = try Mp3OriginalBackup(root.appendingPathComponent(UUID().uuidString, isDirectory: true))
+        let track = Mp3MetadataHistory.track(in: dataDirectory, media: media)
+        guard hasUnredirectedPath(track) else { throw Mp3EditError.unavailable }
+        try manager.createDirectory(at: track, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard hasUnredirectedPath(track) else { throw Mp3EditError.unavailable }
+        let bundle = try Mp3OriginalBackup(track.appendingPathComponent(id.uuidString.lowercased(), isDirectory: true))
         do {
             let copy = try bundle.createFile("original.mp3")
             defer { try? copy.close() }
@@ -159,13 +208,18 @@ public struct Mp3MetadataEdit: Sendable {
             try note.write(contentsOf: Data(instructions.utf8))
             try note.synchronize()
             try bundle.sync()
-            try Self.syncDirectory(at: root)
+            try Self.syncDirectory(at: track)
+            try Self.syncDirectory(at: Mp3MetadataHistory.root(in: dataDirectory))
             try Self.syncDirectory(at: dataDirectory)
         } catch {
             bundle.discard()
             throw error
         }
         return bundle
+    }
+
+    private static func hex(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private func normalized(_ text: String) -> String {
@@ -226,6 +280,23 @@ private final class Mp3OriginalBackup {
 
     func sync() throws {
         guard fsync(descriptor) == 0 else { throw mp3FileError() }
+    }
+
+    func prepare(_ version: Mp3MetadataVersion) throws {
+        let file = try createFile(Mp3MetadataHistory.pending)
+        defer { try? file.close() }
+        try file.write(contentsOf: JSONEncoder().encode(version))
+        try file.synchronize()
+        try sync()
+    }
+
+    func publish() throws {
+        let pending = Mp3MetadataHistory.pending
+        let committed = Mp3MetadataHistory.committed
+        guard renameatx_np(descriptor, pending, descriptor, committed,
+                           UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0 else { throw mp3FileError() }
+        owners[committed] = owners.removeValue(forKey: pending)
+        try sync()
     }
 
     func discard() {

@@ -6,7 +6,7 @@ extension Catalog {
         return try Mp3MetadataEdit(media: media)
     }
 
-    public func saveMp3Metadata(_ edit: Mp3MetadataEdit, title: String, artist: String, in directory: URL) throws -> URL? {
+    public func saveMp3Metadata(_ edit: Mp3MetadataEdit, title: String, artist: String) throws -> URL? {
         try requireIndexedMp3(edit.media)
         return try edit.save(title: title, artist: artist, in: directory) { replace in
             try database.transaction {
@@ -14,6 +14,45 @@ extension Catalog {
                 try replace()
             }
         }
+    }
+
+    public func mp3MetadataHistory(_ media: Media) throws -> [Mp3MetadataVersion] {
+        try requireIndexedMp3(media)
+        let versions = try Mp3MetadataHistory.versions(in: directory, media: media)
+        guard !versions.isEmpty else { return [] }
+        let payload = try Mp3MetadataEdit.historyPayload(for: media)
+        let matching = versions.filter { $0.audioPayloadSHA256 == payload }
+        guard !matching.isEmpty else { throw Mp3EditError.differentAudio }
+        return matching
+    }
+
+    public func previewMp3MetadataRollback(_ media: Media, to version: Mp3MetadataVersion) throws -> Mp3MetadataRollback {
+        let edit = try editMp3Metadata(media)
+        let history = try Mp3MetadataHistory.versions(in: directory, media: media)
+        guard history.contains(version) else { throw Mp3EditError.changedHistory }
+        try edit.validateOriginal(for: version, in: directory)
+        return Mp3MetadataRollback(version: version, edit: edit, history: history)
+    }
+
+    public func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) throws -> URL? {
+        let edit = plan.edit
+        let version = plan.version
+        try requireIndexedMp3(edit.media)
+        try validateMp3Rollback(plan)
+        return try edit.save(title: version.beforeTitle, artist: version.beforeArtist, restores: version.id,
+                             in: directory) { replace in
+            try database.transaction {
+                try requireIndexedMp3(edit.media)
+                try validateMp3Rollback(plan)
+                try replace()
+            }
+        }
+    }
+
+    private func validateMp3Rollback(_ plan: Mp3MetadataRollback) throws {
+        let history = try Mp3MetadataHistory.versions(in: directory, media: plan.edit.media)
+        guard history == plan.history else { throw Mp3EditError.changedHistory }
+        try plan.edit.validateOriginal(for: plan.version, in: directory)
     }
 
     private func requireIndexedMp3(_ media: Media) throws {
