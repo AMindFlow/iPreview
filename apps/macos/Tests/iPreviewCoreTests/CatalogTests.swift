@@ -59,6 +59,7 @@ struct CatalogChecks {
         try await checkSourceDeletion()
         try await checkSourceMaintenance()
         try await checkPartialSourceScan()
+        try await checkCleanupAfterLastWorkPhoto()
         try await checkSearch()
         try await checkSourceRename()
         try await checkReservedDirectoryName()
@@ -1073,6 +1074,40 @@ struct CatalogChecks {
         try verify(indexed.media.first { $0.name == "new.jpg" }?.existsInSource == true)
         try verify(indexed.albums.first { $0.id == album }?.mediaIDs == [lockedID])
         try await expectAsyncError(ScanError.self) { try await catalog.previewCleanup(source) }
+    }
+
+    static func checkCleanupAfterLastWorkPhoto() async throws {
+        let fixtures = try Fixtures()
+        for path in ["Source/main.mov", "Source/官方样张.jpg", "Source/Photos/last.jpg"] {
+            try fixtures.file(path)
+        }
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let initial = try await catalog.snapshot()
+        let work = try required(initial.videoWorks.first)
+        let source = work.video.source
+        let photo = try required(work.photoSets.first?.photos.first)
+        let album = try await catalog.createAlbum(named: "作品选片")
+        try await catalog.append(mediaIDs: [photo.id, work.video.id], to: album)
+        try FileManager.default.moveItem(at: source.url.appendingPathComponent(photo.relativePath),
+                                         to: fixtures.directory("Moved.jpg"))
+        try fixtures.file("Source/new.mp3")
+
+        // The cleanup is the first scan after the work loses its last photo.
+        let cleanup = try await catalog.previewCleanup(source)
+        try verify(cleanup.paths == [photo.relativePath] && cleanup.collectionReferences == 1)
+        try await catalog.cleanMissing(cleanup)
+        let cleaned = try await catalog.snapshot()
+        try verify(cleaned.videoWorks.isEmpty)
+        try verify(cleaned.media.contains { $0.id == work.video.id && $0.isAvailable })
+        try verify(cleaned.media.contains { $0.name == "new.mp3" && $0.isAvailable })
+        try verify(!cleaned.media.contains { $0.id == photo.id })
+        try verify(cleaned.albums.first?.mediaIDs == [work.video.id])
+        let backup = try await catalog.portableBackup()
+        let file = fixtures.directory("portable.json")
+        try backup.encoded().write(to: file)
+        _ = try PortableLibraryBackup.load(file)
     }
 
     static func checkOrderingAndBatchReferenceRemoval() async throws {

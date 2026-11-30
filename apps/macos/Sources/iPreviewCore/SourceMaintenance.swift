@@ -55,6 +55,10 @@ extension Catalog {
     }
 
     public func previewCleanup(_ source: Source) throws -> SourceCleanupPlan {
+        try inspectCleanup(source).plan
+    }
+
+    private func inspectCleanup(_ source: Source) throws -> (plan: SourceCleanupPlan, scan: SourceScan) {
         let version = try scanVersion(for: source.id)
         guard source.isAvailable else { throw ScanError.inaccessibleRoot(source.name) }
         try checkRegisteredSource(source)
@@ -74,13 +78,15 @@ extension Catalog {
         let coverReferences = try referenceCount(
             "SELECT cover.media_id FROM source_album_cover_media AS cover JOIN media ON media.id = cover.media_id WHERE media.source_id = ?",
             in: source, to: ids)
-        return SourceCleanupPlan(source: source, paths: missing.map(\.path), collectionReferences: collectionReferences,
-                                 coverReferences: coverReferences, mediaIDs: missing.map(\.id),
-                                 rootIdentity: identity, version: version)
+        let plan = SourceCleanupPlan(source: source, paths: missing.map(\.path), collectionReferences: collectionReferences,
+                                     coverReferences: coverReferences, mediaIDs: missing.map(\.id),
+                                     rootIdentity: identity, version: version)
+        return (plan, scan)
     }
 
     public func cleanMissing(_ plan: SourceCleanupPlan) throws {
-        guard try previewCleanup(plan.source) == plan else { throw SourceRenameError.staleScan }
+        let (latest, scan) = try inspectCleanup(plan.source)
+        guard latest == plan else { throw SourceRenameError.staleScan }
         try database.transaction {
             guard try scanVersion(for: plan.source.id) == plan.version,
                   try SourceScanner.rootIdentity(plan.source.url) == plan.rootIdentity else {
@@ -91,6 +97,7 @@ extension Catalog {
                 guard try SourceScanner.confirmedMissing(path, in: plan.source) else { throw SourceRenameError.staleScan }
                 bindings.append([.integer(id)])
             }
+            try replaceMedia(sourceID: plan.source.id, entries: scan.entries)
             try database.repeated("DELETE FROM album_media WHERE media_id = ?", bindings: bindings)
             try database.repeated("DELETE FROM source_album_cover_media WHERE media_id = ?", bindings: bindings)
             try database.repeated("DELETE FROM media WHERE id = ?", bindings: bindings)
