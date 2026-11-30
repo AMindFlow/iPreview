@@ -11,14 +11,14 @@ internal sealed class Mp3MetadataEdit
     private const string Unavailable = "只能编辑可安全写入的 NTFS 本地文件。";
     private const string Verification = "无法校验待保存的文件或备份，原文件未替换。";
 
-    private readonly Media media;
+    internal Media Media { get; }
     private readonly FileFingerprint expected;
     public string Title { get; }
     public string Artist { get; }
 
     public Mp3MetadataEdit(Media media)
     {
-        this.media = media;
+        Media = media;
         var path = ResolvePath();
         using var source = OpenOriginal(path);
         expected = ReadFingerprint(source);
@@ -27,18 +27,20 @@ internal sealed class Mp3MetadataEdit
         Artist = tags.Artist;
     }
 
-    public string? Save(string title, string artist, string dataDirectory)
+    public string? Save(string title, string artist, string dataDirectory, Action<Action> commit)
     {
         title = string.IsNullOrWhiteSpace(title) ? "" : title;
         artist = string.IsNullOrWhiteSpace(artist) ? "" : artist;
         var path = ResolvePath();
-        using var pinnedParent = SourceRename.OpenParent(media.Source, media.RelativePath);
+        using var pinnedParent = SourceRename.OpenParent(Media.Source, Media.RelativePath);
         var parent = Path.GetDirectoryName(path)!;
         var nonce = Guid.NewGuid().ToString("N");
         var staged = Path.Combine(parent, $".ipreview-{nonce}.tmp");
         var displaced = Path.Combine(parent, $".ipreview-{nonce}.original");
-        string? backup = null;
-        string stageIdentity;
+        OriginalBackup? backup = null;
+        string? stageIdentity = null;
+        string? displacedIdentity = null;
+        var attempted = false;
         var completed = false;
         var needsRecovery = false;
 
@@ -53,10 +55,14 @@ internal sealed class Mp3MetadataEdit
                     return null;
 
                 backup = MakeBackup(dataDirectory, path, source);
-                using var verified = File.OpenRead(Path.Combine(backup, "original.mp3"));
+                using var verified = File.OpenRead(backup.FilePath);
+                if (SourceRename.Identity(verified.SafeFileHandle) != backup.FileIdentity ||
+                    Convert.ToHexString(SHA256.HashData(verified)) != expected.Hash)
+                    throw new IOException(Verification);
                 verified.Position = tags.PayloadOffset;
                 using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                 {
+                    stageIdentity = SourceRename.Identity(output.SafeFileHandle);
                     output.Write(prefix);
                     verified.CopyTo(output);
                     output.Flush(flushToDisk: true);
@@ -72,35 +78,40 @@ internal sealed class Mp3MetadataEdit
                     output.Position = updated.PayloadOffset;
                     if (!SHA256.HashData(output).AsSpan().SequenceEqual(SHA256.HashData(verified)))
                         throw new IOException(Verification);
-                    stageIdentity = SourceRename.Identity(output.SafeFileHandle);
                 }
-                SourceRename.AssertPath(pinnedParent, media.Source, SourceRename.SplitPath(media.RelativePath).Parent, isDirectory: true);
+                SourceRename.AssertPath(pinnedParent, Media.Source, SourceRename.SplitPath(Media.RelativePath).Parent, isDirectory: true);
                 using var current = OpenOriginal(path);
                 RequireExpected(current);
             }
 
             try
             {
-                using (var final = SourceRename.Open(media.Source, media.RelativePath, isDirectory: false, forRename: false))
+                commit(() =>
                 {
-                    if (SourceRename.Identity(final) != expected.Identity || PathIdentity(staged) != stageIdentity)
-                        throw new IOException(Changed);
-                    File.Replace(staged, path, displaced);
-                }
-                using (var original = File.OpenRead(displaced))
-                {
+                    using (var final = SourceRename.Open(Media.Source, Media.RelativePath, isDirectory: false, forRename: false))
+                    {
+                        if (SourceRename.Identity(final) != expected.Identity || PathIdentity(staged) != stageIdentity)
+                            throw new IOException(Changed);
+                        attempted = true;
+                        File.Replace(staged, path, displaced);
+                    }
+                    using var original = File.OpenRead(displaced);
+                    displacedIdentity = SourceRename.Identity(original.SafeFileHandle);
                     RequireExpected(original);
-                }
-                if (PathIdentity(path) != stageIdentity)
-                    throw new IOException(Changed);
+                    if (PathIdentity(path) != stageIdentity)
+                        throw new IOException(Changed);
+                });
                 completed = true;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (attempted && (error is IOException or UnauthorizedAccessException or Sqlite.Failure))
             {
                 try
                 {
-                    if (File.Exists(displaced))
+                    var displacedNow = PathIdentity(displaced);
+                    if (displacedNow is not null)
                     {
+                        if (displacedNow != (displacedIdentity ?? expected.Identity))
+                            throw new IOException(Changed);
                         if (!File.Exists(path))
                             File.Move(displaced, path);
                         else if (PathIdentity(path) == stageIdentity)
@@ -116,30 +127,30 @@ internal sealed class Mp3MetadataEdit
                 catch (Exception recoveryError) when (recoveryError is IOException or UnauthorizedAccessException)
                 {
                     needsRecovery = true;
-                    throw new IOException($"无法确认写入结果。请先核对原位置，再查阅恢复说明「{backup}」和暂存原件「{displaced}」。", error);
+                    throw new IOException($"无法确认写入结果。请先核对原位置，再查阅恢复说明「{backup?.Path}」和暂存原件「{displaced}」。", error);
                 }
                 throw;
             }
 
-            return backup;
+            return backup.Path;
         }
         finally
         {
             if (!needsRecovery)
             {
-                TryDelete(staged);
-                TryDelete(displaced);
-                if (!completed && backup is not null)
-                    TryDeleteDirectory(backup);
+                TryDeleteOwned(staged, stageIdentity);
+                TryDeleteOwned(displaced, displacedIdentity);
+                if (!completed)
+                    backup?.Discard();
             }
         }
     }
 
     private string ResolvePath()
     {
-        if (!media.IsAudio || !Path.GetExtension(media.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
+        if (!Media.IsAudio || !Path.GetExtension(Media.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
             throw new IOException(Unavailable);
-        var path = MediaFiles.OpenPath(media);
+        var path = MediaFiles.OpenPath(Media);
         var drive = new DriveInfo(Path.GetPathRoot(path)!);
         if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable) || drive.DriveFormat != "NTFS")
             throw new IOException(Unavailable);
@@ -151,7 +162,7 @@ internal sealed class Mp3MetadataEdit
         var original = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         try
         {
-            SourceRename.AssertPath(original.SafeFileHandle, media.Source, media.RelativePath, isDirectory: false);
+            SourceRename.AssertPath(original.SafeFileHandle, Media.Source, Media.RelativePath, isDirectory: false);
             var info = GetInformation(original.SafeFileHandle);
             if (((FileAttributes)info.Attributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0 || info.Links != 1)
                 throw new IOException(Unavailable);
@@ -170,18 +181,20 @@ internal sealed class Mp3MetadataEdit
             throw new IOException(Changed);
     }
 
-    private string MakeBackup(string dataDirectory, string original, FileStream source)
+    private OriginalBackup MakeBackup(string dataDirectory, string original, FileStream source)
     {
         var root = Path.Combine(dataDirectory, "MP3 Originals");
         Directory.CreateDirectory(root);
         if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
             throw new IOException(Unavailable);
-        var backup = Path.Combine(root, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(backup);
+        var backup = new OriginalBackup(Path.Combine(root, Guid.NewGuid().ToString("N")));
+        if (!CreateDirectoryW(backup.Path, IntPtr.Zero))
+            throw new IOException(Verification, Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
         try
         {
-            using (var copy = new FileStream(Path.Combine(backup, "original.mp3"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var copy = new FileStream(backup.FilePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
+                backup.FileIdentity = SourceRename.Identity(copy.SafeFileHandle);
                 source.Position = 0;
                 source.CopyTo(copy);
                 copy.Flush(flushToDisk: true);
@@ -190,7 +203,8 @@ internal sealed class Mp3MetadataEdit
                     throw new IOException(Verification);
             }
 
-            using var note = new FileStream(Path.Combine(backup, "恢复说明.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var note = new FileStream(backup.NotePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            backup.NoteIdentity = SourceRename.Identity(note.SafeFileHandle);
             note.Write(Encoding.UTF8.GetBytes($"""
                 原文件路径：{original}
                 备份文件：original.mp3
@@ -203,7 +217,7 @@ internal sealed class Mp3MetadataEdit
         }
         catch
         {
-            TryDeleteDirectory(backup);
+            backup.Discard();
             throw;
         }
     }
@@ -237,17 +251,39 @@ internal sealed class Mp3MetadataEdit
         }
     }
 
-    private static void TryDelete(string path)
+    private static void TryDeleteOwned(string path, string? owner)
     {
-        try { File.Delete(path); }
+        if (owner is null)
+            return;
+        try
+        {
+            if (PathIdentity(path) == owner)
+                File.Delete(path);
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
-    private static void TryDeleteDirectory(string path)
+    private sealed class OriginalBackup(string path)
     {
-        try { Directory.Delete(path, recursive: true); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        public string Path { get; } = path;
+        public string FilePath => System.IO.Path.Combine(Path, "original.mp3");
+        public string NotePath => System.IO.Path.Combine(Path, "恢复说明.txt");
+        public string? FileIdentity { get; set; }
+        public string? NoteIdentity { get; set; }
+
+        public void Discard()
+        {
+            TryDeleteOwned(FilePath, FileIdentity);
+            TryDeleteOwned(NotePath, NoteIdentity);
+            try { Directory.Delete(Path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
 
     private static FileInformation GetInformation(SafeFileHandle file)
     {

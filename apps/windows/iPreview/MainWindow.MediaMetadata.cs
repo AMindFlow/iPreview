@@ -132,8 +132,8 @@ public sealed partial class MainWindow
         {
             try
             {
-                var indexed = Database.RequireIndexedMp3(item);
-                var opened = await Task.Run(() => new Mp3MetadataEdit(indexed));
+                var catalog = Database;
+                var opened = await Task.Run(() => catalog.EditMp3Metadata(item));
                 if (closed)
                     return;
                 edit = opened;
@@ -160,10 +160,9 @@ public sealed partial class MainWindow
             var newArtist = artist.Text;
             try
             {
-                Database.RequireIndexedMp3(item);
-                var directory = Database.Mp3BackupDataDirectory;
+                var catalog = Database;
                 if (edit is { } editing)
-                    backup = await Task.Run(() => editing.Save(newTitle, newArtist, directory));
+                    backup = await Task.Run(() => catalog.SaveMp3Metadata(editing, newTitle, newArtist));
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
             {

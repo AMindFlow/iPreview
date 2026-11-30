@@ -83,8 +83,11 @@ struct Mp3Tags {
                   body[start + 8] == 0, body[start + 9] == 0,
                   let size = readSize(body[(start + 4)..<(start + 8)], synchsafe: version == 4),
                   size > 0, size <= body.count - start - frameHeaderSize else { throw Mp3EditError.unsupported }
+            let id = String(decoding: idBytes, as: UTF8.self)
+            // These frames can refer to byte offsets that shift when a tag is rewritten.
+            guard id != "CHAP", id != "ASPI", id != "SEEK" else { throw Mp3EditError.unsupported }
             let end = start + frameHeaderSize + size
-            frames.append(Frame(id: String(decoding: idBytes, as: UTF8.self), bytes: body.subdata(in: start..<end)))
+            frames.append(Frame(id: id, bytes: body.subdata(in: start..<end)))
             start = end
         }
         return frames
