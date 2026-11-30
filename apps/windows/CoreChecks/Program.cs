@@ -81,6 +81,7 @@ try
     PortableLibraryChecks.Run(Path.Combine(work, "portable-library"));
     await CheckSourceMaintenance(work);
     await CheckVideoWorkCleanup(work);
+    CheckPartialVideoWorkRescan(work);
     var creator = Path.Combine(work, "北京");
     var mixed = Path.Combine(work, "catalog");
     var flat = Path.Combine(work, "flat");
@@ -427,6 +428,55 @@ static async Task CheckVideoWorkCleanup(string root)
     var backup = Path.Combine(root, "maintenance-video-works-backup.ipreview-library.json");
     catalog.ExportPortableLibrary(backup);
     Check(PortableLibrary.Read(backup).Tables("video_works").Count() == 1, "cleanup produces a readable portable backup");
+}
+
+static void CheckPartialVideoWorkRescan(string root)
+{
+    var directory = Path.Combine(root, "partial-video-works");
+    const string protectedWork = "Maker/Protected";
+    const string changedWork = "Makery/Changed";
+    const string removedWork = "Makery/Removed";
+    const string newWork = "Makery/New";
+    const string original = "/附加写真集/图册/原照.jpg";
+    const string replacement = "/附加写真集/图册/替换.jpg";
+    foreach (var work in new[] { protectedWork, changedWork, removedWork })
+    {
+        AddFile(directory, work + "/视频/影片.mp4");
+        AddFile(directory, work + original);
+    }
+    using var catalog = new Catalog(Path.Combine(root, "partial-video-works-index"));
+    var id = catalog.Import(directory, Layout.MultiCreator, MediaFiles.Scan(directory, Layout.MultiCreator));
+    var before = catalog.Read().VideoWorks.ToDictionary(work => work.RelativePath);
+    Check(before.Count == 3, "partial scan fixture starts with three recognized works");
+
+    File.Delete(Path.Combine(directory, changedWork + original));
+    File.Delete(Path.Combine(directory, removedWork + original));
+    AddFile(directory, changedWork + replacement);
+    AddFile(directory, newWork + "/视频/影片.mp4");
+    AddFile(directory, newWork + original);
+
+    var readable = MediaFiles.Scan(directory, Layout.MultiCreator)
+        .Where(item => !item.RelativePath.StartsWith(protectedWork + "/", StringComparison.Ordinal)).ToList();
+    foreach (var failure in new[] { "Maker", protectedWork, protectedWork + "/附加写真集/图册" })
+    {
+        catalog.Rescan(id, readable, issues: [new(failure, "fixture access denied")]);
+        var indexed = catalog.Read().VideoWorks.ToDictionary(work => work.RelativePath);
+        var held = indexed[protectedWork];
+        Check(held.Video == before[protectedWork].Video &&
+            held.PhotoSets.Single().Photos.SequenceEqual(before[protectedWork].PhotoSets.Single().Photos),
+            "an ancestor, exact, or descendant scan issue preserves the work and its indexed photos");
+        Check(indexed[changedWork].Video.Id == before[changedWork].Video.Id &&
+            indexed[changedWork].PhotoSets.Single().Photos.Single().RelativePath == changedWork + replacement &&
+            indexed[newWork].PhotoSets.Single().Photos.Single().RelativePath == newWork + original &&
+            !indexed.ContainsKey(removedWork), "a partial scan updates only independently readable work roots");
+    }
+
+    File.Delete(Path.Combine(directory, protectedWork + original));
+    AddFile(directory, protectedWork + replacement);
+    catalog.Rescan(id, MediaFiles.Scan(directory, Layout.MultiCreator));
+    var confirmed = catalog.Read().VideoWorks.Single(work => work.RelativePath == protectedWork);
+    Check(confirmed.PhotoSets.Single().Photos.Single().RelativePath == protectedWork + replacement,
+        "a complete scan refreshes the formerly protected work");
 }
 
 static void AddFile(string folder, string relative)

@@ -234,15 +234,17 @@ internal sealed partial class Catalog : IDisposable
 
     private void ReplaceScan(long source, List<ScannedMedia> files, IReadOnlyList<SourceScanIssue>? issues = null)
     {
+        List<(long Video, string Root)> previousWorks = [];
         database.Execute("UPDATE sources SET available = 1 WHERE id = ?;", source);
         if (issues is not { Count: > 0 })
             database.Execute("UPDATE media SET available = 0 WHERE source_id = ?;", source);
         else
         {
+            previousWorks = ReadIndexedWorkRoots(source);
+            var uncertainRoots = previousWorks.Where(work => WorkHasScanIssue(work.Root, issues)).Select(work => work.Root).ToArray();
             foreach (var item in IndexedPaths(source))
-                if (!issues.Any(issue => issue.Path == "." ||
-                    item.Path.Equals(issue.Path, StringComparison.OrdinalIgnoreCase) ||
-                    item.Path.StartsWith(issue.Path + "/", StringComparison.OrdinalIgnoreCase)))
+                if (!issues.Any(issue => InScanSubtree(item.Path, issue.Path)) &&
+                    !uncertainRoots.Any(root => InScanSubtree(item.Path, root)))
                     database.Execute("UPDATE media SET available = 0 WHERE id = ?;", item.Id);
         }
         foreach (var file in files)
@@ -253,9 +255,12 @@ internal sealed partial class Catalog : IDisposable
                 ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1;
                 """, source, file.RelativePath, MediaFiles.StoreKind(file.Kind));
         }
-        if (issues is not { Count: > 0 })
-            ReplaceVideoWorks(source, files);
+        ReplaceVideoWorks(source, files, issues, previousWorks);
     }
+
+    private static bool InScanSubtree(string path, string parent) => parent is "" or "." ||
+        path.Equals(parent, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(parent + "/", StringComparison.OrdinalIgnoreCase);
 
     public long CreateAlbum(string name, long? media = null)
     {
