@@ -3,6 +3,7 @@ using System.Security.Principal;
 using IPreview;
 
 await Mp3ArtworkChecks.Run();
+await WaveInfoChecks.Run();
 
 var seek = new VideoSeek();
 Check(seek.RequestPosition(54, 1) == 54, "send the first seek to the engine");
