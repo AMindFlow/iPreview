@@ -4,8 +4,11 @@
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../apps/windows/iPreview/Core/MediaRecycleBin.cs" />
+    <Compile Include="../../apps/windows/iPreview/Core/*.cs" />
+    <EmbeddedResource Include="../../shared/migrations/*.sql"
+                      LogicalName="iPreview.Migrations.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
