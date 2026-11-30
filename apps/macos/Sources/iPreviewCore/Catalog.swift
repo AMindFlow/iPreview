@@ -196,6 +196,8 @@ public actor Catalog {
             try validateScan(expectedVersion)
             try SourceRename(database: database).blockImport(path: root.path)
             let path = SQLiteValue.text(root.path)
+            let otherPaths = try database.select("SELECT path FROM sources WHERE path != ?", [path]) { textColumn($0, 0) }
+            try rejectDuplicateRoot(root, registeredPaths: otherPaths)
             let layout = SQLiteValue.text(candidate.layout.rawValue)
             try database.execute("""
                 INSERT INTO sources (id, path, layout, display_name)

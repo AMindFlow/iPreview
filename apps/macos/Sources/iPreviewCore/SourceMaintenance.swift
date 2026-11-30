@@ -117,8 +117,12 @@ extension Catalog {
         try checkRegisteredSource(source)
         try SourceRename(database: database).blockImport(path: root.path)
         let otherPaths = try database.select("SELECT path FROM sources WHERE id != ?", [.integer(source.id)]) { textColumn($0, 0) }
+        try rejectDuplicateRoot(root, registeredPaths: otherPaths)
+    }
+
+    func rejectDuplicateRoot(_ root: URL, registeredPaths: [String]) throws {
         let identity = try SourceScanner.rootIdentity(root)
-        for path in otherPaths {
+        for path in registeredPaths {
             let other = URL(fileURLWithPath: path, isDirectory: true)
             if root.path == other.path || (try? SourceScanner.rootIdentity(other)) == identity {
                 throw ScanError.duplicateSource
