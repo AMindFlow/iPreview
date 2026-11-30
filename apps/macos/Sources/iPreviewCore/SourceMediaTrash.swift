@@ -1,10 +1,11 @@
+import Darwin
 import Foundation
 import SQLite3
 
 public struct SourceMediaTrashTarget: Identifiable, Sendable {
     public let media: Media
     public let url: URL
-    fileprivate let identity: String
+    fileprivate let identity: TrashFileIdentity
 
     public var id: Int64 { media.id }
 }
@@ -22,7 +23,7 @@ public extension Catalog {
                 let current = try checkedTrashTarget(target.media)
                 guard current.identity == target.identity else { throw MediaTrashError.changed }
                 try FileManager.default.trashItem(at: current.url, resultingItemURL: &movedTo)
-                guard let result = movedTo as URL?, try SourceRename.mediaIdentity(at: result) == target.identity else {
+                guard let result = movedTo as URL?, try TrashFileIdentity(at: result) == target.identity else {
                     throw MediaTrashError.uncertain(target.url, movedTo as URL?)
                 }
                 try database.execute("UPDATE media SET available = 0 WHERE id = ?", [.integer(target.id)])
@@ -47,13 +48,33 @@ public extension Catalog {
         let url = try media.readableURL()
         do {
             try rename.checkOverlaps(source: media.source, paths: [media.relativePath], isDirectory: false)
-            guard let identity = try SourceRename.mediaIdentity(at: url) else { throw MediaTrashError.changed }
-            return SourceMediaTrashTarget(media: media, url: url, identity: identity)
+            guard try url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true else {
+                throw MediaTrashError.unsupportedVolume
+            }
+            return SourceMediaTrashTarget(media: media, url: url, identity: try TrashFileIdentity(at: url))
         } catch SourceRenameError.overlappingSources {
             throw MediaTrashError.overlappingSources
-        } catch SourceRenameError.unsupportedVolume {
-            throw MediaTrashError.unsupportedVolume
         }
+    }
+}
+
+private struct TrashFileIdentity: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let birthSeconds: time_t
+    let birthNanoseconds: Int
+
+    init(at url: URL) throws {
+        var value = stat()
+        // Check a known item directly. Listing the Trash directory requires broader macOS access.
+        guard lstat(url.path, &value) == 0,
+              value.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG),
+              value.st_flags & UInt32(UF_HIDDEN) == 0 else { throw MediaTrashError.changed }
+        guard value.st_ino != 0, value.st_birthtimespec.tv_sec != 0 else { throw MediaTrashError.unsupportedVolume }
+        device = value.st_dev
+        inode = value.st_ino
+        birthSeconds = value.st_birthtimespec.tv_sec
+        birthNanoseconds = value.st_birthtimespec.tv_nsec
     }
 }
 
