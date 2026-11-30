@@ -81,6 +81,7 @@ try
     CheckAudioCatalogUpgrade(work);
     PortableLibraryChecks.Run(Path.Combine(work, "portable-library"));
     await CheckSourceMaintenance(work);
+    await CheckVideoWorkCleanup(work);
     var creator = Path.Combine(work, "北京");
     var mixed = Path.Combine(work, "catalog");
     var flat = Path.Combine(work, "flat");
@@ -387,6 +388,45 @@ static async Task CheckSourceMaintenance(string work)
     Check(catalog.Read().AlbumMembers[collection].Single().Id == before["Album/Keep.jpg"].Id &&
         catalog.ReadSourceAlbumOrganization(organized).ConfiguredCoverIds.Count == 0 &&
         File.Exists(Path.Combine(offlinePath, "Album", "Missing.jpg")), "cleanup removes only the listed collection and cover references");
+}
+
+static async Task CheckVideoWorkCleanup(string root)
+{
+    var directory = Path.Combine(root, "maintenance-video-works");
+    const string coverOnly = "Maker/Cover only/";
+    const string replacement = "Maker/Replacement/";
+    const string originalPhoto = "附加写真集/图册/原照.jpg";
+    const string cover = "附加写真集/图册/封面.jpg";
+    const string newPhoto = "附加写真集/图册/新照.jpg";
+    foreach (var work in new[] { coverOnly, replacement })
+    {
+        AddFile(directory, work + "视频/影片.mp4");
+        AddFile(directory, work + cover);
+        AddFile(directory, work + originalPhoto);
+    }
+    using var catalog = new Catalog(Path.Combine(root, "maintenance-video-works-index"));
+    var id = catalog.Import(directory, Layout.MultiCreator, MediaFiles.Scan(directory, Layout.MultiCreator));
+    var before = catalog.Read();
+    Check(before.VideoWorks.Count == 2, "cleanup fixture starts with two works with photos");
+    var coverOnlyWork = before.VideoWorks.Single(work => work.RelativePath == coverOnly.TrimEnd('/'));
+    var replacementWork = before.VideoWorks.Single(work => work.RelativePath == replacement.TrimEnd('/'));
+
+    foreach (var work in new[] { coverOnly, replacement })
+        File.Delete(Path.Combine(directory, work + originalPhoto));
+    AddFile(directory, replacement + newPhoto);
+    var plan = await catalog.PreviewCleanupAsync(before.Sources[id], CancellationToken.None);
+    Check(plan.Paths.Count == 2 && plan.Paths.All(path => path.EndsWith(originalPhoto, StringComparison.Ordinal)),
+        "only entries for the physically missing photos are scheduled for deletion");
+    await catalog.CleanMissingAsync(plan, CancellationToken.None);
+
+    var after = catalog.Read();
+    var remaining = after.VideoWorks.Single();
+    Check(remaining.Video.Id == replacementWork.Video.Id && remaining.PhotoSets.Single().Photos.Single().RelativePath == replacement + newPhoto &&
+        after.Media.Any(item => item.Id == coverOnlyWork.Video.Id) && File.Exists(Path.Combine(directory, coverOnly + cover)),
+        "cleanup reclassifies the cover-only work and indexes the replacement photo without deleting the former work's video or cover");
+    var backup = Path.Combine(root, "maintenance-video-works-backup.ipreview-library.json");
+    catalog.ExportPortableLibrary(backup);
+    Check(PortableLibrary.Read(backup).Tables("video_works").Count() == 1, "cleanup produces a readable portable backup");
 }
 
 static void AddFile(string folder, string relative)
