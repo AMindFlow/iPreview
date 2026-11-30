@@ -26,7 +26,7 @@ struct LibraryView: View {
     @ViewState private var titleDraft = ""
     @ViewState private var titleSelection: TextSelection?
     @ViewState private var addAlbumMedia: VirtualAlbum?
-    @ViewState private var videoMetadata: Media?
+    @ViewState private var mediaMetadata: Media?
     @ViewState private var settingsSheet = false
     @ViewState private var backupSaved = false
     @ViewState private var removalSelection: Set<Int64>?
@@ -54,7 +54,7 @@ struct LibraryView: View {
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
             && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
-            && organizationTarget == nil && videoMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
+            && organizationTarget == nil && mediaMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
 
     private var canChangeBrowseMode: Bool {
@@ -64,7 +64,7 @@ struct LibraryView: View {
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
               !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
-              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !settingsSheet,
+              addAlbumMedia == nil, organizationTarget == nil, mediaMetadata == nil, !settingsSheet,
               model.inspection == nil, model.error == nil else {
             return LibrarySearchActions(show: nil)
         }
@@ -108,10 +108,10 @@ struct LibraryView: View {
         .sheet(item: $addAlbumMedia) { album in
             AlbumMediaPicker(album: album, model: model)
         }
-        .sheet(item: $videoMetadata, onDismiss: {
+        .sheet(item: $mediaMetadata, onDismiss: {
             if preview == nil, videoWorkPreview == nil { focusBrowser() }
         }) { media in
-            VideoMetadataSheet(media: media)
+            MediaMetadataSheet(media: media)
         }
         .alert("删除合集", isPresented: Binding(
             get: { albumDeletion != nil },
@@ -1142,8 +1142,8 @@ struct LibraryView: View {
                 }
             }
             .contextMenu {
-                if item.kind == .video, !adjusting {
-                    Button("媒体元信息") { videoMetadata = item }
+                if item.kind != .image, !adjusting {
+                    Button("媒体元信息") { mediaMetadata = item }
                 }
                 if let album, removalSelection == nil {
                     Button("从合集移除", role: .destructive) {
@@ -1395,7 +1395,7 @@ struct LibraryView: View {
     }
 
     private func metadataAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
-        guard videoMetadata == nil else { return nil }
+        guard mediaMetadata == nil else { return nil }
         let item: Media?
         if let preview {
             item = preview.closingSelection == nil ? preview.media : nil
@@ -1405,8 +1405,8 @@ struct LibraryView: View {
             guard canChooseFolder, titleEdit == nil, removalSelection == nil else { return nil }
             item = scope.items.first { $0.id == selected }
         }
-        guard let item, item.kind == .video else { return nil }
-        return { videoMetadata = item }
+        guard let item, item.kind != .image else { return nil }
+        return { mediaMetadata = item }
     }
 }
 
