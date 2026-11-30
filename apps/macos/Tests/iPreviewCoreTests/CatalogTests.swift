@@ -63,6 +63,7 @@ struct CatalogChecks {
         try await checkCleanupAfterLastWorkPhoto()
         try await checkSearch()
         try await checkSourceRename()
+        try await checkReclaimingRenameDestination()
         try await checkReservedDirectoryName()
         try await checkStaleFolderAnchor()
         try await checkRenameRecovery()
@@ -1302,6 +1303,79 @@ struct CatalogChecks {
         let afterBytes = try paths.map { try Data(contentsOf: $0) }
         let afterTimes = try paths.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
         try verify(afterBytes == bytes && afterTimes == times)
+    }
+
+    static func checkReclaimingRenameDestination() async throws {
+        let fixtures = try Fixtures()
+        for name in ["1.mp3", "1.mp4", "2.mp3", "protected.mp3", "recovery.mp3"] {
+            try fixtures.file("Source/" + name)
+        }
+        let root = fixtures.directory("Source")
+        let inspected = try SourceScanner.inspect(root, dataDirectory: fixtures.databaseDirectory)
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspected.root, candidate: try required(inspected.candidates.first))
+        let before = try await catalog.snapshot()
+        let track = try required(before.media.first { $0.name == "2.mp3" })
+        let stale = try required(before.media.first { $0.name == "1.mp3" })
+        let protected = try required(before.media.first { $0.name == "protected.mp3" })
+        let recovery = try required(before.media.first { $0.name == "recovery.mp3" })
+        let collection = try await catalog.createAlbum(named: "保持引用")
+        try await catalog.append(mediaIDs: [protected.id, track.id], to: collection)
+        for item in [stale, protected, recovery] {
+            try FileManager.default.moveItem(at: root.appendingPathComponent(item.name),
+                                             to: fixtures.directory(item.name))
+        }
+        try await catalog.update(source: track.source, entries: SourceScanner.rescan(track.source))
+
+        let occupied = root.appendingPathComponent("1.mp3")
+        let unrelated = Data("different on-disk file".utf8)
+        try unrelated.write(to: occupied)
+        do {
+            _ = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "1")
+            throw CheckFailure(location: "disk collision should be rejected before inspecting the index")
+        } catch SourceRenameError.diskCollision {}
+        let diskBytes = try Data(contentsOf: occupied)
+        try verify(diskBytes == unrelated)
+        try FileManager.default.moveItem(at: occupied, to: fixtures.directory("collision.mp3"))
+        do {
+            _ = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "protected")
+            throw CheckFailure(location: "referenced missing destination must stay reserved")
+        } catch SourceRenameError.indexedCollision {}
+
+        try fixtures.sql("""
+            CREATE TRIGGER reject_reuse BEFORE UPDATE OF relative_path ON media
+            BEGIN SELECT RAISE(ABORT, 'reject destination reuse'); END;
+            """)
+        do {
+            _ = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "1")
+            throw CheckFailure(location: "failed index update should restore both rows")
+        } catch {
+            try verify(error.localizedDescription.contains("reject destination reuse"))
+        }
+        let rolledBack = try await catalog.snapshot()
+        try verify(rolledBack.media.contains { $0.id == stale.id && !$0.isAvailable })
+        try verify(FileManager.default.fileExists(atPath: root.appendingPathComponent("2.mp3").path))
+        try verify(!FileManager.default.fileExists(atPath: occupied.path))
+        try fixtures.sql("DROP TRIGGER reject_reuse")
+
+        let renamed = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "1")
+        try verify(renamed == "1.mp3")
+        let after = try await catalog.snapshot()
+        try verify(after.media.contains { $0.id == track.id && $0.name == "1.mp3" && $0.isAvailable })
+        try verify(!after.media.contains { $0.id == stale.id })
+        try verify(after.media.contains { $0.name == "1.mp4" && $0.isAvailable })
+        try verify(after.media.contains { $0.id == protected.id && !$0.isAvailable })
+        try verify(after.albums.first { $0.id == collection }?.mediaIDs == [protected.id, track.id])
+
+        let identity = try renameFixtureIdentity(occupied)
+        try fixtures.sql("INSERT INTO pending_rename VALUES (1, \(track.source.id), '1.mp3', 'recovery.mp3', 0, '\(identity)')")
+        try FileManager.default.moveItem(at: occupied, to: root.appendingPathComponent("recovery.mp3"))
+        let reopened = try Catalog(directory: fixtures.databaseDirectory)
+        try verify(reopened.renameRecoveryNotice == nil)
+        let recovered = try await reopened.snapshot()
+        try verify(recovered.media.contains { $0.id == track.id && $0.name == "recovery.mp3" && $0.isAvailable })
+        try verify(!recovered.media.contains { $0.id == recovery.id })
+        try verify(recovered.albums.first { $0.id == collection }?.mediaIDs == [protected.id, track.id])
     }
 
     static func checkSourceRename() async throws {

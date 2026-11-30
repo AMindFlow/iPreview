@@ -5,7 +5,8 @@ import SQLite3
 public enum SourceRenameError: LocalizedError {
     case invalidName
     case unavailable
-    case collision
+    case diskCollision
+    case indexedCollision
     case overlappingSources
     case unsupportedVolume
     case unsafeFilesystem(String)
@@ -17,7 +18,8 @@ public enum SourceRenameError: LocalizedError {
         switch self {
         case .invalidName: "请输入有效的名称。名称不能以点开头或包含路径分隔符。"
         case .unavailable: "源文件或文件夹已离线、移动或无法安全定位。"
-        case .collision: "目标名称已存在于磁盘或媒体索引中。"
+        case .diskCollision: "目标名称已存在于磁盘。"
+        case .indexedCollision: "目标名称仍由媒体库中的记录占用。"
         case .overlappingSources: "此项与另一个已导入的媒体源重叠，无法安全重命名。"
         case .unsupportedVolume: "此版本的 macOS 源文件重命名需要 APFS 磁盘。"
         case .unsafeFilesystem(let detail): "无法安全重命名源文件或文件夹：\(detail)"
@@ -45,6 +47,11 @@ private struct RenameIntent: Equatable {
     var newName: String { newPath.components(separatedBy: "/").last! }
 
     var recoveryError: SourceRenameError { .uncertain(oldPath: oldPath, newPath: newPath) }
+}
+
+private struct RenameProjection {
+    let changes: [(id: Int64, path: String)]
+    let staleDestinationID: Int64?
 }
 
 struct SourceRename {
@@ -80,10 +87,13 @@ struct SourceRename {
             }
             let intent = RenameIntent(sourceID: sourceID, oldPath: path, newPath: newPath,
                                       isDirectory: mediaID == nil, identity: identity)
-            _ = try checkedChanges(for: intent, expectedID: expectedID)
-            if literalEqual(path, newPath) { return nil }
+            if literalEqual(path, newPath) {
+                _ = try checkedChanges(for: intent, expectedID: expectedID)
+                return nil
+            }
             try checkOverlaps(source: source, paths: [intent.oldPath, intent.newPath], isDirectory: intent.isDirectory)
             try parent.checkDestination(old: oldName, new: newLeaf, beingMoved: identity, directory: intent.isDirectory)
+            _ = try checkedChanges(for: intent, expectedID: expectedID)
             try database.execute(
                 "INSERT INTO pending_rename VALUES (1, ?, ?, ?, ?, ?)",
                 [.integer(sourceID), .text(path), .text(newPath), .integer(intent.isDirectory ? 1 : 0), .text(identity)]
@@ -99,10 +109,10 @@ struct SourceRename {
                 let source = try availableSource(id: sourceID)
                 try checkOverlaps(source: source, paths: [intent.oldPath, intent.newPath], isDirectory: intent.isDirectory)
                 try parent.verifyLocation(root: source.path, components: oldParts.dropLast())
-                let changes = try checkedChanges(for: intent, expectedID: expectedID)
-                guard try parent.state(of: intent) == .original else { throw SourceRenameError.pending }
                 try parent.checkDestination(old: intent.oldName, new: intent.newName,
                                             beingMoved: intent.identity, directory: intent.isDirectory)
+                let changes = try checkedChanges(for: intent, expectedID: expectedID)
+                guard try parent.state(of: intent) == .original else { throw SourceRenameError.pending }
                 try parent.move(intent.oldName, to: intent.newName)
                 moved = true
                 guard try parent.state(of: intent) == .final else { throw SourceRenameError.pending }
@@ -219,7 +229,7 @@ struct SourceRename {
         }
     }
 
-    private func checkedChanges(for intent: RenameIntent, expectedID: Int64?) throws -> [(id: Int64, path: String)] {
+    private func checkedChanges(for intent: RenameIntent, expectedID: Int64?) throws -> RenameProjection {
         let rows = try database.select("SELECT id, relative_path, available FROM media WHERE source_id = ?",
                                        [.integer(intent.sourceID)]) { row in
             (id: sqlite3_column_int64(row, 0), path: textColumn(row, 1), available: sqlite3_column_int(row, 2) == 1)
@@ -233,22 +243,37 @@ struct SourceRename {
         }
         let affectedIDs = Set(affected.map(\.id))
         let newKey = collisionKey(intent.newPath)
-        if rows.contains(where: { row in
-            guard !affectedIDs.contains(row.id) else { return false }
+        var staleDestinationID: Int64?
+        for row in rows where !affectedIDs.contains(row.id) {
             let key = collisionKey(row.path)
-            return key == newKey || key.hasPrefix(newKey + "/")
-        }) {
-            throw SourceRenameError.collision
+            guard key == newKey || key.hasPrefix(newKey + "/") else { continue }
+            guard !intent.isDirectory, literalEqual(row.path, intent.newPath), !row.available,
+                  try hasNoReferences(to: row.id) else { throw SourceRenameError.indexedCollision }
+            staleDestinationID = row.id
         }
-        return affected.map { row in
+        let changes = affected.map { row in
             let suffix = String(decoding: row.path.utf8.dropFirst(intent.oldPath.utf8.count), as: UTF8.self)
             return (row.id, intent.newPath + suffix)
         }
+        return RenameProjection(changes: changes, staleDestinationID: staleDestinationID)
     }
 
-    private func update(_ changes: [(id: Int64, path: String)], for intent: RenameIntent) throws {
+    private func hasNoReferences(to id: Int64) throws -> Bool {
+        try database.select("""
+            SELECT 1 FROM album_media WHERE media_id = ?1
+            UNION ALL SELECT 1 FROM source_album_cover_media WHERE media_id = ?1
+            UNION ALL SELECT 1 FROM video_works WHERE video_id = ?1
+            UNION ALL SELECT 1 FROM video_work_images WHERE media_id = ?1
+            LIMIT 1
+            """, [.integer(id)]) { _ in true }.isEmpty
+    }
+
+    private func update(_ projection: RenameProjection, for intent: RenameIntent) throws {
+        if let staleID = projection.staleDestinationID {
+            try database.execute("DELETE FROM media WHERE id = ?", [.integer(staleID)])
+        }
         try database.repeated("UPDATE media SET relative_path = ? WHERE id = ?",
-                              bindings: changes.map { [.text($0.path), .integer($0.id)] })
+                              bindings: projection.changes.map { [.text($0.path), .integer($0.id)] })
         if intent.isDirectory {
             let oldPath = SQLiteValue.text(intent.oldPath)
             try database.execute("""
@@ -392,7 +417,7 @@ private final class RenameParent {
             // A case-insensitive lookup may find the old entry under both spellings.
             let occupied = try exactNames([old, new])
             guard occupied.count == 1, literalEqual(occupied[0], old),
-                  try identity(of: new, directory: directory) == beingMoved else { throw SourceRenameError.collision }
+                  try identity(of: new, directory: directory) == beingMoved else { throw SourceRenameError.diskCollision }
         } else if errno != ENOENT {
             throw systemError()
         }
@@ -400,7 +425,7 @@ private final class RenameParent {
 
     func move(_ old: String, to new: String) throws {
         guard renameatx_np(descriptor, old, descriptor, new, UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0 else {
-            if errno == EEXIST { throw SourceRenameError.collision }
+            if errno == EEXIST { throw SourceRenameError.diskCollision }
             throw systemError()
         }
     }

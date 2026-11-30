@@ -1061,7 +1061,7 @@ struct LibraryView: View {
                     .focusable()
                     .focusEffectDisabled()
                     .focused($focus, equals: .browser)
-                    .onKeyPress(keys: [.space, .return, .escape, .leftArrow, .rightArrow, .upArrow, .downArrow],
+                    .onKeyPress(keys: [.space, .return, .escape, .delete, .leftArrow, .rightArrow, .upArrow, .downArrow],
                                 phases: [.down, .repeat]) { press in
                         if press.key == .escape {
                             if albumOrder.cancel() { return .handled }
@@ -1070,6 +1070,15 @@ struct LibraryView: View {
                                 return .handled
                             }
                             return backKey(press, sourceLayout: sourceLayout)
+                        }
+                        if press.key == .delete {
+                            guard press.modifiers == .command, canChooseFolder, titleEdit == nil,
+                                  removalSelection == nil, albumOrder.drag == nil,
+                                  let target = items.first(where: { $0.id == selected && $0.isAvailable }) else {
+                                return .ignored
+                            }
+                            if press.phase == .down { beginMediaTrash(target) }
+                            return .handled
                         }
                         if albumOrder.drag != nil { return .handled }
 
@@ -1228,7 +1237,7 @@ struct LibraryView: View {
                 }
                 if item.isAvailable, !adjusting {
                     Button("将原文件移到废纸篓…", role: .destructive) {
-                        Task { mediaTrash = await model.prepareMediaTrash(item) }
+                        beginMediaTrash(item)
                     }
                     .disabled(model.isWorking)
                 }
@@ -1444,6 +1453,10 @@ struct LibraryView: View {
                   selectedFolder == folder {
             selectedFolder = folder.renamedDirectory(in: edit, to: path)
         }
+    }
+
+    private func beginMediaTrash(_ item: Media) {
+        Task { mediaTrash = await model.prepareMediaTrash(item) }
     }
 
     private func beginRename(_ edit: SourceNameEdit) {

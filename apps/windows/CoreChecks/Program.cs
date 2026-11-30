@@ -268,6 +268,7 @@ try
     CheckLegacyWorkRolesWithExtraPictures(work);
     CheckLegacyWorkAlbumOrganization(work);
     CheckSourceRename(work);
+    CheckUnreferencedRenameDestination(work);
     Console.WriteLine("Windows catalog, search, preview navigation and source rename checks passed.");
 }
 finally
@@ -1189,6 +1190,7 @@ static void CheckSourceRename(string work)
         secondId = indexed.Single(item => item.FileName == "second.png").Id;
         albumId = catalog.CreateAlbum("物理重命名检查", coverId);
         catalog.AddToAlbum(albumId, secondId);
+        catalog.CreateAlbum("保留失联引用", indexed.Single(item => item.FileName == "used.jpg").Id);
         using (var organization = new Sqlite(indexPath))
         {
             organization.Execute("""
@@ -1319,6 +1321,56 @@ static void CheckSourceRename(string work)
         Check(File.Exists(Path.Combine(sourcePath, oldPath)) && File.Exists(Path.Combine(sourcePath, newPath)) &&
               catalog.Read().Media.Single(item => item.Id == secondId).RelativePath == newPath,
             "ambiguous recovery preserves both originals and the existing index");
+    }
+}
+
+static void CheckUnreferencedRenameDestination(string work)
+{
+    var sourcePath = Path.Combine(work, "reclaimable-rename-source");
+    foreach (var name in new[] { "1.mp3", "1.mp4", "2.mp3", "recovery.mp3" })
+        AddFile(sourcePath, name);
+    var data = Path.Combine(work, "reclaimable-rename-catalog");
+    var index = Catalog.GetCatalogPath(data);
+    using (var catalog = new Catalog(data))
+    {
+        var sourceId = catalog.Import(sourcePath, Layout.Flat, MediaFiles.Scan(sourcePath, Layout.Flat));
+        var original = catalog.Read().Media;
+        var track = original.Single(item => item.FileName == "2.mp3");
+        var stale = original.Single(item => item.FileName == "1.mp3");
+        var recovery = original.Single(item => item.FileName == "recovery.mp3");
+        var album = catalog.CreateAlbum("原引用", track.Id);
+        var target = Path.Combine(sourcePath, "1.mp3");
+        File.Move(target, Path.Combine(work, "held-rename-audio.mp3"));
+        File.Move(Path.Combine(sourcePath, "recovery.mp3"), Path.Combine(work, "held-rename-recovery.mp3"));
+        catalog.Rescan(sourceId, MediaFiles.Scan(sourcePath, Layout.Flat));
+        File.WriteAllText(target, "physical occupant");
+        try
+        {
+            catalog.RenameSourceItem(sourceId, "2.mp3", "1", false, track.Id);
+            throw new InvalidOperationException("An on-disk destination must not be reclaimed.");
+        }
+        catch (IOException error)
+        {
+            Check(error.Message.Contains("目录中已经存在同名项目"), "physical and index collisions have different warnings");
+        }
+        Check(File.ReadAllText(target) == "physical occupant", "disk collision preserves the occupant");
+        File.Move(target, Path.Combine(work, "physical-rename-occupant.mp3"));
+
+        Check(catalog.RenameSourceItem(sourceId, "2.mp3", "1", false, track.Id) == "1.mp3",
+            "a missing unreferenced exact destination can be reused beside a different extension");
+        var renamed = catalog.Read();
+        Check(renamed.Media.Any(item => item.Id == track.Id && item.FileName == "1.mp3" && item.Available) &&
+            renamed.Media.Any(item => item.FileName == "1.mp4" && item.Available) &&
+            renamed.Media.All(item => item.Id != stale.Id) && renamed.AlbumMembers[album].Single().Id == track.Id,
+            "reuse preserves the renamed identity and collection and releases only the stale index row");
+
+        WriteRenameIntent(index, sourceId, "1.mp3", "recovery.mp3", SourceRename.Identity(track.Source, "1.mp3", isDirectory: false));
+        File.Move(target, Path.Combine(sourcePath, "recovery.mp3"));
+        using var reopened = new Catalog(data);
+        var recovered = reopened.Read();
+        Check(!reopened.HasPendingRename(sourceId) && recovered.Media.All(item => item.Id != recovery.Id) &&
+            recovered.AlbumMembers[album].Single().Id == track.Id && recovered.AlbumMembers[album].Single().FileName == "recovery.mp3",
+            "rename recovery also reclaims an unreferenced stale destination in its index update");
     }
 }
 
