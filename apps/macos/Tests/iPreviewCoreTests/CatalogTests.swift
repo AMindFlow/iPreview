@@ -1023,15 +1023,24 @@ struct CatalogChecks {
         try await catalog.append(mediaIDs: orderedIDs, to: album)
         try await catalog.setFavorite(true, for: SourceAlbumKey(sourceID: source.id, relativePath: "Album"))
 
-        try await expectAsyncError(ScanError.self) { _ = try await catalog.previewReconnect(source, to: other.root) }
-        let plan = try await catalog.previewReconnect(source, to: fixtures.directory("Target"))
+        let originalOffline = fixtures.directory("Original-offline")
+        try FileManager.default.moveItem(at: source.url, to: originalOffline)
+        try await catalog.markUnavailable(source: source)
+        let offline = try await catalog.snapshot()
+        let disconnected = try required(offline.sources.first { $0.id == source.id })
+        try verify(!disconnected.isAvailable)
+        try verify(offline.media.filter { $0.source.id == source.id }.allSatisfy { !$0.isAvailable })
+        try await expectAsyncError(ScanError.self) { _ = try await catalog.previewReconnect(disconnected, to: other.root) }
+        let plan = try await catalog.previewReconnect(disconnected, to: fixtures.directory("Target"))
         try verify(plan.matchingCount == 1 && plan.missingPaths == ["Album/missing.jpg"])
         _ = try await catalog.reconnect(plan)
         let reconnected = try await catalog.snapshot()
         let updated = try required(reconnected.sources.first { $0.id == source.id })
         try verify(updated.name == source.name && updated.path == plan.directory.path && updated.layout == source.layout)
+        try verify(updated.isAvailable)
         try verify(reconnected.albums.first?.mediaIDs == orderedIDs)
-        try verify(reconnected.media.first { $0.id == sourceItems.first?.id }?.existsInSource == true)
+        try verify(reconnected.media.first { $0.id == sourceItems.first?.id }?.isAvailable == true)
+        try verify(reconnected.media.first { $0.name == "new.jpg" }?.isAvailable == true)
         let organization = try await catalog.sourceAlbumOrganization(for: SourceAlbumKey(sourceID: source.id, relativePath: "Album"))
         try verify(organization.favorite)
         let cleanup = try await catalog.previewCleanup(updated)
@@ -1044,7 +1053,7 @@ struct CatalogChecks {
         let keepID = try required(sourceItems.first).id
         try verify(cleaned.albums.first?.mediaIDs == [keepID])
         try verify(cleaned.media.filter { $0.source.id == updated.id }.map(\.name) == ["keep.jpg", "new.jpg"])
-        try verify(FileManager.default.fileExists(atPath: fixtures.directory("Original/Album/missing.jpg").path))
+        try verify(FileManager.default.fileExists(atPath: originalOffline.appendingPathComponent("Album/missing.jpg").path))
     }
 
     static func checkPartialSourceScan() async throws {

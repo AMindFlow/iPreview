@@ -47,7 +47,7 @@ extension Catalog {
             guard try scanVersion(for: plan.source.id) == plan.version,
                   try SourceScanner.rootIdentity(plan.directory) == identity else { throw SourceRenameError.staleScan }
             try checkReconnectRoot(plan.directory, source: plan.source)
-            try database.execute("UPDATE sources SET path = ? WHERE id = ?",
+            try database.execute("UPDATE sources SET path = ?, available = 1 WHERE id = ?",
                                  [.text(plan.directory.path), .integer(plan.source.id)])
             try replaceMedia(sourceID: plan.source.id, entries: scan.entries)
         }
