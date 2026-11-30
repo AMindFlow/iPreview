@@ -61,6 +61,24 @@ public sealed partial class MainWindow
         }
     }
 
+    private static HyperlinkButton Mp3BackupLink(string backup, TextBlock status)
+    {
+        var link = new HyperlinkButton { Content = "查看原件备份" };
+        link.Click += async (_, _) =>
+        {
+            try
+            {
+                if (!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(backup)))
+                    status.Text = $"无法打开备份文件夹。备份位置：{backup}";
+            }
+            catch (Exception error) when (MediaFailure(error))
+            {
+                status.Text = $"备份位置：{backup}。{error.Message}";
+            }
+        };
+        return link;
+    }
+
     private enum MediaMetadataAction { Close, Edit, History }
 
     private async Task<MediaMetadataAction> ShowMediaMetadataPanel(Media item, string? backup)
@@ -71,21 +89,7 @@ public sealed partial class MainWindow
         panel.Children.Add(new TextBlock { Text = item.FileName, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         panel.Children.Add(values);
         if (backup is not null)
-        {
-            var openBackup = new HyperlinkButton { Content = "查看原件备份" };
-            openBackup.Click += async (_, _) =>
-            {
-                try
-                {
-                    await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(backup));
-                }
-                catch (Exception error) when (MediaFailure(error))
-                {
-                    values.Text = $"备份位置：{backup}。{error.Message}";
-                }
-            };
-            panel.Children.Add(openBackup);
-        }
+            panel.Children.Add(Mp3BackupLink(backup, values));
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,

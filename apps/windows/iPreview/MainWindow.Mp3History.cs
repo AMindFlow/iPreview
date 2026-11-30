@@ -47,9 +47,9 @@ public sealed partial class MainWindow
                         Spacing = 4,
                         Children =
                         {
-                            HistoryText($"{clock:G}  {action}"),
-                            HistoryText($"标题  {HistoryValue(version.BeforeTitle)} → {HistoryValue(version.AfterTitle)}"),
-                            HistoryText($"艺人  {HistoryValue(version.BeforeArtist)} → {HistoryValue(version.AfterArtist)}"),
+                            HistoryText($"{clock:G}  {action}", selectable: false),
+                            HistoryText($"标题  {HistoryValue(version.BeforeTitle)} → {HistoryValue(version.AfterTitle)}", selectable: false),
+                            HistoryText($"艺人  {HistoryValue(version.BeforeArtist)} → {HistoryValue(version.AfterArtist)}", selectable: false),
                         },
                     };
                     list.Items.Add(new ListViewItem { Content = row, Tag = version });
@@ -106,6 +106,7 @@ public sealed partial class MainWindow
                 details.Children.Add(HistoryText($"当前艺人  {HistoryValue(plan.Edit.Artist)}"));
                 details.Children.Add(HistoryText($"恢复为  {HistoryValue(plan.Version.BeforeArtist)}"));
                 status.Text = "恢复前会保留当前完整原件。";
+                panel.Children.Add(Mp3BackupLink(plan.OriginalBackup, status));
                 dialog.IsPrimaryButtonEnabled = true;
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
@@ -140,8 +141,8 @@ public sealed partial class MainWindow
         return await dialog.ShowAsync() == ContentDialogResult.Primary ? backup : null;
     }
 
-    private static TextBlock HistoryText(string text) =>
-        new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+    private static TextBlock HistoryText(string text, bool selectable = true) =>
+        new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = selectable };
 
     private static string HistoryValue(string value) => string.IsNullOrEmpty(value) ? "未提供" : value;
 }

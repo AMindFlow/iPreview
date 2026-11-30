@@ -39,13 +39,13 @@ internal sealed partial class Catalog
         if (!history.Contains(version))
             throw new IOException("编辑历史已变化。请重新选择要恢复的版本。");
         edit.ValidateOriginal(version, dataDirectory);
-        return new(edit, version, history);
+        return new(edit, version, history, Mp3MetadataHistory.Bundle(dataDirectory, media, version.Id));
     }
 
     internal string? RollbackMp3Metadata(Mp3MetadataRollback plan)
     {
         using var writer = new Sqlite(GetCatalogPath(dataDirectory));
-        var (edit, version, _) = plan;
+        var (edit, version, _, _) = plan;
         RequireIndexedMp3(writer, edit.Media);
         ValidateMp3Rollback(plan);
         return edit.Save(version.BeforeTitle, version.BeforeArtist, dataDirectory, replace => writer.InTransaction(() =>

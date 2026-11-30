@@ -19,6 +19,7 @@ public struct Mp3MetadataVersion: Identifiable, Codable, Sendable, Equatable {
 
 public struct Mp3MetadataRollback: Sendable {
     public let version: Mp3MetadataVersion
+    public let originalBackup: URL
     public var currentTitle: String { edit.title }
     public var currentArtist: String { edit.artist }
     let edit: Mp3MetadataEdit

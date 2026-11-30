@@ -54,6 +54,7 @@ struct MediaMetadataSheet: View {
             if working { ProgressView().controlSize(.small) }
             HStack {
                 if let rollback {
+                    revealMp3Backup(rollback.originalBackup)
                     Spacer()
                     Button("取消") {
                         self.rollback = nil
@@ -76,9 +77,7 @@ struct MediaMetadataSheet: View {
                     Button("保存到源文件") { Task { await save(edit) } }
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    if let backup {
-                        Button("查看原件备份") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }
-                    }
+                    if let backup { revealMp3Backup(backup) }
                     Spacer()
                     if supportsEditing {
                         Button("编辑历史") { Task { await showHistory() } }
@@ -167,6 +166,10 @@ struct MediaMetadataSheet: View {
             Text("恢复前会保留当前完整原件。").foregroundStyle(.secondary)
         }
         .textSelection(.enabled)
+    }
+
+    private func revealMp3Backup(_ backup: URL) -> some View {
+        Button("查看原件备份") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }
     }
 
     private func value(_ field: String) -> String {

@@ -7,7 +7,7 @@ internal sealed record Mp3MetadataVersion(Guid Id, long Timestamp, string Before
     string AfterSHA256, long SourceID, long MediaID);
 
 internal sealed record Mp3MetadataRollback(Mp3MetadataEdit Edit, Mp3MetadataVersion Version,
-    IReadOnlyList<Mp3MetadataVersion> History);
+    IReadOnlyList<Mp3MetadataVersion> History, string OriginalBackup);
 
 internal static class Mp3MetadataHistory
 {

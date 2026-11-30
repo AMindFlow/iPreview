@@ -31,7 +31,9 @@ extension Catalog {
         let history = try Mp3MetadataHistory.versions(in: directory, media: media)
         guard history.contains(version) else { throw Mp3EditError.changedHistory }
         try edit.validateOriginal(for: version, in: directory)
-        return Mp3MetadataRollback(version: version, edit: edit, history: history)
+        return Mp3MetadataRollback(version: version,
+                                   originalBackup: Mp3MetadataHistory.bundle(in: directory, media: media, version: version),
+                                   edit: edit, history: history)
     }
 
     public func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) throws -> URL? {
