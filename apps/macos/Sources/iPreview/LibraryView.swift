@@ -19,6 +19,7 @@ struct LibraryView: View {
     @ViewState private var creatingAlbum = false
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
+    @ViewState private var mediaTrash: SourceMediaTrashTarget?
     @ViewState private var revealedSource: Int64?
     @ViewState private var organizationTarget: AlbumOrganizationTarget?
     @ViewState private var editSourceName: SourceNameEdit?
@@ -53,7 +54,7 @@ struct LibraryView: View {
 
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
-            && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
+            && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
             && organizationTarget == nil && videoMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
 
@@ -63,7 +64,7 @@ struct LibraryView: View {
 
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
-              !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
+              !creatingAlbum, albumDeletion == nil, sourceDeletion == nil, mediaTrash == nil,
               addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !settingsSheet,
               model.inspection == nil, model.error == nil else {
             return LibrarySearchActions(show: nil)
@@ -148,6 +149,21 @@ struct LibraryView: View {
             }
         } message: { target in
             Text("将删除「\(target.source.name)」的索引、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
+        }
+        .alert("将文件移到废纸篓？", isPresented: Binding(
+            get: { mediaTrash != nil },
+            set: { if !$0 { mediaTrash = nil } }
+        ), presenting: mediaTrash) { target in
+            Button("取消", role: .cancel) { focusBrowser() }
+                .keyboardShortcut(.defaultAction)
+            Button("移到废纸篓", role: .destructive) {
+                Task {
+                    await model.trashMedia(target)
+                    focusBrowser()
+                }
+            }
+        } message: { target in
+            Text("\(target.media.name)\n将原文件移到废纸篓，合集引用保留。放回原位置后可重新扫描。")
         }
         .alert("无法完成操作", isPresented: Binding(
             get: { model.error != nil },
@@ -1144,6 +1160,12 @@ struct LibraryView: View {
             .contextMenu {
                 if item.kind == .video, !adjusting {
                     Button("媒体元信息") { videoMetadata = item }
+                }
+                if item.isAvailable, !adjusting {
+                    Button("将原文件移到废纸篓…", role: .destructive) {
+                        Task { mediaTrash = await model.prepareMediaTrash(item) }
+                    }
+                    .disabled(model.isWorking)
                 }
                 if let album, removalSelection == nil {
                     Button("从合集移除", role: .destructive) {

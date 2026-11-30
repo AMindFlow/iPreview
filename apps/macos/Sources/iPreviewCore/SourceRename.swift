@@ -82,7 +82,7 @@ struct SourceRename {
                                       isDirectory: mediaID == nil, identity: identity)
             _ = try checkedChanges(for: intent, expectedID: expectedID)
             if literalEqual(path, newPath) { return nil }
-            try checkOverlaps(source: source, intent: intent)
+            try checkOverlaps(source: source, paths: [intent.oldPath, intent.newPath], isDirectory: intent.isDirectory)
             try parent.checkDestination(old: oldName, new: newLeaf, beingMoved: identity, directory: intent.isDirectory)
             try database.execute(
                 "INSERT INTO pending_rename VALUES (1, ?, ?, ?, ?, ?)",
@@ -97,7 +97,7 @@ struct SourceRename {
             try database.transaction {
                 guard try pending() == intent else { throw SourceRenameError.pending }
                 let source = try availableSource(id: sourceID)
-                try checkOverlaps(source: source, intent: intent)
+                try checkOverlaps(source: source, paths: [intent.oldPath, intent.newPath], isDirectory: intent.isDirectory)
                 try parent.verifyLocation(root: source.path, components: oldParts.dropLast())
                 let changes = try checkedChanges(for: intent, expectedID: expectedID)
                 guard try parent.state(of: intent) == .original else { throw SourceRenameError.pending }
@@ -144,7 +144,7 @@ struct SourceRename {
             case .original:
                 try clear()
             case .final:
-                try checkOverlaps(source: source, intent: intent)
+                try checkOverlaps(source: source, paths: [intent.oldPath, intent.newPath], isDirectory: intent.isDirectory)
                 let changes = try checkedChanges(for: intent, expectedID: nil)
                 try parent.synchronize()
                 try update(changes, for: intent)
@@ -174,6 +174,11 @@ struct SourceRename {
         }
     }
 
+    static func mediaIdentity(at url: URL) throws -> String? {
+        let parent = try RenameParent(root: url.deletingLastPathComponent().path, components: [])
+        return try parent.exactIdentity(of: url.lastPathComponent, directory: false)
+    }
+
     private func pending() throws -> RenameIntent? {
         try database.select(pendingSQL) { row in
             RenameIntent(sourceID: sqlite3_column_int64(row, 0), oldPath: textColumn(row, 1),
@@ -201,15 +206,13 @@ struct SourceRename {
         return source
     }
 
-    private func checkOverlaps(source: Source, intent: RenameIntent) throws {
+    func checkOverlaps(source: Source, paths relativePaths: [String], isDirectory: Bool) throws {
         let paths = try database.select("SELECT path FROM sources WHERE id <> ?", [.integer(source.id)]) {
             textColumn($0, 0)
         }
-        let old = source.url.appendingPathComponent(intent.oldPath).path
-        let new = source.url.appendingPathComponent(intent.newPath).path
+        let absolutePaths = relativePaths.map { source.url.appendingPathComponent($0).path }
         if paths.contains(where: { other in
-            sameOrInside(old, other) || sameOrInside(new, other)
-            || (intent.isDirectory && (sameOrInside(other, old) || sameOrInside(other, new)))
+            absolutePaths.contains { sameOrInside($0, other) || (isDirectory && sameOrInside(other, $0)) }
         }) {
             throw SourceRenameError.overlappingSources
         }

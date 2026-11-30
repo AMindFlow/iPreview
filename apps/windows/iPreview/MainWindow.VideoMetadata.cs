@@ -13,18 +13,28 @@ public sealed partial class MainWindow
     private void MediaMetadataContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         var container = args.ItemContainer;
-        if (args.InRecycleQueue || args.Item is not Tile { Media: { IsVideo: true } } tile)
+        if (args.InRecycleQueue || args.Item is not Tile tile)
         {
             container.ContextFlyout = null;
             return;
         }
 
         var menu = new MenuFlyout();
-        var action = new MenuFlyoutItem { Text = "媒体元信息" };
-        menu.Items.Add(action);
-        menu.Opening += (_, _) => action.IsEnabled = CanShowVideoMetadata;
-        action.Click += async (_, _) => await ShowVideoMetadataAsync(tile.Media);
-        container.ContextFlyout = menu;
+        if (tile.Media.IsVideo)
+        {
+            var metadata = new MenuFlyoutItem { Text = "媒体元信息" };
+            menu.Items.Add(metadata);
+            menu.Opening += (_, _) => metadata.IsEnabled = CanShowVideoMetadata;
+            metadata.Click += async (_, _) => await ShowVideoMetadataAsync(tile.Media);
+        }
+        if (tile.Media.Available)
+        {
+            var trash = new MenuFlyoutItem { Text = "将原文件移到回收站…" };
+            menu.Items.Add(trash);
+            menu.Opening += (_, _) => trash.IsEnabled = !busy && !SelectingAlbumMembers;
+            trash.Click += async (_, _) => await ConfirmMediaTrashAsync(tile.Media);
+        }
+        container.ContextFlyout = menu.Items.Count > 0 ? menu : null;
     }
 
     private async Task ShowVideoMetadataAsync(Media item)
