@@ -269,6 +269,7 @@ struct LibraryView: View {
         .focusedSceneValue(\.librarySearchActions, searchActions)
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
+        .focusedSceneValue(\.libraryTrashAction, trashAction(in: scope))
     }
 
     private var libraryContent: some View {
@@ -1061,7 +1062,7 @@ struct LibraryView: View {
                     .focusable()
                     .focusEffectDisabled()
                     .focused($focus, equals: .browser)
-                    .onKeyPress(keys: [.space, .return, .escape, .delete, .leftArrow, .rightArrow, .upArrow, .downArrow],
+                    .onKeyPress(keys: [.space, .return, .escape, .leftArrow, .rightArrow, .upArrow, .downArrow],
                                 phases: [.down, .repeat]) { press in
                         if press.key == .escape {
                             if albumOrder.cancel() { return .handled }
@@ -1070,15 +1071,6 @@ struct LibraryView: View {
                                 return .handled
                             }
                             return backKey(press, sourceLayout: sourceLayout)
-                        }
-                        if press.key == .delete {
-                            guard press.modifiers == .command, canChooseFolder, titleEdit == nil,
-                                  removalSelection == nil, albumOrder.drag == nil,
-                                  let target = items.first(where: { $0.id == selected && $0.isAvailable }) else {
-                                return .ignored
-                            }
-                            if press.phase == .down { beginMediaTrash(target) }
-                            return .handled
                         }
                         if albumOrder.drag != nil { return .handled }
 
@@ -1453,6 +1445,15 @@ struct LibraryView: View {
                   selectedFolder == folder {
             selectedFolder = folder.renamedDirectory(in: edit, to: path)
         }
+    }
+
+    private func trashAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
+        guard canChooseFolder, titleEdit == nil, removalSelection == nil,
+              albumOrder.drag == nil, scope.folders.isEmpty,
+              let target = scope.items.first(where: { $0.id == selected && $0.isAvailable }) else {
+            return nil
+        }
+        return { beginMediaTrash(target) }
     }
 
     private func beginMediaTrash(_ item: Media) {
