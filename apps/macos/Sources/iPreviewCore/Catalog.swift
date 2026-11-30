@@ -335,19 +335,26 @@ public actor Catalog {
 
     func replaceMedia(sourceID: Int64, entries: [ScanEntry], issues: [SourceScanIssue] = []) throws {
         let source = SQLiteValue.integer(sourceID)
+        var unavailablePaths = Set(issues.map(\.path))
+        var workIDsToReplace: [Int64]?
         if issues.isEmpty {
             try database.execute("UPDATE media SET available = 0 WHERE source_id = ?", [source])
         } else {
-            let unchecked = Set(issues.map(\.path))
+            let indexedWorks = try VideoWorkIndex.roots(in: database, sourceID: sourceID)
+            let retainedWorks = indexedWorks.filter { VideoWorkIndex.overlapsUnavailablePath($0.path, paths: unavailablePaths) }
+            unavailablePaths.formUnion(retainedWorks.map(\.path))
+            workIDsToReplace = indexedWorks.filter {
+                !VideoWorkIndex.overlapsUnavailablePath($0.path, paths: unavailablePaths)
+            }.map(\.id)
             let inspected = try database.select(
                 "SELECT id, relative_path FROM media WHERE source_id = ? AND available = 1", [source]
             ) { (id: sqlite3_column_int64($0, 0), path: textColumn($0, 1)) }.filter { item in
                 var path = item.path
                 while !path.isEmpty {
-                    if unchecked.contains(path) { return false }
+                    if unavailablePaths.contains(path) { return false }
                     path = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
                 }
-                return true
+                return !unavailablePaths.contains("")
             }
             try database.repeated("UPDATE media SET available = 0 WHERE id = ?",
                                   bindings: inspected.map { [.integer($0.id)] })
@@ -357,7 +364,8 @@ public actor Catalog {
             SELECT last_id + 1, ?, ?, ? FROM catalog_identity_sequence WHERE entity = 'media'
             ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1
             """, bindings: entries.map { [source, .text($0.relativePath), .text($0.kind.rawValue)] })
-        if issues.isEmpty { try VideoWorkIndex.replace(in: database, source: source, entries: entries) }
+        try VideoWorkIndex.replace(in: database, source: source, entries: entries,
+                                   excluding: unavailablePaths, removing: workIDsToReplace)
     }
 
     private func validatedAlbumName(_ name: String) throws -> String {

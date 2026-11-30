@@ -59,6 +59,7 @@ struct CatalogChecks {
         try await checkSourceDeletion()
         try await checkSourceMaintenance()
         try await checkPartialSourceScan()
+        try await checkPartialVideoWorkScan()
         try await checkCleanupAfterLastWorkPhoto()
         try await checkSearch()
         try await checkSourceRename()
@@ -1083,6 +1084,39 @@ struct CatalogChecks {
         try verify(indexed.media.first { $0.name == "new.jpg" }?.existsInSource == true)
         try verify(indexed.albums.first { $0.id == album }?.mediaIDs == [lockedID])
         try await expectAsyncError(ScanError.self) { try await catalog.previewCleanup(source) }
+    }
+
+    static func checkPartialVideoWorkScan() async throws {
+        guard geteuid() != 0 else { return }
+        let fixtures = try Fixtures()
+        for path in ["Locked/main.mov", "Locked/Photos/keep.jpg", "Readable/main.mov", "Readable/Photos/old.jpg"] {
+            try fixtures.file("Source/" + path)
+        }
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let before = try await catalog.snapshot()
+        let source = try required(before.sources.first)
+        let lockedWork = try required(before.videoWorks.first { $0.relativePath == "Locked" })
+        let readableWork = try required(before.videoWorks.first { $0.relativePath == "Readable" })
+
+        let lockedDirectory = source.url.appendingPathComponent("Locked/Photos")
+        try verify(chmod(lockedDirectory.path, 0) == 0)
+        defer { _ = chmod(lockedDirectory.path, S_IRWXU) }
+        try FileManager.default.moveItem(at: source.url.appendingPathComponent("Readable/Photos/old.jpg"),
+                                         to: fixtures.directory("Moved.jpg"))
+        for path in ["Readable/Photos/updated.jpg", "New/main.mov", "New/Photos/new.jpg"] {
+            try fixtures.file("Source/" + path)
+        }
+        let scan = try SourceScanner.scan(source)
+        try verify(scan.summary.issues.map(\.path) == ["Locked/Photos"])
+        try await catalog.update(source: source, entries: scan.entries, issues: scan.summary.issues)
+        let after = try await catalog.snapshot()
+        let actual = Dictionary(uniqueKeysWithValues: after.videoWorks.map { ($0.relativePath, $0) })
+        try verify(actual["Locked"] == lockedWork)
+        try verify(actual["Readable"]?.video.id == readableWork.video.id)
+        try verify(actual["Readable"]?.photoSets.first?.photos.map(\.name) == ["updated.jpg"])
+        try verify(actual["New"]?.photoSets.first?.photos.map(\.name) == ["new.jpg"])
     }
 
     static func checkCleanupAfterLastWorkPhoto() async throws {
