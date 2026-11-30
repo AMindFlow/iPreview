@@ -267,9 +267,15 @@ struct SourceRename {
     }
 
     private func sameOrInside(_ path: String, _ root: String) -> Bool {
-        let key = collisionKey(path)
-        let rootKey = collisionKey(root)
+        let key = collisionKey(physicalPath(path))
+        let rootKey = collisionKey(physicalPath(root))
         return key == rootKey || key.hasPrefix(rootKey == "/" ? "/" : rootKey + "/")
+    }
+
+    private func physicalPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     private func collisionKey(_ text: String) -> String {
