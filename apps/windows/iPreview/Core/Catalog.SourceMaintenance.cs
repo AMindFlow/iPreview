@@ -50,21 +50,24 @@ internal sealed partial class Catalog
         return scan.Summary;
     }
 
-    public async Task<SourceCleanupPlan> PreviewCleanupAsync(Source source, CancellationToken token)
+    public async Task<SourceCleanupPlan> PreviewCleanupAsync(Source source, CancellationToken token) =>
+        (await InspectCleanupAsync(source, token)).Plan;
+
+    private async Task<(SourceCleanupPlan Plan, SourceScan Scan)> InspectCleanupAsync(Source source, CancellationToken token)
     {
         var version = DataVersion;
         if (!source.Available)
             throw new IOException("媒体源当前离线。请重连后再清理失效索引。");
         CheckRegisteredSource(source);
         var indexed = IndexedPaths(source.Id);
-        var (missing, identity) = await Task.Run(() =>
+        var (missing, identity, scan) = await Task.Run(() =>
         {
             var (scan, identity) = InspectCompleteDirectory(source);
             var scanned = scan.Entries.Select(entry => entry.RelativePath).ToHashSet(StringComparer.Ordinal);
             var missing = indexed.Where(item => !scanned.Contains(item.Path) && IsMissing(source, item.Path)).ToArray();
             if (RootIdentity(source) != identity)
                 throw new SourceMaintenanceChangedException();
-            return (missing, identity);
+            return (missing, identity, scan);
         }, token);
         token.ThrowIfCancellationRequested();
         EnsureCurrentScan(version);
@@ -83,13 +86,13 @@ internal sealed partial class Catalog
             JOIN media ON media.id = image.video_id WHERE media.source_id = ?;
             """, row => (Video: row.Number(0), Image: row.Number(1)), source.Id)
             .Count(item => ids.Contains(item.Video) || ids.Contains(item.Image));
-        return new(source, missing.Select(item => item.Path).ToArray(), collectionReferences, coverReferences, workReferences,
-            missing.Select(item => item.Id).ToArray(), identity, version);
+        return (new(source, missing.Select(item => item.Path).ToArray(), collectionReferences, coverReferences, workReferences,
+            missing.Select(item => item.Id).ToArray(), identity, version), scan);
     }
 
     public async Task CleanMissingAsync(SourceCleanupPlan plan, CancellationToken token)
     {
-        var latest = await PreviewCleanupAsync(plan.Source, token);
+        var (latest, scan) = await InspectCleanupAsync(plan.Source, token);
         token.ThrowIfCancellationRequested();
         if (plan.Version != latest.Version || plan.RootIdentity != latest.RootIdentity ||
             plan.CollectionReferences != latest.CollectionReferences || plan.CoverReferences != latest.CoverReferences ||
@@ -106,6 +109,7 @@ internal sealed partial class Catalog
             foreach (var path in plan.Paths)
                 if (!IsMissing(plan.Source, path))
                     throw new SourceMaintenanceChangedException();
+            ReplaceScan(plan.Source.Id, scan.Entries);
             foreach (var id in plan.MediaIds)
             {
                 database.Execute("DELETE FROM album_media WHERE media_id = ?;", id);
