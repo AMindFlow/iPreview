@@ -142,6 +142,7 @@ struct MediaPreview: View {
     @ViewState private var slideState = ImageSlideState.stopped
     @ViewState private var slideInterval = 2.0
     @ViewState private var resolvedImage: Int64?
+    @ViewState private var displayedPhotoAspect: CGFloat?
     @ViewState private var resolvedLeftPage: Int64?
     @ViewState private var resolvedRightPage: Int64?
     @FocusState private var focus: Focus?
@@ -246,6 +247,12 @@ struct MediaPreview: View {
             let showChrome = expanded && !session.hidesImageControls
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
+            let photoBounds: CGRect? = if media.kind == .image,
+                                         let aspect = displayedThumbnail?.aspectRatio ?? displayedPhotoAspect {
+                previewMediaBounds(in: destination, aspectRatio: aspect)
+            } else {
+                nil
+            }
             ZStack {
                 Color.clear
                     .contentShape(Rectangle())
@@ -257,7 +264,7 @@ struct MediaPreview: View {
                     .opacity(expanded ? 1 : 0)
                     .allowsHitTesting(false)
                 if spread == nil {
-                    neighbors(in: size)
+                    neighbors(in: size, around: photoBounds)
                         .opacity(expanded ? 1 : 0)
                 }
                 PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source, destination: destination,
@@ -490,7 +497,8 @@ struct MediaPreview: View {
                     }
             }
         } else if media.kind == .image {
-            PhotoCanvas(media: media, poster: poster, onResolved: { resolvedImage = $0 })
+            PhotoCanvas(media: media, poster: poster, onResolved: { resolvedImage = $0 },
+                        onAspectChange: { displayedPhotoAspect = $0 })
         }
     }
 
@@ -552,21 +560,25 @@ struct MediaPreview: View {
         session.index = index
     }
 
-    @ViewBuilder
-    private func neighbors(in size: CGSize) -> some View {
-        ZStack {
-            neighborThumbnail(toward: .leftArrow, width: size.width * 0.27, height: size.height * 0.54)
-                .offset(x: -size.width * 0.43)
-            neighborThumbnail(toward: .rightArrow, width: size.width * 0.27, height: size.height * 0.54)
-                .offset(x: size.width * 0.43)
-            neighborThumbnail(toward: .upArrow, width: size.width * 0.54, height: size.height * 0.22)
-                .offset(y: -size.height * 0.43)
-            neighborThumbnail(toward: .downArrow, width: size.width * 0.54, height: size.height * 0.22)
-                .offset(y: size.height * 0.43)
+    private func neighbors(in size: CGSize, around photo: CGRect?) -> some View {
+        let sideWidth = photo.map { _ in min(140, size.width * 0.18) } ?? size.width * 0.27
+        let sideHeight = photo.map { min(280, $0.height * 0.62) } ?? size.height * 0.54
+        let edgeWidth = photo.map { min(280, $0.width * 0.62) } ?? size.width * 0.54
+        let edgeHeight = photo.map { _ in min(110, size.height * 0.18) } ?? size.height * 0.22
+        let centerX = photo?.midX ?? size.width / 2
+        let centerY = photo?.midY ?? size.height / 2
+        return ZStack {
+            neighborThumbnail(toward: .leftArrow, width: sideWidth, height: sideHeight)
+                .position(x: photo.map { $0.minX - sideWidth * 0.18 } ?? size.width * 0.07, y: centerY)
+            neighborThumbnail(toward: .rightArrow, width: sideWidth, height: sideHeight)
+                .position(x: photo.map { $0.maxX + sideWidth * 0.18 } ?? size.width * 0.93, y: centerY)
+            neighborThumbnail(toward: .upArrow, width: edgeWidth, height: edgeHeight)
+                .position(x: centerX, y: photo.map { $0.minY - edgeHeight * 0.18 } ?? size.height * 0.07)
+            neighborThumbnail(toward: .downArrow, width: edgeWidth, height: edgeHeight)
+                .position(x: centerX, y: photo.map { $0.maxY + edgeHeight * 0.18 } ?? size.height * 0.93)
         }
         .frame(width: size.width, height: size.height)
         .opacity(0.31)
-        .blur(radius: 7)
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -579,6 +591,7 @@ struct MediaPreview: View {
             PreviewNeighborThumbnail(media: neighbor, poster: thumbnail(neighbor.id)?.image)
                 .frame(width: width, height: height)
                 .clipShape(.rect(cornerRadius: 12))
+                .blur(radius: 7)
         }
     }
 
@@ -859,6 +872,14 @@ struct PreviewWindowChrome: NSViewRepresentable {
     }
 }
 
+private func previewMediaBounds(in bounds: CGRect, aspectRatio: CGFloat?, fill: Bool = false) -> CGRect {
+    guard let aspectRatio else { return bounds }
+    let widthLimitedHeight = bounds.width / aspectRatio
+    let height = fill ? max(bounds.height, widthLimitedHeight) : min(bounds.height, widthLimitedHeight)
+    return bounds.insetBy(dx: (bounds.width - height * aspectRatio) / 2,
+                          dy: (bounds.height - height) / 2)
+}
+
 private struct PreviewStage<Content: View>: View, Animatable {
     nonisolated var progress: CGFloat
     let source: PreviewThumbnail?
@@ -872,10 +893,11 @@ private struct PreviewStage<Content: View>: View, Animatable {
     }
 
     var body: some View {
-        let fitted = mediaBounds(in: destination, fill: false)
+        let fitted = previewMediaBounds(in: destination, aspectRatio: aspectRatio)
         let fallback = fitted.insetBy(dx: fitted.width * 0.10, dy: fitted.height * 0.10)
         let clip = interpolate(from: source?.visibleBounds ?? fallback, to: fitted)
-        let media = interpolate(from: mediaBounds(in: source?.bounds ?? fallback, fill: true), to: fitted)
+        let media = interpolate(from: previewMediaBounds(in: source?.bounds ?? fallback,
+                                                         aspectRatio: aspectRatio, fill: true), to: fitted)
         let radius = interpolate(from: source?.cornerRadius ?? 12, to: 12)
 
         content()
@@ -884,14 +906,6 @@ private struct PreviewStage<Content: View>: View, Animatable {
             .frame(width: clip.width, height: clip.height)
             .clipShape(.rect(cornerRadius: radius))
             .position(x: clip.midX, y: clip.midY)
-    }
-
-    private func mediaBounds(in bounds: CGRect, fill: Bool) -> CGRect {
-        guard let aspectRatio else { return bounds }
-        let widthLimitedHeight = bounds.width / aspectRatio
-        let height = fill ? max(bounds.height, widthLimitedHeight) : min(bounds.height, widthLimitedHeight)
-        return bounds.insetBy(dx: (bounds.width - height * aspectRatio) / 2,
-                              dy: (bounds.height - height) / 2)
     }
 
     private func interpolate(from start: CGRect, to end: CGRect) -> CGRect {

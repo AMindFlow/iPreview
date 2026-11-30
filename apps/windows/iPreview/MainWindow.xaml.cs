@@ -12,7 +12,6 @@ using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
 using Windows.Storage.Pickers;
-using Windows.Storage.FileProperties;
 using Windows.System;
 
 namespace IPreview;
@@ -58,6 +57,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         InitializeImagePreviewControls();
+        InitializePreviewNeighbors();
         Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelinePointerPressed), true);
         Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelinePointerEnded), true);
         Timeline.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TimelinePointerEnded), true);
@@ -93,7 +93,7 @@ public sealed partial class MainWindow : Window
             CancelWorkOpening();
             workMotionSettings.AnimationsEnabledChanged -= WorkAnimationsChanged;
             StopWorkAura();
-            previewNeighborGeneration++;
+            CancelPreviewNeighborLoad();
             sidebarAnimation?.Stop();
             sidebarAnimation = null;
             previewCopyTimer.Stop();
@@ -741,10 +741,8 @@ public sealed partial class MainWindow : Window
     private static async Task<BitmapImage?> DecodeVideoThumbnail(Media media, uint width = 320,
         CancellationToken cancellationToken = default)
     {
-        var file = await OpenMediaFile(media, cancellationToken);
-        using var stream = await file.GetThumbnailAsync(ThumbnailMode.VideosView, width, ThumbnailOptions.ResizeThumbnail)
-            .AsTask(cancellationToken);
-        if (stream is null || stream.Type != ThumbnailType.Image)
+        using var stream = await OpenVideoThumbnail(media, width, cancellationToken);
+        if (stream is null)
             return null;
         var bitmap = new BitmapImage();
         await bitmap.SetSourceAsync(stream).AsTask(cancellationToken);
@@ -848,6 +846,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         previewClosing = true;
+        CancelPreviewNeighborLoad();
         comicPageLoad?.Cancel();
         StopNativeVideoVerification();
         previewSort.Cancel();
@@ -1088,23 +1087,7 @@ public sealed partial class MainWindow : Window
         previewImageGeneration = generation;
         MainImage.Visibility = Visibility.Visible;
         ClearComicImages();
-    }
-
-    private async void LoadNeighbor(Image image, BrowseDirection direction, int generation)
-    {
-        image.Source = null;
-        if (previewLayout.NeighborOf(previewIndex, previewTiles.Count, direction) is not int index)
-            return;
-        try
-        {
-            var media = previewTiles[index].Media;
-            if (media.IsAudio)
-                return;
-            var bitmap = media.IsVideo ? await DecodeVideoThumbnail(media) : await DecodeImage(media, 24, false);
-            if (generation == previewNeighborGeneration && !previewClosing && previewIndex >= 0)
-                image.Source = bitmap;
-        }
-        catch (Exception error) when (MediaFailure(error)) { }
+        PositionPreviewNeighbors();
     }
 
     private void StartMedia(StorageFile file, Media media, int generation)
