@@ -1,0 +1,13 @@
+name: QA 0.4.1 Windows recycle
+on:
+  push:
+    branches: [qa/041-windows-recycle]
+permissions:
+  contents: read
+jobs:
+  recycle:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: dotnet run --project .qa/windows-recycle/RecycleChecks.csproj -c Release
