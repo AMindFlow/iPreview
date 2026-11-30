@@ -179,7 +179,7 @@ internal sealed partial class Catalog : IDisposable
     public long DataVersion => database.Query("PRAGMA data_version;", row => row.Number(0)).Single();
 
     public long Import(string path, Layout layout, List<ScannedMedia> files, long? scanVersion = null,
-        string displayName = "")
+        string displayName = "", IReadOnlyList<SourceScanIssue>? issues = null)
     {
         CheckSourcePath(path);
         var name = displayName.Trim();
@@ -206,12 +206,13 @@ internal sealed partial class Catalog : IDisposable
                 database.Execute("UPDATE sources SET path = ?, layout = ? WHERE id = ?;",
                     path, MediaFiles.Store(layout), id);
             }
-            ReplaceScan(id, files);
+            ReplaceScan(id, files, issues);
         });
         return id;
     }
 
-    public void Rescan(long source, List<ScannedMedia>? files, long? scanVersion = null, bool complete = true)
+    public void Rescan(long source, List<ScannedMedia>? files, long? scanVersion = null,
+        IReadOnlyList<SourceScanIssue>? issues = null)
     {
         database.InTransaction(() =>
         {
@@ -221,7 +222,7 @@ internal sealed partial class Catalog : IDisposable
             if (files is null)
                 database.Execute("UPDATE sources SET available = 0 WHERE id = ?;", source);
             else
-                ReplaceScan(source, files, complete);
+                ReplaceScan(source, files, issues);
         });
     }
 
@@ -231,10 +232,19 @@ internal sealed partial class Catalog : IDisposable
             throw new InvalidOperationException("另一个 iPreview 窗口在扫描期间修改了媒体库，请重试。");
     }
 
-    private void ReplaceScan(long source, List<ScannedMedia> files, bool complete = true)
+    private void ReplaceScan(long source, List<ScannedMedia> files, IReadOnlyList<SourceScanIssue>? issues = null)
     {
         database.Execute("UPDATE sources SET available = 1 WHERE id = ?;", source);
-        database.Execute("UPDATE media SET available = 0 WHERE source_id = ?;", source);
+        if (issues is not { Count: > 0 })
+            database.Execute("UPDATE media SET available = 0 WHERE source_id = ?;", source);
+        else
+        {
+            foreach (var item in IndexedPaths(source))
+                if (!issues.Any(issue => issue.Path == "." ||
+                    item.Path.Equals(issue.Path, StringComparison.OrdinalIgnoreCase) ||
+                    item.Path.StartsWith(issue.Path + "/", StringComparison.OrdinalIgnoreCase)))
+                    database.Execute("UPDATE media SET available = 0 WHERE id = ?;", item.Id);
+        }
         foreach (var file in files)
         {
             database.Execute("""
@@ -243,7 +253,7 @@ internal sealed partial class Catalog : IDisposable
                 ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1;
                 """, source, file.RelativePath, MediaFiles.StoreKind(file.Kind));
         }
-        if (complete)
+        if (issues is not { Count: > 0 })
             ReplaceVideoWorks(source, files);
     }
 
