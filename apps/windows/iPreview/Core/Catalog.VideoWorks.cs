@@ -37,11 +37,13 @@ internal sealed partial class Catalog
         }).ToList();
     }
 
-    private HashSet<SourceAlbumKey> ReadWorkAlbumRoots(long source) => database.Query("""
-        SELECT media.relative_path, video_works.structure FROM video_works
+    private HashSet<SourceAlbumKey> ReadWorkAlbumRoots(long source) => ReadIndexedWorkRoots(source)
+        .Select(work => new SourceAlbumKey(source, work.Root)).ToHashSet();
+
+    private List<(long Video, string Root)> ReadIndexedWorkRoots(long source) => database.Query("""
+        SELECT video_works.video_id, media.relative_path, video_works.structure FROM video_works
         JOIN media ON media.id = video_works.video_id WHERE media.source_id = ?;
-        """, row => new SourceAlbumKey(source, IndexedVideoWork.AlbumPath(row.Text(0), DecodeStructure(row.Text(1)))),
-        source).ToHashSet();
+        """, row => (row.Number(0), IndexedVideoWork.AlbumPath(row.Text(1), DecodeStructure(row.Text(2)))), source);
 
     private static VideoWorkStructure DecodeStructure(string value) => value switch
     {
@@ -50,12 +52,37 @@ internal sealed partial class Catalog
         _ => throw new InvalidDataException("无法识别视频作品结构。")
     };
 
-    private void ReplaceVideoWorks(long source, List<ScannedMedia> files)
+    private static bool WorkHasScanIssue(string root, IReadOnlyList<SourceScanIssue> issues) =>
+        issues.Any(issue => InScanSubtree(root, issue.Path) || InScanSubtree(issue.Path, root));
+
+    private void ReplaceVideoWorks(long source, List<ScannedMedia> files, IReadOnlyList<SourceScanIssue>? issues,
+        IReadOnlyList<(long Video, string Root)> previousWorks)
     {
-        database.Execute("DELETE FROM video_works WHERE video_id IN (SELECT id FROM media WHERE source_id = ?);", source);
+        var retainedRoots = new List<string>();
+        if (issues is not { Count: > 0 })
+            database.Execute("DELETE FROM video_works WHERE video_id IN (SELECT id FROM media WHERE source_id = ?);", source);
+        else
+        {
+            foreach (var work in previousWorks)
+            {
+                if (WorkHasScanIssue(work.Root, issues))
+                    retainedRoots.Add(work.Root);
+                else
+                    database.Execute("DELETE FROM video_works WHERE video_id = ?;", work.Video);
+            }
+        }
+
+        var refreshedVideos = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in files.Where(file => file.VideoWork is VideoWorkMembership.Video))
         {
             var work = (VideoWorkMembership.Video)file.VideoWork!;
+            if (issues is { Count: > 0 })
+            {
+                var root = IndexedVideoWork.AlbumPath(file.RelativePath, work.Structure);
+                if (WorkHasScanIssue(root, issues) || retainedRoots.Any(retained => InScanSubtree(root, retained)))
+                    continue;
+                refreshedVideos.Add(file.RelativePath);
+            }
             database.Execute("""
                 INSERT INTO video_works (video_id, structure)
                 SELECT id, ? FROM media WHERE source_id = ? AND relative_path = ?;
@@ -64,6 +91,8 @@ internal sealed partial class Catalog
         foreach (var file in files.Where(file => file.VideoWork is VideoWorkMembership.Image))
         {
             var image = (VideoWorkMembership.Image)file.VideoWork!;
+            if (issues is { Count: > 0 } && !refreshedVideos.Contains(image.VideoPath))
+                continue;
             database.Execute("""
                 INSERT INTO video_work_images (video_id, media_id, role, set_position, position)
                 SELECT video.id, image.id, ?, ?, ? FROM media AS video JOIN media AS image USING (source_id)
