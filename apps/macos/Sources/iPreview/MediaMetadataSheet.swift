@@ -1,10 +1,10 @@
 import SwiftUI
 import iPreviewCore
 
-struct VideoMetadataSheet: View {
+struct MediaMetadataSheet: View {
     let media: Media
     @Environment(\.dismiss) private var dismiss
-    @State private var result: Result<VideoMetadata, Error>?
+    @State private var result: Result<MediaMetadata, Error>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -20,7 +20,9 @@ struct VideoMetadataSheet: View {
                 Text(error.localizedDescription).foregroundStyle(.secondary)
             case .some(.success(let metadata)):
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                    field("分辨率（像素）", metadata.resolution)
+                    if media.kind == .video {
+                        field("分辨率（像素）", metadata.resolution)
+                    }
                     field("时长", metadata.duration.map(videoTimeLabel))
                     field("标题", metadata.title)
                     field("作者", metadata.author)
@@ -49,17 +51,20 @@ struct VideoMetadataSheet: View {
         }
     }
 
-    nonisolated private func readMetadata() async -> Result<VideoMetadata, Error> {
+    nonisolated private func readMetadata() async -> Result<MediaMetadata, Error> {
         let url: URL
         do {
             url = try media.readableURL()
+            if media.kind == .audio, !FileManager.default.isReadableFile(atPath: url.path) {
+                return .failure(FileError.unavailable)
+            }
         } catch {
             return .failure(FileError.unavailable)
         }
         do {
-            return .success(try await VideoMetadata.read(from: url))
+            return .success(try await MediaMetadata.read(from: url, kind: media.kind))
         } catch {
-            return .failure(VideoMetadata.ReadError.unreadable)
+            return .failure(MediaMetadata.ReadError.unreadable(media.kind))
         }
     }
 }

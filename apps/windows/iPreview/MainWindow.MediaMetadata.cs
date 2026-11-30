@@ -8,12 +8,12 @@ namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private bool CanShowVideoMetadata => !busy && !SelectingAlbumMembers;
+    private bool CanShowMediaMetadata => !busy && !SelectingAlbumMembers;
 
     private void MediaMetadataContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         var container = args.ItemContainer;
-        if (args.InRecycleQueue || args.Item is not Tile { Media: { IsVideo: true } } tile)
+        if (args.InRecycleQueue || args.Item is not Tile { Media: { IsImage: false } } tile)
         {
             container.ContextFlyout = null;
             return;
@@ -22,14 +22,14 @@ public sealed partial class MainWindow
         var menu = new MenuFlyout();
         var action = new MenuFlyoutItem { Text = "媒体元信息" };
         menu.Items.Add(action);
-        menu.Opening += (_, _) => action.IsEnabled = CanShowVideoMetadata;
-        action.Click += async (_, _) => await ShowVideoMetadataAsync(tile.Media);
+        menu.Opening += (_, _) => action.IsEnabled = CanShowMediaMetadata;
+        action.Click += async (_, _) => await ShowMediaMetadataAsync(tile.Media);
         container.ContextFlyout = menu;
     }
 
-    private async Task ShowVideoMetadataAsync(Media item)
+    private async Task ShowMediaMetadataAsync(Media item)
     {
-        if (!CanShowVideoMetadata)
+        if (!CanShowMediaMetadata)
             return;
 
         var values = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
@@ -49,7 +49,7 @@ public sealed partial class MainWindow
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        dialog.Opened += async (_, _) => await PopulateVideoMetadataAsync(item, values, token);
+        dialog.Opened += async (_, _) => await PopulateMediaMetadataAsync(item, values, token);
         try
         {
             await dialog.ShowAsync();
@@ -60,12 +60,16 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task PopulateVideoMetadataAsync(Media item, TextBlock values, CancellationToken token)
+    private static async Task PopulateMediaMetadataAsync(Media item, TextBlock values, CancellationToken token)
     {
         StorageFile file;
         try
         {
             file = await OpenMediaFile(item, token);
+            if (item.IsAudio)
+            {
+                using var readable = await file.OpenReadAsync().AsTask(token);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -80,14 +84,15 @@ public sealed partial class MainWindow
 
         try
         {
-            var metadata = await VideoMetadata.ReadAsync(file, token);
+            var metadata = await MediaMetadata.ReadAsync(file, item.Kind, token);
             if (token.IsCancellationRequested)
                 return;
 
             const string missing = "未提供";
             var size = metadata.Width > 0 && metadata.Height > 0 ? $"{metadata.Width} × {metadata.Height}" : missing;
             var duration = metadata.Duration > TimeSpan.Zero ? FormatTime(metadata.Duration) : missing;
-            values.Text = $"分辨率（像素）  {size}\n时长  {duration}\n标题  {metadata.Title ?? missing}\n作者  {metadata.Author ?? missing}";
+            var details = $"时长  {duration}\n标题  {metadata.Title ?? missing}\n作者  {metadata.Author ?? missing}";
+            values.Text = item.IsVideo ? $"分辨率（像素）  {size}\n{details}" : details;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -95,7 +100,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is InvalidDataException || MediaFailure(error))
         {
             if (!token.IsCancellationRequested)
-                values.Text = "无法识别视频元信息。";
+                values.Text = item.IsAudio ? "无法识别音频元信息。" : "无法识别视频元信息。";
         }
     }
 }
