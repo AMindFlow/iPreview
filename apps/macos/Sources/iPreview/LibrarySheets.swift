@@ -3,9 +3,10 @@ import iPreviewCore
 
 struct ImportSheet: View {
     let inspection: SourceInspection
-    let confirm: (ImportCandidate) -> Void
+    let confirm: (ImportCandidate, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var layout: iPreviewCore.Layout?
+    @State private var displayName = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -17,6 +18,10 @@ struct ImportSheet: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            LabeledContent("显示名称") {
+                TextField(inspection.root.lastPathComponent, text: $displayName)
+                    .textFieldStyle(.roundedBorder)
+            }
             if inspection.candidates.count > 1 {
                 Picker("目录结构", selection: $layout) {
                     ForEach(inspection.candidates) { candidate in
@@ -33,7 +38,7 @@ struct ImportSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("导入") {
                     if let candidate = inspection.candidates.first(where: { $0.layout == layout }) {
-                        confirm(candidate)
+                        confirm(candidate, displayName)
                     }
                 }
                 .keyboardShortcut(.defaultAction)

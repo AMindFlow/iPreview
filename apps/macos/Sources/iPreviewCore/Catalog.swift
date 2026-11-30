@@ -186,17 +186,20 @@ public actor Catalog {
         if let expectedVersion, try scanVersion() != expectedVersion { throw SourceRenameError.staleScan }
     }
 
-    public func importSource(root: URL, candidate: ImportCandidate, expectedVersion: Int64? = nil) throws {
+    public func importSource(root: URL, candidate: ImportCandidate, expectedVersion: Int64? = nil,
+                             displayName: String = "") throws {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.contains("\0") else { throw SQLiteError(message: "请输入有效的媒体源显示名称。") }
         try database.transaction {
             try validateScan(expectedVersion)
             try SourceRename(database: database).blockImport(path: root.path)
             let path = SQLiteValue.text(root.path)
             let layout = SQLiteValue.text(candidate.layout.rawValue)
             try database.execute("""
-                INSERT INTO sources (id, path, layout)
-                SELECT last_id + 1, ?, ? FROM catalog_identity_sequence WHERE entity = 'source'
+                INSERT INTO sources (id, path, layout, display_name)
+                SELECT last_id + 1, ?, ?, ? FROM catalog_identity_sequence WHERE entity = 'source'
                 ON CONFLICT (path) DO NOTHING
-                """, [path, layout])
+                """, [path, layout, name.isEmpty ? .null : .text(name)])
             let id = try database.select("SELECT id FROM sources WHERE path = ?", [path]) { sqlite3_column_int64($0, 0) }.first!
             try database.execute("UPDATE sources SET layout = ?, available = 1 WHERE id = ?", [layout, .integer(id)])
             try replaceMedia(sourceID: id, entries: candidate.entries)

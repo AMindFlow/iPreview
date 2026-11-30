@@ -165,8 +165,13 @@ public sealed partial class MainWindow : Window
         AlbumNavigation.ItemsSource = albums.Select(album => new Navigation(album.Name, Album: album.Id,
             Glyph: "\uE7B8")).ToList();
 
-        if (current.Source is long sourceId && !sources.ContainsKey(sourceId))
-            current = Library;
+        if (current.Source is long sourceId)
+        {
+            if (!sources.TryGetValue(sourceId, out var source))
+                current = Library;
+            else if (current.Folder is null)
+                current = current with { Label = source.Name };
+        }
         if (current.Album is long albumId)
             current = albums.Find(album => album.Id == albumId) is { } album
                 ? new(album.Name, Album: albumId) : Library;
@@ -462,7 +467,13 @@ public sealed partial class MainWindow : Window
             }
 
             var layout = summary.Options.Keys.First();
+            var displayName = new TextBox
+            {
+                Header = "显示名称",
+                PlaceholderText = MediaFiles.FolderName(summary.Path)
+            };
             var optionPicker = new StackPanel { Spacing = 10 };
+            optionPicker.Children.Add(displayName);
             foreach (var option in summary.Options)
             {
                 var choice = new RadioButton
@@ -488,7 +499,7 @@ public sealed partial class MainWindow : Window
 
             if (result == ContentDialogResult.Primary)
             {
-                var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion);
+                var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion, displayName.Text);
                 current = new Navigation(MediaFiles.FolderName(summary.Path), Source: imported);
                 Notice.IsOpen = false;
                 Reload();
