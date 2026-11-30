@@ -8,5 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(RepoDir)/apps/windows/iPreview/Core/*.cs" />
+    <EmbeddedResource Include="$(RepoDir)/shared/migrations/*.sql"
+                      LogicalName="iPreview.Migrations.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

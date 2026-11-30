@@ -50,7 +50,7 @@ foreach (var (name, item, version) in new[]
     var edit = new Mp3MetadataEdit(item);
     var title = name == "clear" ? "" : NewTitle;
     var artist = name == "clear" ? InitialArtist : NewArtist;
-    var backup = edit.Save(title, artist, data.FullName) ?? throw new Exception("No backup");
+    var backup = edit.Save(title, artist, data.FullName, replace => replace()) ?? throw new Exception("No backup");
     var updated = File.ReadAllBytes(path);
     var parsed = new Mp3MetadataEdit(item);
     Require(parsed.Title == title && parsed.Artist == artist, name + " round trip");
@@ -67,7 +67,7 @@ foreach (var (name, item, version) in new[]
     var original = Path.Combine(backup, "original.mp3");
     Require(File.ReadAllBytes(original).SequenceEqual(before), name + " verified original");
     Require(note.Contains(path) && note.Contains(Hash(original), StringComparison.OrdinalIgnoreCase), name + " restore instructions");
-    Require(parsed.Save(title, artist, data.FullName) is null, name + " unchanged no-op");
+    Require(parsed.Save(title, artist, data.FullName, replace => replace()) is null, name + " unchanged no-op");
     File.Copy(original, path, overwrite: true);
     Require(File.ReadAllBytes(path).SequenceEqual(before), name + " manual restore");
     Console.WriteLine($"{name}: native write, unchanged frames/payload, archive proof and restore");
@@ -80,7 +80,7 @@ var newer = File.ReadAllBytes(stalePath).Concat(new byte[] { 0x42 }).ToArray();
 var replacement = Path.Combine(source.FullName, "external.tmp");
 File.WriteAllBytes(replacement, newer);
 File.Move(replacement, stalePath, overwrite: true);
-Rejected(() => staleEdit.Save(NewTitle, NewArtist, data.FullName), "stale identity");
+Rejected(() => staleEdit.Save(NewTitle, NewArtist, data.FullName, replace => replace()), "stale identity");
 Require(File.ReadAllBytes(stalePath).SequenceEqual(newer), "new external file preserved");
 
 var locked = AddTagged("locked.mp3", 3);
@@ -88,12 +88,12 @@ var lockedPath = PathFor(locked);
 var lockedHash = Hash(lockedPath);
 var lockedEdit = new Mp3MetadataEdit(locked);
 using (var externalReader = File.Open(lockedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-    Rejected(() => lockedEdit.Save(NewTitle, NewArtist, data.FullName), "Windows sharing blocks replacement");
+    Rejected(() => lockedEdit.Save(NewTitle, NewArtist, data.FullName, replace => replace()), "Windows sharing blocks replacement");
 Require(Hash(lockedPath) == lockedHash, "locked original unchanged");
 
 var blockedData = Directory.CreateDirectory(Path.Combine(root.FullName, "BlockedData"));
 File.WriteAllText(Path.Combine(blockedData.FullName, "MP3 Originals"), "pre-existing file blocks backup");
-Rejected(() => lockedEdit.Save(NewTitle, NewArtist, blockedData.FullName), "backup unavailable");
+Rejected(() => lockedEdit.Save(NewTitle, NewArtist, blockedData.FullName, replace => replace()), "backup unavailable");
 Require(Hash(lockedPath) == lockedHash, "backup failure original unchanged");
 
 var readOnly = AddTagged("readonly.mp3", 3);
@@ -107,9 +107,35 @@ var invalid = RichFixture(3);
 invalid[5] = 0x80;
 var bad = Add("unsupported.mp3", [.. invalid, .. payload]);
 Rejected(() => new Mp3MetadataEdit(bad), "unsupported flags");
+var chapter = Add("absolute-chapter.mp3", [.. RichFixture(3, chapter: true), .. payload]);
+var chapterHash = Hash(PathFor(chapter));
+Rejected(() => new Mp3MetadataEdit(chapter), "absolute chapter offsets");
+Require(Hash(PathFor(chapter)) == chapterHash, "chapter bytes untouched");
 Require(Hash(PathFor(neighbor)) == neighborHash, "neighbor preserved");
 Require(!Directory.EnumerateFiles(source.FullName, ".ipreview-*").Any(), "no dropped staging files");
 Console.WriteLine("stale, locked, backup failure, read-only, fake and unsupported tags rejected safely");
+var nested = Directory.CreateDirectory(Path.Combine(source.FullName, "Nested"));
+File.WriteAllBytes(Path.Combine(nested.FullName, "indexed.mp3"), [.. RichFixture(3), .. payload]);
+using var catalog = new Catalog(data.FullName);
+using var alternate = new Catalog(data.FullName);
+var originalSource = catalog.Import(source.FullName, Layout.Creator, [new ScannedMedia("Nested/indexed.mp3", MediaKind.Audio)]);
+var indexedTrack = catalog.Read().Media.Single();
+var indexedPath = MediaFiles.OpenPath(indexedTrack);
+var indexedHash = Hash(indexedPath);
+var catalogEdit = catalog.EditMp3Metadata(indexedTrack);
+var overlap = alternate.Import(nested.FullName, Layout.Flat, [new ScannedMedia("indexed.mp3", MediaKind.Audio)]);
+Rejected(() => catalog.SaveMp3Metadata(catalogEdit, NewTitle, NewArtist), "overlapping indexed source");
+Require(Hash(indexedPath) == indexedHash, "overlapping index did not change target");
+alternate.DeleteSource(overlap, alternate.DataVersion);
+var nativeSaved = catalog.SaveMp3Metadata(catalogEdit, NewTitle, NewArtist);
+Require(nativeSaved is not null, "catalog save under fresh current source");
+File.Copy(Path.Combine(nativeSaved!, "original.mp3"), indexedPath, overwrite: true);
+
+var removed = catalog.EditMp3Metadata(indexedTrack);
+alternate.DeleteSource(originalSource, alternate.DataVersion);
+Rejected(() => catalog.SaveMp3Metadata(removed, NewTitle, NewArtist), "removed index");
+Require(Hash(indexedPath) == indexedHash, "removed index did not change target");
+Console.WriteLine("SQLite catalog gate: overlapping/removed sources rejected and current source saved");
 Console.WriteLine(root.FullName);
 
 static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
@@ -150,7 +176,7 @@ static byte[] Frame(byte[] file, string id)
     }
     return [];
 }
-static byte[] RichFixture(byte version)
+static byte[] RichFixture(byte version, bool chapter = false)
 {
     using var body = new MemoryStream();
     void Add(string name, byte[] data)
@@ -165,5 +191,10 @@ static byte[] RichFixture(byte version)
     Add("TALB", [0, .. "Keep album"u8]);
     Add("APIC", [0, .. "image/png"u8, 0, 3, 0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     Add("TXXX", [0, .. "name"u8, 0, .. "Keep custom text"u8]);
+    if (chapter)
+    {
+        var offset = 10 + (int)body.Length + 10 + 19;
+        Add("CHAP", [.. "c1"u8, 0, .. Size(0, 8), .. Size(1000, 8), .. Size(offset, 8), .. Size(offset + 417, 8)]);
+    }
     return [.. "ID3"u8, version, 0, 0, .. Size((int)body.Length, 7), .. body.ToArray()];
 }

@@ -109,7 +109,11 @@ internal sealed class Mp3Tags
             var length = ReadSize(remaining[4..8], synchsafe: version == 4);
             if (length <= 0 || length > remaining.Length - HeaderSize)
                 throw new IOException(Unsupported);
-            parsed.Add(new(Encoding.ASCII.GetString(remaining[..4]), body.AsMemory(offset, HeaderSize + length)));
+            var id = Encoding.ASCII.GetString(remaining[..4]);
+            // These frames can refer to byte offsets that shift when a tag is rewritten.
+            if (id is "CHAP" or "ASPI" or "SEEK")
+                throw new IOException(Unsupported);
+            parsed.Add(new(id, body.AsMemory(offset, HeaderSize + length)));
             offset += HeaderSize + length;
         }
         return parsed;
