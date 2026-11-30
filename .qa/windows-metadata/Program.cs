@@ -23,7 +23,8 @@ foreach (var path in Directory.EnumerateFiles(directory).Order())
     {
         Console.WriteLine($"{name} rejected: {error.GetType().Name}");
     }
-    if (!before.SequenceEqual(SHA256.HashData(await File.ReadAllBytesAsync(path))))
+    var after = SHA256.HashData(await File.ReadAllBytesAsync(path));
+    if (!before.SequenceEqual(after))
         throw new ArgumentException($"Source digest changed for {name}.");
 }
 
