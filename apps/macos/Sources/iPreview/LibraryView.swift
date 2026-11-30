@@ -20,6 +20,8 @@ struct LibraryView: View {
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
     @State private var scanReportSource: Source?
+    @State private var reconnectPlan: SourceReconnectPlan?
+    @State private var cleanupPlan: SourceCleanupPlan?
     @ViewState private var revealedSource: Int64?
     @ViewState private var organizationTarget: AlbumOrganizationTarget?
     @ViewState private var editSourceName: SourceNameEdit?
@@ -55,6 +57,7 @@ struct LibraryView: View {
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
             && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
+            && reconnectPlan == nil && cleanupPlan == nil && scanReportSource == nil
             && organizationTarget == nil && videoMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
 
@@ -66,7 +69,8 @@ struct LibraryView: View {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
               !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
               addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !settingsSheet,
-              model.inspection == nil, model.error == nil else {
+              model.inspection == nil, model.error == nil,
+              reconnectPlan == nil, cleanupPlan == nil, scanReportSource == nil else {
             return LibrarySearchActions(show: nil)
         }
         return LibrarySearchActions(show: showSearch)
@@ -78,6 +82,9 @@ struct LibraryView: View {
         .task {
             await model.start()
             await model.monitorAutomaticBackups()
+        }
+        .task {
+            await model.monitorSources { canChooseFolder && titleEdit == nil }
         }
         .sheet(item: $model.inspection) { inspection in
             ImportSheet(inspection: inspection) { candidate, displayName in
@@ -100,6 +107,22 @@ struct LibraryView: View {
                 }
                 .padding(24)
                 .frame(width: 460)
+            }
+        }
+        .sheet(item: $reconnectPlan, onDismiss: focusBrowser) { plan in
+            SourceMaintenanceSheet(title: "重连「\(plan.source.name)」", path: plan.directory.path,
+                                   summary: "匹配 \(plan.matchingCount) 项，失联 \(plan.missingPaths.count) 项。",
+                                   paths: plan.missingPaths, action: "重连") {
+                reconnectPlan = nil
+                Task { await model.reconnect(plan) }
+            }
+        }
+        .sheet(item: $cleanupPlan, onDismiss: focusBrowser) { plan in
+            SourceMaintenanceSheet(title: "清理「\(plan.source.name)」的失效索引", path: nil,
+                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用和 \(plan.coverReferences) 条封面引用。原始文件保持原状。",
+                                   paths: plan.paths, action: "清理") {
+                cleanupPlan = nil
+                Task { await model.cleanMissing(plan) }
             }
         }
         .sheet(isPresented: $creatingAlbum, onDismiss: focusBrowser) {
@@ -444,7 +467,9 @@ struct LibraryView: View {
                                            if open { revealedSource = source.id }
                                            else if revealedSource == source.id { revealedSource = nil }
                                        },
-                                       rescan: { rescanSource(source) }, delete: { confirmSourceDeletion(source) }) {
+                                       rescan: { rescanSource(source) }, reconnect: { chooseReconnectFolder(for: source) },
+                                       cleanup: source.isAvailable ? { prepareSourceCleanup(source) } : nil,
+                                       delete: { confirmSourceDeletion(source) }) {
                             sidebarRow(source.name, icon: source.layout.sidebarSymbol,
                                        active: page.sourceID == source.id && child == nil,
                                        status: source.isAvailable ? source.layout.title : "\(source.layout.title)，离线",
@@ -512,6 +537,28 @@ struct LibraryView: View {
     private func rescanSource(_ source: Source) {
         revealedSource = nil
         Task { await model.rescan(source) }
+    }
+
+    private func chooseReconnectFolder(for source: Source) {
+        guard canChooseFolder else { return }
+        revealedSource = nil
+        chooseSourceDirectory(title: "重连媒体源", prompt: "扫描") { url in
+            reconnectPlan = await model.prepareReconnect(source, to: url)
+        }
+    }
+
+    private func prepareSourceCleanup(_ source: Source) {
+        guard canChooseFolder else { return }
+        revealedSource = nil
+        Task {
+            if let plan = await model.prepareCleanup(source) {
+                if plan.paths.isEmpty {
+                    model.error = "该媒体源没有已确认缺失的条目。"
+                } else {
+                    cleanupPlan = plan
+                }
+            }
+        }
     }
 
     private func confirmSourceDeletion(_ source: Source) {
@@ -1263,9 +1310,15 @@ struct LibraryView: View {
 
     private func chooseFolder() {
         guard canChooseFolder else { return }
+        chooseSourceDirectory(title: "导入媒体目录", prompt: "扫描") { url in
+            await model.inspect(url)
+        }
+    }
+
+    private func chooseSourceDirectory(title: String, prompt: String, selected: @escaping @MainActor (URL) async -> Void) {
         let picker = NSOpenPanel()
-        picker.title = "导入媒体目录"
-        picker.prompt = "扫描"
+        picker.title = title
+        picker.prompt = prompt
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
         picker.canCreateDirectories = false
@@ -1273,13 +1326,13 @@ struct LibraryView: View {
         if let window = NSApp.keyWindow {
             picker.beginSheetModal(for: window) { answer in
                 if answer == .OK, let url = picker.url {
-                    Task { await model.inspect(url) }
+                    Task { await selected(url) }
                 }
             }
         } else {
             picker.begin { answer in
                 if answer == .OK, let url = picker.url {
-                    Task { await model.inspect(url) }
+                    Task { await selected(url) }
                 }
             }
         }

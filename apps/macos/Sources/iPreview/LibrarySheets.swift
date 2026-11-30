@@ -86,6 +86,40 @@ struct SourceScanSummaryView: View {
     }
 }
 
+struct SourceMaintenanceSheet: View {
+    let title: String
+    let path: String?
+    let summary: String
+    let paths: [String]
+    let action: String
+    let confirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title2.weight(.semibold))
+            if let path { Text(path).textSelection(.enabled) }
+            Text(summary).foregroundStyle(.secondary)
+            if !paths.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(paths, id: \.self) { path in Text(path) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(action, action: confirm)
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
+    }
+}
+
 struct NewAlbumSheet: View {
     let confirm: (String) -> Void
     @Environment(\.dismiss) private var dismiss

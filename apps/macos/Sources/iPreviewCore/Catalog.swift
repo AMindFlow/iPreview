@@ -27,6 +27,7 @@ public actor Catalog {
         "005-source-media-identities", "006-audio-media", "007-library-display-names",
     ]
     let database: Database
+    let directory: URL
     public nonisolated let renameRecoveryNotice: String?
 
     public static func catalogFile(in directory: URL) -> URL {
@@ -34,6 +35,7 @@ public actor Catalog {
     }
 
     public init(directory: URL, appBundle: Bundle = .main) throws {
+        self.directory = directory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = Self.catalogFile(in: directory)
         let exists = FileManager.default.fileExists(atPath: file.path)
@@ -187,7 +189,7 @@ public actor Catalog {
     }
 
     public func importSource(root: URL, candidate: ImportCandidate, expectedVersion: Int64? = nil,
-                             displayName: String = "") throws {
+                             displayName: String = "", issues: [SourceScanIssue] = []) throws {
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.contains("\0") else { throw SQLiteError(message: "请输入有效的媒体源显示名称。") }
         try database.transaction {
@@ -202,16 +204,17 @@ public actor Catalog {
                 """, [path, layout, name.isEmpty ? .null : .text(name)])
             let id = try database.select("SELECT id FROM sources WHERE path = ?", [path]) { sqlite3_column_int64($0, 0) }.first!
             try database.execute("UPDATE sources SET layout = ?, available = 1 WHERE id = ?", [layout, .integer(id)])
-            try replaceMedia(sourceID: id, entries: candidate.entries)
+            try replaceMedia(sourceID: id, entries: candidate.entries, issues: issues)
         }
     }
 
-    public func update(source: Source, entries: [ScanEntry], expectedVersion: Int64? = nil, complete: Bool = true) throws {
+    public func update(source: Source, entries: [ScanEntry], expectedVersion: Int64? = nil,
+                       issues: [SourceScanIssue] = []) throws {
         try database.transaction {
             try validateScan(expectedVersion)
             try SourceRename(database: database).blockScan(sourceID: source.id)
             try database.execute("UPDATE sources SET available = 1 WHERE id = ?", [.integer(source.id)])
-            try replaceMedia(sourceID: source.id, entries: entries, complete: complete)
+            try replaceMedia(sourceID: source.id, entries: entries, issues: issues)
         }
     }
 
@@ -328,15 +331,31 @@ public actor Catalog {
         }
     }
 
-    private func replaceMedia(sourceID: Int64, entries: [ScanEntry], complete: Bool = true) throws {
+    func replaceMedia(sourceID: Int64, entries: [ScanEntry], issues: [SourceScanIssue] = []) throws {
         let source = SQLiteValue.integer(sourceID)
-        try database.execute("UPDATE media SET available = 0 WHERE source_id = ?", [source])
+        if issues.isEmpty {
+            try database.execute("UPDATE media SET available = 0 WHERE source_id = ?", [source])
+        } else {
+            let unchecked = Set(issues.map(\.path))
+            let inspected = try database.select(
+                "SELECT id, relative_path FROM media WHERE source_id = ? AND available = 1", [source]
+            ) { (id: sqlite3_column_int64($0, 0), path: textColumn($0, 1)) }.filter { item in
+                var path = item.path
+                while !path.isEmpty {
+                    if unchecked.contains(path) { return false }
+                    path = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+                }
+                return true
+            }
+            try database.repeated("UPDATE media SET available = 0 WHERE id = ?",
+                                  bindings: inspected.map { [.integer($0.id)] })
+        }
         try database.repeated("""
             INSERT INTO media (id, source_id, relative_path, kind)
             SELECT last_id + 1, ?, ?, ? FROM catalog_identity_sequence WHERE entity = 'media'
             ON CONFLICT (source_id, relative_path) DO UPDATE SET kind = excluded.kind, available = 1
             """, bindings: entries.map { [source, .text($0.relativePath), .text($0.kind.rawValue)] })
-        if complete { try VideoWorkIndex.replace(in: database, source: source, entries: entries) }
+        if issues.isEmpty { try VideoWorkIndex.replace(in: database, source: source, entries: entries) }
     }
 
     private func validatedAlbumName(_ name: String) throws -> String {
