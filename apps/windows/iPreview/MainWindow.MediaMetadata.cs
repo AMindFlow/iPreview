@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Storage;
+using Windows.System;
 
 namespace IPreview;
 
@@ -42,11 +43,36 @@ public sealed partial class MainWindow
         if (!CanShowMediaMetadata)
             return;
 
+        string? backup = null;
+        while (await ShowMediaMetadataPanel(item, backup) == ContentDialogResult.Secondary)
+        {
+            backup = await EditMp3Metadata(item) ?? backup;
+        }
+    }
+
+    private async Task<ContentDialogResult> ShowMediaMetadataPanel(Media item, string? backup)
+    {
         var values = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetLiveSetting(values, AutomationLiveSetting.Polite);
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = item.FileName, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         panel.Children.Add(values);
+        if (backup is not null)
+        {
+            var openBackup = new HyperlinkButton { Content = "查看原件备份" };
+            openBackup.Click += async (_, _) =>
+            {
+                try
+                {
+                    await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(backup));
+                }
+                catch (Exception error) when (MediaFailure(error))
+                {
+                    values.Text = $"备份位置：{backup}。{error.Message}";
+                }
+            };
+            panel.Children.Add(openBackup);
+        }
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,
@@ -56,13 +82,22 @@ public sealed partial class MainWindow
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
         };
+        if (item.IsAudio && Path.GetExtension(item.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
+        {
+            dialog.SecondaryButtonText = "编辑";
+            dialog.IsSecondaryButtonEnabled = false;
+        }
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        dialog.Opened += async (_, _) => await PopulateMediaMetadataAsync(item, values, token);
+        dialog.Opened += async (_, _) =>
+        {
+            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested)
+                dialog.IsSecondaryButtonEnabled = true;
+        };
         try
         {
-            await dialog.ShowAsync();
+            return await dialog.ShowAsync();
         }
         finally
         {
@@ -70,7 +105,82 @@ public sealed partial class MainWindow
         }
     }
 
-    private static async Task PopulateMediaMetadataAsync(Media item, TextBlock values, CancellationToken token)
+    private async Task<string?> EditMp3Metadata(Media item)
+    {
+        var status = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var title = new TextBox { Header = "标题", IsEnabled = false };
+        var artist = new TextBox { Header = "艺人", IsEnabled = false };
+        var panel = new StackPanel { Spacing = 12, Children = { title, artist, status } };
+        var dialog = new ContentDialog
+        {
+            Title = item.FileName,
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+            Content = panel,
+            PrimaryButtonText = "保存到源文件",
+            IsPrimaryButtonEnabled = false,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+        };
+
+        Mp3MetadataEdit? edit = null;
+        string? backup = null;
+        var saving = false;
+        var closed = false;
+        dialog.Opened += async (_, _) =>
+        {
+            try
+            {
+                var indexed = Database.RequireIndexedMp3(item);
+                var opened = await Task.Run(() => new Mp3MetadataEdit(indexed));
+                if (closed)
+                    return;
+                edit = opened;
+                title.Text = opened.Title;
+                artist.Text = opened.Artist;
+                title.IsEnabled = artist.IsEnabled = dialog.IsPrimaryButtonEnabled = true;
+                status.Text = "保存前会保留可恢复的原件。";
+            }
+            catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
+            {
+                if (!closed)
+                    status.Text = error.Message;
+            }
+        };
+        dialog.Closing += (_, args) => args.Cancel = saving;
+        dialog.Closed += (_, _) => closed = true;
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            saving = true;
+            dialog.IsPrimaryButtonEnabled = false;
+            title.IsEnabled = artist.IsEnabled = false;
+            var newTitle = title.Text;
+            var newArtist = artist.Text;
+            try
+            {
+                Database.RequireIndexedMp3(item);
+                var directory = Database.Mp3BackupDataDirectory;
+                if (edit is { } editing)
+                    backup = await Task.Run(() => editing.Save(newTitle, newArtist, directory));
+            }
+            catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
+            {
+                args.Cancel = true;
+                status.Text = error.Message;
+                title.IsEnabled = artist.IsEnabled = dialog.IsPrimaryButtonEnabled = true;
+            }
+            finally
+            {
+                saving = false;
+                deferral.Complete();
+            }
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? backup : null;
+    }
+
+    private static async Task<bool> PopulateMediaMetadataAsync(Media item, TextBlock values, CancellationToken token)
     {
         StorageFile file;
         try
@@ -83,26 +193,27 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return;
+            return false;
         }
         catch (Exception error) when (MediaFailure(error))
         {
             if (!token.IsCancellationRequested)
                 values.Text = "源文件已离线、移动或无法安全读取。";
-            return;
+            return false;
         }
 
         try
         {
             var metadata = await MediaMetadata.ReadAsync(file, item.Kind, token);
             if (token.IsCancellationRequested)
-                return;
+                return false;
 
             const string missing = "未提供";
             var size = metadata.Width > 0 && metadata.Height > 0 ? $"{metadata.Width} × {metadata.Height}" : missing;
             var duration = metadata.Duration > TimeSpan.Zero ? FormatTime(metadata.Duration) : missing;
             var details = $"时长  {duration}\n标题  {metadata.Title ?? missing}\n作者  {metadata.Author ?? missing}";
             values.Text = item.IsVideo ? $"分辨率（像素）  {size}\n{details}" : details;
+            return true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -112,5 +223,6 @@ public sealed partial class MainWindow
             if (!token.IsCancellationRequested)
                 values.Text = item.IsAudio ? "无法识别音频元信息。" : "无法识别视频元信息。";
         }
+        return false;
     }
 }

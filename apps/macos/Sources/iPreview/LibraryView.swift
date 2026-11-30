@@ -149,7 +149,7 @@ struct LibraryView: View {
         .sheet(item: $mediaMetadata, onDismiss: {
             if preview == nil, videoWorkPreview == nil { focusBrowser() }
         }) { media in
-            MediaMetadataSheet(media: media)
+            MediaMetadataSheet(media: media, model: model)
         }
         .alert("删除合集", isPresented: Binding(
             get: { albumDeletion != nil },

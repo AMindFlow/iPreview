@@ -366,6 +366,29 @@ final class LibraryModel {
         }
     }
 
+    func editMp3Metadata(_ media: Media) async throws -> Mp3MetadataEdit {
+        let indexed = try await indexedMp3(media)
+        return try await Task.detached(priority: .userInitiated) {
+            try Mp3MetadataEdit(media: indexed)
+        }.value
+    }
+
+    func saveMp3Metadata(_ edit: Mp3MetadataEdit, media: Media, title: String, artist: String) async throws -> URL? {
+        _ = try await indexedMp3(media)
+        let directory = dataDirectory
+        return try await Task.detached(priority: .userInitiated) {
+            try edit.save(title: title, artist: artist, in: directory)
+        }.value
+    }
+
+    private func indexedMp3(_ media: Media) async throws -> Media {
+        guard let catalog, !isWorking,
+              let indexed = try await catalog.snapshot().media.first(where: {
+                  $0.id == media.id && $0.source.path == media.source.path && $0.relativePath == media.relativePath
+              }), indexed.isAvailable else { throw FileError.unavailable }
+        return indexed
+    }
+
     private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {
         let loaded = try await catalog.snapshot()
         let albumIndex = try await catalog.sourceAlbumIndex()
