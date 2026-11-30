@@ -16,6 +16,8 @@ foreach (var path in Directory.EnumerateFiles(directory).Order())
         if (!valid || result.Duration <= TimeSpan.Zero || result.Width != 0 || result.Height != 0)
             throw new ArgumentException($"Unexpected success or invalid dimensions for {name}.");
         Console.WriteLine($"{name} {result.Duration.TotalSeconds:F3}s | title={result.Title ?? "(missing)"} | author={result.Author ?? "(missing)"}");
+        if (name.StartsWith("tagged") && (result.Title != "Test Title" || result.Author != "Test Artist"))
+            throw new ArgumentException($"Known tags not read for {name}.");
         if (name.StartsWith("untagged") && (result.Title is not null || result.Author is not null))
             throw new ArgumentException($"Unexpected metadata for {name}.");
     }
