@@ -1006,6 +1006,12 @@ struct CatalogChecks {
         let candidate = try required(original.candidates.first)
         try verify(original.summary(for: candidate).ignoredCount == 2)
         try await catalog.importSource(root: original.root, candidate: candidate, displayName: "  测试来源  ")
+        if original.root.path.hasPrefix("/var/") {
+            let alias = URL(fileURLWithPath: "/private" + original.root.path, isDirectory: true)
+            try await expectAsyncError(ScanError.self) {
+                try await catalog.importSource(root: alias, candidate: candidate, displayName: "重复登记")
+            }
+        }
         let other = try SourceScanner.inspect(fixtures.directory("Other"), dataDirectory: fixtures.databaseDirectory)
         try await catalog.importSource(root: other.root, candidate: try required(other.candidates.first))
         let before = try await catalog.snapshot()
