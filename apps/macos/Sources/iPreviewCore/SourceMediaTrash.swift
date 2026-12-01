@@ -78,12 +78,14 @@ public extension Catalog {
 
     private func canReuseTrashIndex(_ media: Media) throws -> Bool {
         try requireTrashSource(media)
-        let rows = try database.select("SELECT id, source_id, relative_path, kind FROM media WHERE id = ? OR source_id = ?",
-                                       [.integer(media.id), .integer(media.source.id)]) { row in
+        // SQLite reserves the exact spelling. The exclusive filesystem move checks volume-specific aliases.
+        let rows = try database.select("""
+            SELECT id, source_id, relative_path, kind FROM media
+            WHERE id = ? OR (source_id = ? AND relative_path COLLATE BINARY = ?)
+            """, [.integer(media.id), .integer(media.source.id), .text(media.relativePath)]) { row in
             (id: sqlite3_column_int64(row, 0), sourceID: sqlite3_column_int64(row, 1), path: textColumn(row, 2), kind: textColumn(row, 3))
         }
-        let path = SourceRename.collisionKey(media.relativePath)
-        guard !rows.contains(where: { $0.id != media.id && SourceRename.collisionKey($0.path) == path }) else {
+        guard !rows.contains(where: { $0.id != media.id }) else {
             throw SourceRenameError.indexedCollision
         }
         guard let previous = rows.first(where: { $0.id == media.id }) else { return false }
