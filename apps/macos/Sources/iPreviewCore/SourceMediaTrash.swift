@@ -11,6 +11,28 @@ public struct SourceMediaTrashTarget: Identifiable, Sendable {
     public var id: Int64 { media.id }
 }
 
+public enum SourceFileStamp: Equatable, Sendable {
+    case missing
+    case file(device: dev_t, inode: ino_t, size: off_t, modifiedSeconds: Int, modifiedNanoseconds: Int,
+              changedSeconds: Int, changedNanoseconds: Int)
+
+    public init?(at path: String) {
+        var status = stat()
+        guard lstat(path, &status) == 0 else {
+            if errno == ENOENT { self = .missing; return }
+            return nil
+        }
+        guard status.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG) else { return nil }
+        self.init(status)
+    }
+
+    fileprivate init(_ status: stat) {
+        self = .file(device: status.st_dev, inode: status.st_ino, size: status.st_size,
+                     modifiedSeconds: status.st_mtimespec.tv_sec, modifiedNanoseconds: status.st_mtimespec.tv_nsec,
+                     changedSeconds: status.st_ctimespec.tv_sec, changedNanoseconds: status.st_ctimespec.tv_nsec)
+    }
+}
+
 struct SourceTrashUndo: Sendable {
     let target: SourceMediaTrashTarget
     let trash: URL
@@ -97,14 +119,14 @@ public extension Catalog {
 }
 
 extension Catalog {
-    func undoTrash(_ undo: SourceTrashUndo) throws {
+    func undoTrash(_ undo: SourceTrashUndo) throws -> SourceFileStamp {
         let target = undo.target
         let parent = try SourceRename.openSourceParent(of: target.media)
         defer { close(parent) }
         var restored: SourceFileNode?
         var moved = false
         do {
-            try database.transaction {
+            return try database.transaction {
                 let reusesIndex = try canReuseTrashIndex(target.media)
                 guard try directoryNode(parent) == target.parent else { throw SourceUndoError.changed }
                 guard try trashNode(at: undo.trash) == target.identity else { throw MediaTrashError.changedTrash }
@@ -114,7 +136,8 @@ extension Catalog {
 
                 try moveWithoutReplacing(from: AT_FDCWD, name: undo.trash.path, to: parent, name: target.media.name)
                 moved = true
-                restored = try fileNode(in: parent, name: target.media.name)
+                let status = try regularFileStatus(in: parent, name: target.media.name)
+                restored = SourceFileNode(status)
                 guard restored == target.identity,
                       try trashNode(at: target.url) == target.identity else { throw MediaTrashError.changedTrash }
                 guard fsync(parent) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -125,6 +148,7 @@ extension Catalog {
                                          [.integer(target.id), .integer(target.media.source.id),
                                           .text(target.media.relativePath), .text(target.media.kind.rawValue)])
                 }
+                return SourceFileStamp(status)
             }
         } catch {
             if moved {
@@ -151,13 +175,17 @@ private func directoryNode(_ descriptor: Int32) throws -> SourceFileNode {
 }
 
 private func fileNode(in parent: Int32, name: String) throws -> SourceFileNode {
+    SourceFileNode(try regularFileStatus(in: parent, name: name))
+}
+
+private func regularFileStatus(in parent: Int32, name: String) throws -> stat {
     var value = stat()
     // Inspect the known item, without listing the Trash directory.
     guard fstatat(parent, name, &value, AT_SYMLINK_NOFOLLOW) == 0,
           value.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG),
           value.st_flags & UInt32(UF_HIDDEN) == 0 else { throw MediaTrashError.changedTrash }
     guard value.st_ino != 0, value.st_birthtimespec.tv_sec != 0 else { throw MediaTrashError.unsupportedVolume }
-    return SourceFileNode(value)
+    return value
 }
 
 private func trashNode(at url: URL) throws -> SourceFileNode {

@@ -57,8 +57,15 @@ public extension Catalog {
     var canUndoSourceOperation: Bool { !sourceUndoStack.isEmpty }
 
     func undoSourceOperation() throws -> SourceUndoResult? {
-        guard let operation = sourceUndoStack.last else { return nil }
-        let result: SourceUndoResult?
+        try undoSourceOperationWithRestoredFile().result
+    }
+
+    func undoSourceOperationWithRestoredFile() throws -> (
+        result: SourceUndoResult?, file: (media: Media, url: URL, stamp: SourceFileStamp)?
+    ) {
+        guard let operation = sourceUndoStack.last else { return (nil, nil) }
+        let result: SourceUndoResult
+        var restoredFile: (media: Media, url: URL, stamp: SourceFileStamp)?
         switch operation {
         case .rename(let undo):
             try SourceRename(database: database).undo(undo)
@@ -68,7 +75,8 @@ public extension Catalog {
                 result = .directory(sourceID: undo.source.id, from: undo.after, to: undo.before)
             }
         case .trash(let undo):
-            try undoTrash(undo)
+            let stamp = try undoTrash(undo)
+            restoredFile = (undo.target.media, undo.target.url, stamp)
             result = .media(undo.target.id)
         case .mp3(let undo):
             let restored = try undoMp3SourceEdit(undo)
@@ -78,7 +86,7 @@ public extension Catalog {
             result = .media(undo.media.id)
         }
         sourceUndoStack.removeLast()
-        return result
+        return (result, restoredFile)
     }
 }
 

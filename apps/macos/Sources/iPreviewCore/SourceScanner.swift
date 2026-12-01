@@ -21,13 +21,13 @@ public struct ImportCandidate: Identifiable, Sendable {
     }
 }
 
-public struct SourceScanIssue: Sendable, Identifiable {
+public struct SourceScanIssue: Sendable, Identifiable, Equatable {
     public var id: String { path }
     public let path: String
     public let reason: String
 }
 
-public struct SourceScanSummary: Sendable {
+public struct SourceScanSummary: Sendable, Equatable {
     public let ignoredCount: Int
     public let issues: [SourceScanIssue]
 }

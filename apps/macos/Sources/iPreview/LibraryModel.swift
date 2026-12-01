@@ -7,11 +7,13 @@ import iPreviewCore
 final class LibraryModel {
     private var catalog: Catalog?
     private(set) var isWorking = false
+    private(set) var isChangingSourceMedia = false
     private(set) var canUndoSourceOperation = false
     private(set) var snapshot = LibrarySnapshot.empty
     private(set) var sourceAlbumKeys: Set<SourceAlbumKey> = []
     private(set) var sourceAlbumIndex = SourceAlbumIndex.empty
     private(set) var searchIndex = SearchIndex(media: [])
+    private(set) var searchRevision = 0
     private(set) var revision = 0
     private(set) var scanSummaries: [Int64: SourceScanSummary] = [:]
     var error: String?
@@ -24,7 +26,15 @@ final class LibraryModel {
 
     @ObservationIgnored private var cachedScope: (page: LibraryPage, value: ContentScope)?
     @ObservationIgnored private var inspectionVersion: Int64?
-    @ObservationIgnored private var pendingSourceScans: [Int64: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var pendingSourceScans: [Int64: PendingSourceScan] = [:]
+    @ObservationIgnored private var sourceEchoes: [Int64: [Data: SourceEcho]] = [:]
+    @ObservationIgnored private var sourceScanCommit: Task<Void, Never>?
+    @ObservationIgnored private var foregroundGeneration = 0
+    @ObservationIgnored private var pendingSearchSnapshot: LibrarySnapshot?
+    @ObservationIgnored private var searchBuild: Task<Void, Never>?
+    private let monitorClock = ContinuousClock()
+
+    private var isForegroundWorking: Bool { isWorking || isChangingSourceMedia }
     private let dataDirectory: URL
     private let isolatedCatalog: Bool
 
@@ -49,9 +59,10 @@ final class LibraryModel {
     }
 
     func start() async {
-        guard catalog == nil, !isWorking else { return }
+        guard catalog == nil, !isForegroundWorking else { return }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         do {
             let directory = dataDirectory
             let existing = FileManager.default.fileExists(atPath: Catalog.catalogFile(in: directory).path)
@@ -90,9 +101,10 @@ final class LibraryModel {
     }
 
     func inspect(_ directory: URL) async {
-        guard let catalog, !isWorking else { return }
+        guard let catalog, !isForegroundWorking else { return }
         isWorking = true
         defer { isWorking = false }
+        if let sourceScanCommit { await sourceScanCommit.value }
         do {
             let dataDirectory = dataDirectory
             let version = try await catalog.scanVersion()
@@ -146,8 +158,7 @@ final class LibraryModel {
     func monitorSources(whenAllowed: () -> Bool) async {
         var streams: [Int64: SourceDirectoryEvents] = [:]
         var watchedRoots: [Int64: WatchedRoot] = [:]
-        let clock = ContinuousClock()
-        var nextRootCheck = clock.now
+        var nextRootCheck = monitorClock.now
         defer { streams.values.forEach { $0.close() } }
         while !Task.isCancelled {
             let sources = snapshot.sources
@@ -157,7 +168,7 @@ final class LibraryModel {
             }
             watchedRoots = watchedRoots.filter { knownIDs.contains($0.key) }
             pendingSourceScans = pendingSourceScans.filter { knownIDs.contains($0.key) }
-            if clock.now >= nextRootCheck || sources.contains(where: { watchedRoots[$0.id]?.path != $0.path }) {
+            if monitorClock.now >= nextRootCheck || sources.contains(where: { watchedRoots[$0.id]?.path != $0.path }) {
                 let statuses = await Task.detached(priority: .utility) {
                     sources.map { ($0, SourceScanner.monitoringIdentity($0)) }
                 }.value
@@ -167,25 +178,39 @@ final class LibraryModel {
                     let previous = watchedRoots.updateValue(root, forKey: source.id)
                     if previous != root {
                         streams.removeValue(forKey: source.id)?.close()
-                        if identity != nil || source.isAvailable { pendingSourceScans[source.id] = clock.now }
+                        if identity != nil || source.isAvailable {
+                            scheduleScan(source.id, PendingSourceScan(deadline: monitorClock.now, fullRescan: true))
+                        }
                     }
                     if identity != nil && streams[source.id] == nil {
-                        streams[source.id] = SourceDirectoryEvents(path: source.path) { [weak self] in
-                            self?.pendingSourceScans[source.id] = clock.now + .milliseconds(350)
+                        streams[source.id] = SourceDirectoryEvents(path: source.path) { [weak self] paths, fullRescan in
+                            guard let self else { return }
+                            let now = monitorClock.now
+                            let events = Dictionary(paths.map { (Data($0.utf8), ObservedPath(path: $0, time: now)) },
+                                                    uniquingKeysWith: { _, new in new })
+                            scheduleScan(source.id, PendingSourceScan(deadline: now + .milliseconds(350),
+                                                                      paths: events, fullRescan: fullRescan))
                         }
-                        if streams[source.id] == nil {
-                            pendingSourceScans[source.id] = pendingSourceScans[source.id] ?? clock.now
+                        if streams[source.id] == nil, pendingSourceScans[source.id] == nil {
+                            scheduleScan(source.id, PendingSourceScan(deadline: monitorClock.now, fullRescan: true))
                         }
                     }
                 }
-                nextRootCheck = clock.now + .seconds(2)
+                let now = monitorClock.now
+                for id in Array(sourceEchoes.keys) {
+                    let current = sourceEchoes[id]!.filter {
+                        $0.value.expires >= now || pendingSourceScans[id]?.paths[$0.key] != nil
+                    }
+                    sourceEchoes[id] = knownIDs.contains(id) && !current.isEmpty ? current : nil
+                }
+                nextRootCheck = now + .seconds(2)
             }
-            if whenAllowed(), !isWorking {
+            if whenAllowed(), !isForegroundWorking {
                 for source in snapshot.sources {
-                    guard let deadline = pendingSourceScans[source.id], clock.now >= deadline else { continue }
+                    guard let pending = pendingSourceScans[source.id], monitorClock.now >= pending.deadline else { continue }
                     pendingSourceScans.removeValue(forKey: source.id)
-                    await rescan(source)
-                    if !whenAllowed() { break }
+                    await rescanMonitored(source, pending: pending, whenAllowed: whenAllowed)
+                    if !whenAllowed() || isForegroundWorking { break }
                 }
             }
             do {
@@ -203,10 +228,92 @@ final class LibraryModel {
         let identity: String?
     }
 
+    private struct ObservedPath {
+        let path: String
+        let time: ContinuousClock.Instant
+    }
+
+    private struct PendingSourceScan {
+        var deadline: ContinuousClock.Instant
+        var paths: [Data: ObservedPath] = [:]
+        var fullRescan = false
+    }
+
+    private struct SourceEcho {
+        let file: SourceFileStamp
+        let expires: ContinuousClock.Instant
+    }
+
+    private func scheduleScan(_ sourceID: Int64, _ scan: PendingSourceScan) {
+        var pending = pendingSourceScans[sourceID] ?? PendingSourceScan(deadline: scan.deadline)
+        pending.deadline = max(pending.deadline, scan.deadline)
+        pending.fullRescan = pending.fullRescan || scan.fullRescan
+        pending.paths.merge(scan.paths) { $0.time > $1.time ? $0 : $1 }
+        pendingSourceScans[sourceID] = pending
+    }
+
+    private func recordSourceEcho(_ media: Media, at url: URL, file: SourceFileStamp) {
+        sourceEchoes[media.source.id, default: [:]][Data(url.path.utf8)] =
+            SourceEcho(file: file, expires: monitorClock.now + .seconds(5))
+    }
+
+    private func rescanMonitored(_ source: Source, pending: PendingSourceScan, whenAllowed: () -> Bool) async {
+        guard let catalog else { return }
+        let generation = foregroundGeneration
+        let echoes = sourceEchoes[source.id] ?? [:]
+        let scan = await Task.detached(priority: .utility) {
+            // A scan still reconciles derived work groupings after a known edit. Its file events
+            // do not invalidate artwork for unrelated rows already displayed from the commit.
+            let invalidateArtwork = pending.fullRescan || pending.paths.isEmpty || pending.paths.contains { key, event in
+                guard let echo = echoes[key], echo.expires >= event.time else { return true }
+                return SourceFileStamp(at: event.path) != echo.file
+            }
+            let result = Result {
+                do { return try SourceScanner.scan(source) }
+                catch ScanError.inaccessibleRoot { return nil }
+            } as Result<SourceScan?, Error>
+            return (result, invalidateArtwork)
+        }.value
+        guard !Task.isCancelled else { return }
+        guard let current = snapshot.sources.first(where: { $0.id == source.id }), current.path == source.path else { return }
+        guard whenAllowed(), !isForegroundWorking, current == source, foregroundGeneration == generation else {
+            scheduleScan(source.id, pending)
+            return
+        }
+        let version = snapshot.dataVersion
+        let commit = Task {
+            do {
+                if let scanned = try scan.0.get() {
+                    try await catalog.update(source: source, entries: scanned.entries, expectedVersion: version,
+                                             issues: scanned.summary.issues)
+                    if scanSummaries[source.id] != scanned.summary {
+                        scanSummaries[source.id] = scanned.summary
+                    }
+                } else {
+                    try await catalog.markUnavailable(source: source, expectedVersion: version)
+                    scanSummaries.removeValue(forKey: source.id)
+                }
+                let loaded = try await catalog.snapshot()
+                publishSnapshot(loaded, rebuildSearch: true)
+                if scan.1 { revision += 1 }
+            } catch SourceRenameError.staleScan {
+                do { try await refresh(catalog, rebuildSearch: true) }
+                catch { self.error = error.localizedDescription }
+                scheduleScan(source.id, PendingSourceScan(deadline: monitorClock.now, fullRescan: true))
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        sourceScanCommit = commit
+        await commit.value
+        sourceScanCommit = nil
+    }
+
     func prepareReconnect(_ source: Source, to directory: URL) async -> SourceReconnectPlan? {
-        guard let catalog, !isWorking else { return nil }
+        guard let catalog, !isForegroundWorking else { return nil }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         do {
             return try await catalog.previewReconnect(source, to: directory)
         } catch {
@@ -222,9 +329,10 @@ final class LibraryModel {
     }
 
     func prepareCleanup(_ source: Source) async -> SourceCleanupPlan? {
-        guard let catalog, !isWorking else { return nil }
+        guard let catalog, !isForegroundWorking else { return nil }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         do {
             return try await catalog.previewCleanup(source)
         } catch {
@@ -277,9 +385,10 @@ final class LibraryModel {
     }
 
     func renameSourceItem(_ edit: SourceNameEdit, to name: String) async throws -> String {
-        guard let catalog, !isWorking else { throw SourceRenameError.unavailable }
+        guard let catalog, !isForegroundWorking else { throw SourceRenameError.unavailable }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.renameSourceItem(sourceID: edit.source.id, path: edit.path,
                                                       mediaID: edit.mediaID, to: name,
                                                       expectedFolderMemberID: edit.expectedFolderMemberID)
@@ -288,7 +397,9 @@ final class LibraryModel {
     }
 
     func prepareMediaTrash(_ media: Media) async -> SourceMediaTrashTarget? {
-        guard let catalog, !isWorking else { return nil }
+        guard let catalog, !isForegroundWorking else { return nil }
+        if let sourceScanCommit { await sourceScanCommit.value }
+        guard !isForegroundWorking else { return nil }
         do {
             return try await catalog.prepareMediaTrash(media)
         } catch {
@@ -297,25 +408,57 @@ final class LibraryModel {
         }
     }
 
-    func trashMedia(_ target: SourceMediaTrashTarget) async {
-        await change { catalog in
-            _ = try await catalog.trashMedia(target)
-        }
+    func trashMedia(_ target: SourceMediaTrashTarget) async -> Bool {
+        await performSourceMediaChange { catalog in
+            try await commitTrash(target, catalog: catalog)
+        } ?? false
     }
 
-    func trashMediaImmediately(_ media: Media) async {
-        await change { catalog in
+    func trashMediaImmediately(_ media: Media) async -> Bool {
+        await performSourceMediaChange { catalog in
             let target = try await catalog.prepareMediaTrash(media)
-            _ = try await catalog.trashMedia(target)
-        }
+            return try await commitTrash(target, catalog: catalog)
+        } ?? false
+    }
+
+    private func commitTrash(_ target: SourceMediaTrashTarget, catalog: Catalog) async throws -> Bool {
+        _ = try await catalog.trashMedia(target)
+        recordSourceEcho(target.media, at: target.url, file: .missing)
+        canUndoSourceOperation = true
+        publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
+        return true
     }
 
     func undoSourceOperation() async -> SourceUndoResult? {
-        var undone: SourceUndoResult?
-        await change { catalog in
-            undone = try await catalog.undoSourceOperation()
+        await performSourceMediaChange { catalog -> SourceUndoResult? in
+            let receipt = try await catalog.undoSourceOperationWithRestoredFile()
+            canUndoSourceOperation = await catalog.canUndoSourceOperation
+            guard let undone = receipt.result else { return nil }
+            if let file = receipt.file {
+                recordSourceEcho(file.media, at: file.url, file: file.stamp)
+            }
+            publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
+            if receipt.file == nil { revision += 1 }
+            return undone
+        } ?? nil
+    }
+
+    private func performSourceMediaChange<Result>(_ action: (Catalog) async throws -> Result) async -> Result? {
+        guard let catalog, !isForegroundWorking else { return nil }
+        isChangingSourceMedia = true
+        foregroundGeneration += 1
+        LibraryBackupQuitGuard.begin()
+        defer {
+            LibraryBackupQuitGuard.end()
+            isChangingSourceMedia = false
         }
-        return undone
+        if let sourceScanCommit { await sourceScanCommit.value }
+        do {
+            return try await action(catalog)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
     }
 
     @discardableResult
@@ -359,9 +502,10 @@ final class LibraryModel {
     }
 
     func organize(_ action: (Catalog) async throws -> Void) async throws {
-        guard let catalog, !isWorking else { throw AlbumOrganizationError.unknownAlbum }
+        guard let catalog, !isForegroundWorking else { throw AlbumOrganizationError.unknownAlbum }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         try await action(catalog)
         sourceAlbumIndex = try await catalog.sourceAlbumIndex()
         cachedScope = nil
@@ -369,9 +513,10 @@ final class LibraryModel {
 
     @discardableResult
     private func change(rebuildSearch: Bool = true, _ action: (Catalog) async throws -> Void) async -> Bool {
-        guard let catalog, !isWorking else { return false }
+        guard let catalog, !isForegroundWorking else { return false }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         do {
             try await action(catalog)
             try await refresh(catalog, rebuildSearch: rebuildSearch)
@@ -383,21 +528,22 @@ final class LibraryModel {
     }
 
     func editMp3Metadata(_ media: Media) async throws -> Mp3MetadataEdit {
-        guard let catalog, !isWorking else { throw FileError.unavailable }
+        guard let catalog, !isForegroundWorking else { throw FileError.unavailable }
         return try await catalog.editMp3Metadata(media)
     }
 
     func saveMp3Metadata(_ edit: Mp3MetadataEdit, title: String, artist: String) async throws -> URL? {
-        guard let catalog, !isWorking else { throw FileError.unavailable }
+        guard let catalog, !isForegroundWorking else { throw FileError.unavailable }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.saveMp3Metadata(edit, title: title, artist: artist)
         canUndoSourceOperation = await catalog.canUndoSourceOperation
         return path
     }
 
     func mp3MetadataHistory(_ media: Media) async throws -> [Mp3MetadataVersion] {
-        guard let catalog, !isWorking else { throw FileError.unavailable }
+        guard let catalog, !isForegroundWorking else { throw FileError.unavailable }
         return try await catalog.mp3MetadataHistory(media)
     }
 
@@ -412,14 +558,15 @@ final class LibraryModel {
     }
 
     func previewMp3MetadataRollback(_ media: Media, to version: Mp3MetadataVersion) async throws -> Mp3MetadataRollback {
-        guard let catalog, !isWorking else { throw FileError.unavailable }
+        guard let catalog, !isForegroundWorking else { throw FileError.unavailable }
         return try await catalog.previewMp3MetadataRollback(media, to: version)
     }
 
     func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) async throws -> URL? {
-        guard let catalog, !isWorking else { throw FileError.unavailable }
+        guard let catalog, !isForegroundWorking else { throw FileError.unavailable }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.rollbackMp3Metadata(plan)
         canUndoSourceOperation = await catalog.canUndoSourceOperation
         return path
@@ -429,15 +576,40 @@ final class LibraryModel {
         canUndoSourceOperation = await catalog.canUndoSourceOperation
         let loaded = try await catalog.snapshot()
         let albumIndex = try await catalog.sourceAlbumIndex()
-        if rebuildSearch {
-            let media = loaded.media.filter(\.existsInSource)
-            searchIndex = await Task.detached(priority: .userInitiated) { SearchIndex(media: media, sources: loaded.sources) }.value
-            revision += 1
-        }
+        if rebuildSearch { revision += 1 }
+        cachedScope = nil
+        sourceAlbumIndex = albumIndex
+        publishSnapshot(loaded, rebuildSearch: rebuildSearch)
+    }
+
+    private func publishSnapshot(_ loaded: LibrarySnapshot, rebuildSearch: Bool) {
+        let mediaChanged = loaded.media != snapshot.media || loaded.sources != snapshot.sources
+        guard mediaChanged || loaded.albums != snapshot.albums || loaded.videoWorks != snapshot.videoWorks
+            || loaded.dataVersion != snapshot.dataVersion else { return }
         cachedScope = nil
         snapshot = loaded
-        sourceAlbumKeys = Set(loaded.media.lazy.filter(\.existsInSource).map(SourceAlbumKey.init(media:)))
-        sourceAlbumIndex = albumIndex
+        if mediaChanged {
+            sourceAlbumKeys = Set(loaded.media.lazy.filter(\.existsInSource).map(SourceAlbumKey.init(media:)))
+            if rebuildSearch { scheduleSearch(loaded) }
+        }
+    }
+
+    private func scheduleSearch(_ loaded: LibrarySnapshot) {
+        pendingSearchSnapshot = loaded
+        guard searchBuild == nil else { return }
+        searchBuild = Task {
+            while let loaded = pendingSearchSnapshot {
+                pendingSearchSnapshot = nil
+                let index = await Task.detached(priority: .utility) {
+                    SearchIndex(media: loaded.media.filter(\.existsInSource), sources: loaded.sources)
+                }.value
+                if pendingSearchSnapshot == nil {
+                    searchIndex = index
+                    searchRevision += 1
+                }
+            }
+            searchBuild = nil
+        }
     }
 }
 
@@ -446,6 +618,7 @@ extension LibraryModel {
         let catalog = try backupCatalog()
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         let backup = try await catalog.portableBackup()
         let protected = try await protectedBackupFolders(catalog)
         try await Task.detached(priority: .utility) {
@@ -458,6 +631,7 @@ extension LibraryModel {
         guard folder?.standardizedFileURL != backupSettings.folder?.standardizedFileURL else { return }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         var updated = backupSettings
         updated.folder = folder
         updated.lastBackupAt = nil
@@ -479,6 +653,7 @@ extension LibraryModel {
         guard backupSettings.interval != interval else { return }
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         var updated = backupSettings
         updated.interval = interval
         updated.monthlyAnchorDay = interval == .month ? updated.lastBackupAt.map {
@@ -510,6 +685,7 @@ extension LibraryModel {
         let catalog = try backupCatalog()
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         try await catalog.restorePortableBackup(backup, preview: preview, dataDirectory: dataDirectory)
         try await refresh(catalog, rebuildSearch: true)
     }
@@ -517,13 +693,14 @@ extension LibraryModel {
     func saveCompatibilityBackup(from file: URL, to destination: URL) async throws {
         beginProtectedWork()
         defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
         try await Task.detached(priority: .userInitiated) {
             try Catalog.saveCompatibilityBackup(from: file, to: destination)
         }.value
     }
 
     private func backupCatalog() throws -> Catalog {
-        guard let catalog, !isWorking else {
+        guard let catalog, !isForegroundWorking else {
             throw LibraryBackupError.invalid("资料库尚未就绪。")
         }
         return catalog
@@ -535,8 +712,9 @@ extension LibraryModel {
                 try await Task.sleep(for: .seconds(60))
             } catch { return }
             let date = Date()
-            guard let catalog, !isWorking, backupSettings.isDue(at: date) else { continue }
+            guard let catalog, !isForegroundWorking, backupSettings.isDue(at: date) else { continue }
             beginProtectedWork()
+            if let sourceScanCommit { await sourceScanCommit.value }
             await updateAutomaticBackup(catalog, date: date)
             endProtectedWork()
         }
@@ -595,8 +773,9 @@ extension LibraryModel {
     }
 
     private func beginProtectedWork() {
-        precondition(!isWorking)
+        precondition(!isForegroundWorking)
         isWorking = true
+        foregroundGeneration += 1
         LibraryBackupQuitGuard.begin()
     }
 
