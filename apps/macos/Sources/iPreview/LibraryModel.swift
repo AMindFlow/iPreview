@@ -270,8 +270,8 @@ final class LibraryModel {
         let previousSnapshot = snapshot
         let previousSummary = scanSummaries[source.id]
         let scan = await Task.detached(priority: .utility) {
-            // A scan still reconciles derived work groupings after a known edit. Its file events
-            // do not invalidate artwork for unrelated rows already displayed from the commit.
+            // Check work recognition and external changes without reloading unrelated artwork
+            // when every event matches an edit already published by this model.
             let invalidateArtwork = pending.fullRescan || pending.paths.isEmpty || pending.paths.contains { key, event in
                 guard let echo = echoes[key], echo.expires >= event.time else { return true }
                 return SourceFileStamp(at: event.path) != echo.file
@@ -446,7 +446,7 @@ final class LibraryModel {
         _ = try await catalog.trashMedia(target)
         recordSourceEcho(target.media, at: target.url, file: .missing)
         canUndoSourceOperation = true
-        try await publishIncrementalSnapshot(catalog)
+        try await publishTrashSnapshot(target.media, at: target.url, catalog: catalog)
         return true
     }
 
@@ -457,14 +457,45 @@ final class LibraryModel {
             guard let undone = receipt.result else { return nil }
             if let file = receipt.file {
                 recordSourceEcho(file.media, at: file.url, file: file.stamp)
-            }
-            if case .directory = undone {
+                try await publishTrashSnapshot(file.media, at: file.url, catalog: catalog)
+            } else if case .directory = undone {
                 try await refresh(catalog, rebuildSearch: true)
             } else {
-                try await publishIncrementalSnapshot(catalog, invalidateArtwork: receipt.file == nil)
+                try await publishIncrementalSnapshot(catalog, invalidateArtwork: true)
             }
             return undone
         } ?? nil
+    }
+
+    private func publishTrashSnapshot(_ media: Media, at url: URL, catalog: Catalog) async throws {
+        let summary = await reconcileKnownVideoWork(media, at: url, catalog: catalog)
+        try await publishIncrementalSnapshot(catalog)
+        if let summary, scanSummaries[media.source.id] != summary {
+            scanSummaries[media.source.id] = summary
+        }
+    }
+
+    private func reconcileKnownVideoWork(_ media: Media, at url: URL, catalog: Catalog) async -> SourceScanSummary? {
+        guard media.workAlbumPath != nil, media.kind != .audio,
+              let source = snapshot.sources.first(where: { $0.id == media.source.id }),
+              source.path == media.source.path else { return nil }
+        let version = snapshot.dataVersion
+        do {
+            let scan = try await Task.detached(priority: .userInitiated) {
+                try SourceScanner.scan(source)
+            }.value
+            try await catalog.update(source: source, entries: scan.entries, expectedVersion: version,
+                                     issues: scan.summary.issues)
+            return scan.summary
+        } catch {
+            // Trash or restore already committed. Reconcile the derived work with the next scan.
+            let now = monitorClock.now
+            let path = url.path
+            scheduleScan(source.id, PendingSourceScan(deadline: now, paths: [
+                Data(path.utf8): ObservedPath(path: path, time: now),
+            ]))
+            return nil
+        }
     }
 
     private func performSourceMediaChange<Result>(_ action: (Catalog) async throws -> Result) async -> Result? {
