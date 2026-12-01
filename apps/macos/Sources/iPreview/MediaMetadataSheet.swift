@@ -6,6 +6,8 @@ struct MediaMetadataSheet: View {
     let media: Media
     let model: LibraryModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var result: Result<MediaMetadata, Error>?
     @State private var edit: Mp3MetadataEdit?
     @State private var title = ""
@@ -138,8 +140,8 @@ struct MediaMetadataSheet: View {
                                 Spacer()
                                 Button("恢复此前版本…") { Task { await previewRestore(version) } }
                             }
-                            MetadataHistoryDiff(field: "标题", before: version.beforeTitle, after: version.afterTitle)
-                            MetadataHistoryDiff(field: "艺人", before: version.beforeArtist, after: version.afterArtist)
+                            historyRow("标题", before: version.beforeTitle, after: version.afterTitle)
+                            historyRow("艺人", before: version.beforeArtist, after: version.afterArtist)
                         }
                         .textSelection(.enabled)
                     }
@@ -150,13 +152,55 @@ struct MediaMetadataSheet: View {
         }
     }
 
+    private func historyRow(_ field: String, before: String, after: String) -> some View {
+        let values = historyValues(before: before, after: after)
+        return Text("\(field)  \(values.old) → \(values.new)")
+            .accessibilityLabel("\(field)，原值 \(historyValue(before))，新值 \(historyValue(after))")
+    }
+
     private func rollbackFields(_ plan: Mp3MetadataRollback) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            MetadataHistoryDiff(field: "标题", before: plan.currentTitle, after: plan.version.beforeTitle)
-            MetadataHistoryDiff(field: "艺人", before: plan.currentArtist, after: plan.version.beforeArtist)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                GridRow {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        .accessibilityHidden(true)
+                    Text("当前")
+                    Text("恢复为")
+                }
+                rollbackRow("标题", current: plan.currentTitle, restored: plan.version.beforeTitle)
+                rollbackRow("艺人", current: plan.currentArtist, restored: plan.version.beforeArtist)
+            }
             Text("恢复前会保留当前完整原件。").foregroundStyle(.secondary)
         }
         .textSelection(.enabled)
+    }
+
+    private func rollbackRow(_ field: String, current: String, restored: String) -> some View {
+        let values = historyValues(before: current, after: restored)
+        return GridRow {
+            Text(field)
+            values.old.accessibilityLabel("当前\(field) \(historyValue(current))")
+            values.new.accessibilityLabel("\(field)恢复为 \(historyValue(restored))")
+        }
+    }
+
+    private func historyValues(before: String, after: String) -> (old: Text, new: Text) {
+        let old = Text(historyValue(before))
+        let new = Text(historyValue(after))
+        guard !before.utf8.elementsEqual(after.utf8) else { return (old, new) }
+        guard colorSchemeContrast == .standard else { return (old.strikethrough(), new) }
+
+        let removed = colorScheme == .dark
+            ? Color(red: 252/255, green: 165/255, blue: 165/255)
+            : Color(red: 180/255, green: 35/255, blue: 24/255)
+        let added = colorScheme == .dark
+            ? Color(red: 134/255, green: 239/255, blue: 172/255)
+            : Color(red: 17/255, green: 99/255, blue: 41/255)
+        return (old.foregroundColor(removed).strikethrough(), new.foregroundColor(added))
+    }
+
+    private func historyValue(_ value: String) -> String {
+        value.isEmpty ? "未提供" : value
     }
 
     private func revealMp3Backup(_ version: Mp3MetadataVersion) -> some View {
@@ -280,45 +324,5 @@ struct MediaMetadataSheet: View {
         } catch {
             return .failure(MediaMetadata.ReadError.unreadable(media.kind))
         }
-    }
-}
-
-private struct MetadataHistoryDiff: View {
-    let field: String
-    let before: String
-    let after: String
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var removed: Color {
-        colorScheme == .dark
-            ? Color(red: 252/255, green: 165/255, blue: 165/255)
-            : Color(red: 180/255, green: 35/255, blue: 24/255)
-    }
-
-    private var added: Color {
-        colorScheme == .dark
-            ? Color(red: 134/255, green: 239/255, blue: 172/255)
-            : Color(red: 17/255, green: 99/255, blue: 41/255)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(field).foregroundStyle(.secondary)
-            if before.utf8.elementsEqual(after.utf8) {
-                Text(before.isEmpty ? "未提供" : before)
-            } else {
-                if !before.isEmpty {
-                    Text("- \(before)")
-                        .foregroundStyle(removed)
-                        .accessibilityLabel("移除原值 \(before)")
-                }
-                if !after.isEmpty {
-                    Text("+ \(after)")
-                        .foregroundStyle(added)
-                        .accessibilityLabel("加入新值 \(after)")
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 }

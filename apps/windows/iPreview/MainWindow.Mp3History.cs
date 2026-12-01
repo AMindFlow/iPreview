@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using Windows.UI.ViewManagement;
@@ -45,12 +46,12 @@ public sealed partial class MainWindow
                 {
                     var clock = DateTimeOffset.FromUnixTimeMilliseconds(version.Timestamp).ToLocalTime();
                     var action = version.Restores is null ? "保存" : "恢复";
-                    var row = new StackPanel { Spacing = 6, Padding = new Thickness(0, 6, 0, 6) };
+                    var row = new StackPanel { Spacing = 4, Padding = new Thickness(0, 6, 0, 6) };
                     if (list.Items.Count != 0)
                         row.Children.Add(HistorySeparator());
                     row.Children.Add(HistoryText($"{clock:G}  {action}", selectable: false));
-                    row.Children.Add(HistoryDiff("标题", version.BeforeTitle, version.AfterTitle, selectable: false));
-                    row.Children.Add(HistoryDiff("艺人", version.BeforeArtist, version.AfterArtist, selectable: false));
+                    row.Children.Add(HistoryDiff("标题", version.BeforeTitle, version.AfterTitle));
+                    row.Children.Add(HistoryDiff("艺人", version.BeforeArtist, version.AfterArtist));
                     list.Items.Add(new ListViewItem
                     {
                         Content = row,
@@ -104,8 +105,10 @@ public sealed partial class MainWindow
                 if (closed)
                     return;
                 plan = prepared;
-                details.Children.Add(HistoryDiff("标题", plan.Edit.Title, plan.Version.BeforeTitle));
-                details.Children.Add(HistoryDiff("艺人", plan.Edit.Artist, plan.Version.BeforeArtist));
+                details.Children.Add(HistoryComparison("当前标题", plan.Edit.Title, plan.Version.BeforeTitle, previous: true));
+                details.Children.Add(HistoryComparison("恢复为", plan.Version.BeforeTitle, plan.Edit.Title, previous: false, field: "标题"));
+                details.Children.Add(HistoryComparison("当前艺人", plan.Edit.Artist, plan.Version.BeforeArtist, previous: true));
+                details.Children.Add(HistoryComparison("恢复为", plan.Version.BeforeArtist, plan.Edit.Artist, previous: false, field: "艺人"));
                 status.Text = "恢复前会保留当前完整原件。";
                 panel.Children.Add(Mp3BackupLink(item, plan.Version, status));
                 dialog.IsPrimaryButtonEnabled = true;
@@ -145,42 +148,53 @@ public sealed partial class MainWindow
     private static TextBlock HistoryText(string text, bool selectable = true) =>
         new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = selectable };
 
-    private static StackPanel HistoryDiff(string field, string before, string after, bool selectable = true)
+    private static TextBlock HistoryDiff(string field, string before, string after)
     {
-        var panel = new StackPanel { Spacing = 2, Children = { HistoryText(field, selectable: false) } };
-        if (before == after)
-        {
-            panel.Children.Add(HistoryText(before.Length == 0 ? "未提供" : before, selectable));
-            return panel;
-        }
-
-        if (before.Length != 0)
-            panel.Children.Add(HistoryChangeText(field, before, removed: true, selectable));
-        if (after.Length != 0)
-            panel.Children.Add(HistoryChangeText(field, after, removed: false, selectable));
-        return panel;
+        var row = HistoryText("", selectable: false);
+        var changed = before != after;
+        row.Inlines.Add(new Run { Text = $"{field}  " });
+        AddHistoryValue(row, before, changed, previous: true);
+        row.Inlines.Add(new Run { Text = " → " });
+        AddHistoryValue(row, after, changed, previous: false);
+        AutomationProperties.SetName(row, $"{field}，原值 {HistoryValue(before)}，新值 {HistoryValue(after)}");
+        return row;
     }
 
-    private static TextBlock HistoryChangeText(string field, string value, bool removed, bool selectable)
+    private static TextBlock HistoryComparison(string label, string value, string other, bool previous, string? field = null)
     {
-        var text = HistoryText($"{(removed ? "-" : "+")} {value}", selectable);
-        AutomationProperties.SetName(text, $"{field} {(removed ? "移除原值" : "加入新值")} {value}");
-        var light = removed ? Color.FromArgb(255, 180, 35, 24) : Color.FromArgb(255, 17, 99, 41);
-        var dark = removed ? Color.FromArgb(255, 252, 165, 165) : Color.FromArgb(255, 134, 239, 172);
+        var row = HistoryText("");
+        row.Inlines.Add(new Run { Text = $"{label}  " });
+        AddHistoryValue(row, value, value != other, previous);
+        AutomationProperties.SetName(row, $"{field}{label} {HistoryValue(value)}");
+        return row;
+    }
+
+    private static string HistoryValue(string value) => value.Length == 0 ? "未提供" : value;
+
+    private static void AddHistoryValue(TextBlock row, string value, bool changed, bool previous)
+    {
+        var run = new Run { Text = HistoryValue(value) };
+        row.Inlines.Add(run);
+        if (!changed)
+            return;
+
+        if (previous)
+            run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+        var light = previous ? Color.FromArgb(255, 180, 35, 24) : Color.FromArgb(255, 17, 99, 41);
+        var dark = previous ? Color.FromArgb(255, 252, 165, 165) : Color.FromArgb(255, 134, 239, 172);
         void ApplyContrast()
         {
             if (new AccessibilitySettings().HighContrast)
             {
-                text.ClearValue(TextBlock.ForegroundProperty);
+                run.ClearValue(TextElement.ForegroundProperty);
                 return;
             }
 
-            text.Foreground = new SolidColorBrush(text.ActualTheme == ElementTheme.Dark ? dark : light);
+            run.Foreground = new SolidColorBrush(row.ActualTheme == ElementTheme.Dark ? dark : light);
         }
 
-        text.Loaded += (_, _) => ApplyContrast();
-        text.ActualThemeChanged += (_, _) => ApplyContrast();
-        return text;
+        row.Loaded += (_, _) => ApplyContrast();
+        row.ActualThemeChanged += (_, _) => ApplyContrast();
     }
 
     private static Border HistorySeparator()
