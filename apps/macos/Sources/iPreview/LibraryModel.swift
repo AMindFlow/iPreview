@@ -257,10 +257,18 @@ final class LibraryModel {
             SourceEcho(file: file, expires: monitorClock.now + .seconds(5))
     }
 
+    private enum MonitoredScan {
+        case unchanged
+        case offline
+        case changed(SourceScan, invalidateArtwork: Bool)
+    }
+
     private func rescanMonitored(_ source: Source, pending: PendingSourceScan, whenAllowed: () -> Bool) async {
         guard let catalog else { return }
         let generation = foregroundGeneration
         let echoes = sourceEchoes[source.id] ?? [:]
+        let previousSnapshot = snapshot
+        let previousSummary = scanSummaries[source.id]
         let scan = await Task.detached(priority: .utility) {
             // A scan still reconciles derived work groupings after a known edit. Its file events
             // do not invalidate artwork for unrelated rows already displayed from the commit.
@@ -268,11 +276,17 @@ final class LibraryModel {
                 guard let echo = echoes[key], echo.expires >= event.time else { return true }
                 return SourceFileStamp(at: event.path) != echo.file
             }
-            let result = Result {
-                do { return try SourceScanner.scan(source) }
-                catch ScanError.inaccessibleRoot { return nil }
-            } as Result<SourceScan?, Error>
-            return (result, invalidateArtwork)
+            return Result<MonitoredScan, Error> {
+                do {
+                    let scanned = try SourceScanner.scan(source)
+                    if !invalidateArtwork, scanned.summary == previousSummary, scanned.matches(previousSnapshot, for: source) {
+                        return .unchanged
+                    }
+                    return .changed(scanned, invalidateArtwork: invalidateArtwork)
+                } catch ScanError.inaccessibleRoot {
+                    return .offline
+                }
+            }
         }.value
         guard !Task.isCancelled else { return }
         guard let current = snapshot.sources.first(where: { $0.id == source.id }), current.path == source.path else { return }
@@ -283,19 +297,27 @@ final class LibraryModel {
         let version = snapshot.dataVersion
         let commit = Task {
             do {
-                if let scanned = try scan.0.get() {
+                let invalidateArtwork: Bool
+                switch try scan.get() {
+                case .unchanged:
+                    guard try await catalog.scanVersion(for: source.id) == version else {
+                        throw SourceRenameError.staleScan
+                    }
+                    return
+                case .changed(let scanned, let invalidate):
                     try await catalog.update(source: source, entries: scanned.entries, expectedVersion: version,
                                              issues: scanned.summary.issues)
                     if scanSummaries[source.id] != scanned.summary {
                         scanSummaries[source.id] = scanned.summary
                     }
-                } else {
+                    invalidateArtwork = invalidate
+                case .offline:
                     try await catalog.markUnavailable(source: source, expectedVersion: version)
                     scanSummaries.removeValue(forKey: source.id)
+                    invalidateArtwork = true
                 }
-                let loaded = try await catalog.snapshot()
-                publishSnapshot(loaded, rebuildSearch: true)
-                if scan.1 { revision += 1 }
+                publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
+                if invalidateArtwork { revision += 1 }
             } catch SourceRenameError.staleScan {
                 do { try await refresh(catalog, rebuildSearch: true) }
                 catch { self.error = error.localizedDescription }

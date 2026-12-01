@@ -1,3 +1,4 @@
+import Foundation
 import SQLite3
 
 enum VideoWorkIndex {
@@ -39,6 +40,29 @@ enum VideoWorkIndex {
             return IndexedVideoWork(video: mediaByID[work.id]!, structure: work.structure,
                                     samples: samples, photoSets: photoSets)
         }
+    }
+
+    static func matches(_ indexedWorks: [IndexedVideoWork], entries: [ScanEntry]) -> Bool {
+        let scanned = Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
+            entry.videoWork.map { (Data(entry.relativePath.utf8), $0) }
+        })
+        var indexed: [Data: VideoWorkMembership] = [:]
+        for work in indexedWorks {
+            let video = work.video.relativePath
+            indexed[Data(video.utf8)] = .video(work.structure)
+            for (position, sample) in work.samples.enumerated() {
+                indexed[Data(sample.relativePath.utf8)] = .image(videoPath: video, role: .sample, set: 0, position: position)
+            }
+            for (set, photos) in work.photoSets.enumerated() {
+                if let cover = photos.cover {
+                    indexed[Data(cover.relativePath.utf8)] = .image(videoPath: video, role: .cover, set: set, position: 0)
+                }
+                for (position, photo) in photos.photos.enumerated() {
+                    indexed[Data(photo.relativePath.utf8)] = .image(videoPath: video, role: .photo, set: set, position: position)
+                }
+            }
+        }
+        return indexed == scanned
     }
 
     static func albumRoots(in database: Database, sourceID: Int64) throws -> Set<SourceAlbumKey> {

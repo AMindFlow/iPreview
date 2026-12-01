@@ -281,6 +281,10 @@ struct CatalogChecks {
         try verify(work.relativePath == "Maker/Complete" && work.samples.map(\.name) == ["样张.jpg"])
         try verify(work.photoSets.first?.cover?.name == "封面.jpg")
         try verify(flat.relativePath.isEmpty && flat.photoSets.first?.cover == nil)
+        for source in initial.sources {
+            let scan = try SourceScanner.scan(source)
+            try verify(scan.matches(initial, for: source))
+        }
 
         let completeAlbum = SourceAlbumKey(media: work.video)
         let compactAlbum = SourceAlbumKey(media: flat.video)
@@ -309,11 +313,14 @@ struct CatalogChecks {
         let offline = try await reopened.snapshot()
         try verify(offline.videoWorks.first { $0.id == work.id }?.video.isAvailable == false)
         try fixtures.file(complete + "/附加写真集/图册 2/照片 2.jpg")
-        let scanned = try SourceScanner.rescan(work.video.source)
+        let scan = try SourceScanner.scan(work.video.source)
+        try verify(!scan.matches(initial, for: work.video.source))
+        let scanned = scan.entries
         try await reopened.update(source: work.video.source, entries: scanned)
         let rescanned = try await reopened.snapshot()
         let updated = try required(rescanned.videoWorks.first { $0.id == work.id })
         try verify(updated.video.isAvailable && updated.photoSets[0].photos.map(\.name) == ["照片 1.jpg", "照片 2.jpg"])
+        try verify(scan.matches(rescanned, for: updated.video.source))
         for file in scanned {
             let contents = try Data(contentsOf: work.video.source.url.appendingPathComponent(file.relativePath))
             try verify(contents == Data("fixture".utf8))

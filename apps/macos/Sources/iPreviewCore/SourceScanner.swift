@@ -35,6 +35,15 @@ public struct SourceScanSummary: Sendable, Equatable {
 public struct SourceScan: Sendable {
     public let entries: [ScanEntry]
     public let summary: SourceScanSummary
+
+    public func matches(_ snapshot: LibrarySnapshot, for source: Source) -> Bool {
+        guard source.isAvailable, summary.issues.isEmpty else { return false }
+        let indexed = snapshot.media.filter { $0.source.id == source.id && $0.existsInSource }
+        guard indexed.count == entries.count else { return false }
+        let indexedKinds = Dictionary(uniqueKeysWithValues: indexed.map { (Data($0.relativePath.utf8), $0.kind) })
+        guard entries.allSatisfy({ indexedKinds[Data($0.relativePath.utf8)] == $0.kind }) else { return false }
+        return VideoWorkIndex.matches(snapshot.videoWorks.filter { $0.video.source.id == source.id }, entries: entries)
+    }
 }
 
 public struct SourceInspection: Identifiable, Sendable {
