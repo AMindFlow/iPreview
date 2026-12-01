@@ -57,9 +57,14 @@ public struct Mp3MetadataEdit: Sendable {
     }
 
     func validateOriginal(for version: Mp3MetadataVersion, in dataDirectory: URL) throws {
-        guard audioPayloadSHA256 == version.audioPayloadSHA256 else { throw Mp3EditError.differentAudio }
-        let file = Mp3MetadataHistory.bundle(in: dataDirectory, media: media, version: version)
-            .appendingPathComponent("original.mp3")
+        _ = try Self.validatedHistoryBackup(for: version, media: media, payload: audioPayloadSHA256, in: dataDirectory)
+    }
+
+    static func validatedHistoryBackup(for version: Mp3MetadataVersion, media: Media, payload: String,
+                                       in dataDirectory: URL) throws -> URL {
+        guard payload == version.audioPayloadSHA256 else { throw Mp3EditError.differentAudio }
+        let bundle = Mp3MetadataHistory.bundle(in: dataDirectory, media: media, version: version)
+        let file = bundle.appendingPathComponent("original.mp3")
         let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
         guard fd >= 0 else { throw Mp3EditError.verification }
         let source = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -70,8 +75,9 @@ public struct Mp3MetadataEdit: Sendable {
         try source.seek(toOffset: tags.payloadOffset)
         guard tags.title.utf8.elementsEqual(version.beforeTitle.utf8),
               tags.artist.utf8.elementsEqual(version.beforeArtist.utf8),
-              try Self.hex(Self.digest(source)) == audioPayloadSHA256,
+              try Self.hex(Self.digest(source)) == payload,
               try Mp3FileIdentity(source) == before else { throw Mp3EditError.verification }
+        return bundle
     }
 
     func save(title: String, artist: String, restores: UUID? = nil, in dataDirectory: URL,

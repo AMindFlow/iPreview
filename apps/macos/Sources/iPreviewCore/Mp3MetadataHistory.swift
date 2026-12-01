@@ -53,12 +53,21 @@ enum Mp3MetadataHistory {
             guard let id = UUID(uuidString: location.lastPathComponent),
                   location.lastPathComponent == id.uuidString.lowercased(),
                   let version = try? load(in: location), version.id == id,
-                  version.mediaID == media.id, version.sourceID == media.source.id else { return nil }
+                  version.mediaID == media.id, version.sourceID == media.source.id,
+                  version.hasValidChange, hasReadableOriginal(in: location) else { return nil }
             return version
         }.sorted {
             if $0.timestamp != $1.timestamp { return $0.timestamp > $1.timestamp }
             return $0.id.uuidString > $1.id.uuidString
         }
+    }
+
+    private static func hasReadableOriginal(in directory: URL) -> Bool {
+        let original = directory.appendingPathComponent("original.mp3")
+        guard hasUnredirectedPath(original),
+              let attributes = try? original.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              attributes.isRegularFile == true, let size = attributes.fileSize, size > 0 else { return false }
+        return FileManager.default.isReadableFile(atPath: original.path)
     }
 
     private static func load(in directory: URL) throws -> Mp3MetadataVersion {
@@ -68,5 +77,16 @@ enum Mp3MetadataHistory {
             throw Mp3EditError.verification
         }
         return try JSONDecoder().decode(Mp3MetadataVersion.self, from: Data(contentsOf: manifest, options: .mappedIfSafe))
+    }
+}
+
+private extension Mp3MetadataVersion {
+    var hasValidChange: Bool {
+        [audioPayloadSHA256, beforeSHA256, afterSHA256].allSatisfy { hash in
+            hash.utf8.count == 64 && hash.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }
+        && (0...253_402_300_799_999).contains(timestamp)
+        && beforeSHA256 != afterSHA256
+        && (!beforeTitle.utf8.elementsEqual(afterTitle.utf8) || !beforeArtist.utf8.elementsEqual(afterArtist.utf8))
     }
 }

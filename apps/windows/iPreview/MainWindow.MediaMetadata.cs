@@ -43,17 +43,16 @@ public sealed partial class MainWindow
         if (!CanShowMediaMetadata)
             return;
 
-        string? backup = null;
         while (true)
         {
-            var action = await ShowMediaMetadataPanel(item, backup);
+            var action = await ShowMediaMetadataPanel(item);
             switch (action)
             {
                 case MediaMetadataAction.Edit:
-                    backup = await EditMp3Metadata(item) ?? backup;
+                    await EditMp3Metadata(item);
                     break;
                 case MediaMetadataAction.History:
-                    backup = await ShowMp3HistoryAsync(item) ?? backup;
+                    await ShowMp3HistoryAsync(item);
                     break;
                 default:
                     return;
@@ -61,19 +60,47 @@ public sealed partial class MainWindow
         }
     }
 
-    private static HyperlinkButton Mp3BackupLink(string backup, TextBlock status)
+    private HyperlinkButton Mp3BackupLink(Media item, Mp3MetadataVersion version, TextBlock status,
+        Func<Task>? refresh = null)
     {
         var link = new HyperlinkButton { Content = "查看原件备份" };
         link.Click += async (_, _) =>
         {
+            link.IsEnabled = false;
             try
             {
-                if (!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(backup)))
-                    status.Text = $"无法打开备份文件夹。备份位置：{backup}";
+                string backup;
+                try
+                {
+                    var catalog = Database;
+                    backup = await Task.Run(() => catalog.Mp3HistoryBackup(item, version));
+                }
+                catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
+                {
+                    status.Visibility = Visibility.Visible;
+                    status.Text = error.Message;
+                    if (refresh is not null)
+                        await refresh();
+                    return;
+                }
+
+                try
+                {
+                    if (!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(backup)))
+                    {
+                        status.Visibility = Visibility.Visible;
+                        status.Text = $"无法打开备份文件夹。备份位置：{backup}";
+                    }
+                }
+                catch (Exception error) when (MediaFailure(error))
+                {
+                    status.Visibility = Visibility.Visible;
+                    status.Text = $"备份位置：{backup}。{error.Message}";
+                }
             }
-            catch (Exception error) when (MediaFailure(error))
+            finally
             {
-                status.Text = $"备份位置：{backup}。{error.Message}";
+                link.IsEnabled = true;
             }
         };
         return link;
@@ -81,15 +108,13 @@ public sealed partial class MainWindow
 
     private enum MediaMetadataAction { Close, Edit, History }
 
-    private async Task<MediaMetadataAction> ShowMediaMetadataPanel(Media item, string? backup)
+    private async Task<MediaMetadataAction> ShowMediaMetadataPanel(Media item)
     {
         var values = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetLiveSetting(values, AutomationLiveSetting.Polite);
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = item.FileName, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         panel.Children.Add(values);
-        if (backup is not null)
-            panel.Children.Add(Mp3BackupLink(backup, values));
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,
@@ -99,30 +124,63 @@ public sealed partial class MainWindow
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
         };
-        HyperlinkButton? openHistory = null;
         var showingHistory = false;
-        if (item.IsAudio && Path.GetExtension(item.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
+        var isMp3 = item.IsAudio && Path.GetExtension(item.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase);
+        var historyStatus = HistoryText("");
+        historyStatus.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(historyStatus, AutomationLiveSetting.Polite);
+        var historyActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Visibility = Visibility.Collapsed,
+        };
+        var openHistory = new HyperlinkButton { Content = "历史" };
+        if (isMp3)
         {
             dialog.SecondaryButtonText = "编辑";
             dialog.IsSecondaryButtonEnabled = false;
-            openHistory = new HyperlinkButton { Content = "编辑历史", IsEnabled = false };
             openHistory.Click += (_, _) =>
             {
                 showingHistory = true;
                 dialog.Hide();
             };
-            panel.Children.Add(openHistory);
+            panel.Children.Add(historyActions);
+            panel.Children.Add(historyStatus);
         }
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
+
+        async Task RefreshHistoryLinks()
+        {
+            if (token.IsCancellationRequested)
+                return;
+
+            historyActions.Visibility = Visibility.Collapsed;
+            historyActions.Children.Clear();
+            try
+            {
+                var catalog = Database;
+                var latest = await Task.Run(() => catalog.LatestUsableMp3HistoryVersion(item));
+                if (latest is null || token.IsCancellationRequested)
+                    return;
+                historyActions.Children.Add(openHistory);
+                historyActions.Children.Add(Mp3BackupLink(item, latest, historyStatus, RefreshHistoryLinks));
+                historyActions.Visibility = Visibility.Visible;
+            }
+            catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
+            {
+                // The metadata remains available when the history cannot be opened.
+            }
+        }
+
         dialog.Opened += async (_, _) =>
         {
-            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested &&
-                openHistory is not null)
+            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested && isMp3)
             {
                 dialog.IsSecondaryButtonEnabled = true;
-                openHistory.IsEnabled = true;
+                await RefreshHistoryLinks();
             }
         };
         try
@@ -138,7 +196,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<string?> EditMp3Metadata(Media item)
+    private async Task EditMp3Metadata(Media item)
     {
         var status = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -158,7 +216,6 @@ public sealed partial class MainWindow
         };
 
         Mp3MetadataEdit? edit = null;
-        string? backup = null;
         var saving = false;
         var closed = false;
         dialog.Opened += async (_, _) =>
@@ -195,7 +252,7 @@ public sealed partial class MainWindow
             {
                 var catalog = Database;
                 if (edit is { } editing)
-                    backup = await Task.Run(() => catalog.SaveMp3Metadata(editing, newTitle, newArtist));
+                    await Task.Run(() => catalog.SaveMp3Metadata(editing, newTitle, newArtist));
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
             {
@@ -209,7 +266,7 @@ public sealed partial class MainWindow
                 deferral.Complete();
             }
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? backup : null;
+        await dialog.ShowAsync();
     }
 
     private static async Task<bool> PopulateMediaMetadataAsync(Media item, TextBlock values, CancellationToken token)

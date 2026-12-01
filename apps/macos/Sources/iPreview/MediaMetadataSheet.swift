@@ -12,7 +12,7 @@ struct MediaMetadataSheet: View {
     @State private var artist = ""
     @State private var working = false
     @State private var editError: String?
-    @State private var backup: URL?
+    @State private var latestHistory: Mp3MetadataVersion?
     @State private var history: [Mp3MetadataVersion]?
     @State private var rollback: Mp3MetadataRollback?
 
@@ -21,10 +21,17 @@ struct MediaMetadataSheet: View {
         return media.kind == .audio && (media.name as NSString).pathExtension.caseInsensitiveCompare("mp3") == .orderedSame
     }
 
+    private var panelTitle: String {
+        if rollback != nil { return "恢复标题和艺人" }
+        if history != nil { return "历史" }
+        return "媒体元信息"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("媒体元信息")
+            Text(panelTitle)
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             Text(media.name)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -54,7 +61,7 @@ struct MediaMetadataSheet: View {
             if working { ProgressView().controlSize(.small) }
             HStack {
                 if let rollback {
-                    revealMp3Backup(rollback.originalBackup)
+                    revealMp3Backup(rollback.version)
                     Spacer()
                     Button("取消") {
                         self.rollback = nil
@@ -66,6 +73,7 @@ struct MediaMetadataSheet: View {
                     Button("返回") {
                         history = nil
                         editError = nil
+                        Task { await loadHistoryAvailability() }
                     }
                     .keyboardShortcut(.defaultAction)
                 } else if let edit {
@@ -77,10 +85,12 @@ struct MediaMetadataSheet: View {
                     Button("保存到源文件") { Task { await save(edit) } }
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    if let backup { revealMp3Backup(backup) }
+                    if let latestHistory, supportsEditing {
+                        revealMp3Backup(latestHistory)
+                        Button("历史") { Task { await showHistory() } }
+                    }
                     Spacer()
                     if supportsEditing {
-                        Button("编辑历史") { Task { await showHistory() } }
                         Button("编辑") { Task { await beginEditing() } }
                     }
                     Button("关闭") { dismiss() }
@@ -92,10 +102,7 @@ struct MediaMetadataSheet: View {
         .padding(20)
         .frame(width: 420)
         .interactiveDismissDisabled(working)
-        .task {
-            let reading = await readMetadata()
-            if !Task.isCancelled { result = reading }
-        }
+        .task(id: media.id) { await reloadPanel() }
     }
 
     @ViewBuilder
@@ -117,13 +124,13 @@ struct MediaMetadataSheet: View {
 
     @ViewBuilder
     private func historyList(_ versions: [Mp3MetadataVersion]) -> some View {
-        Text("编辑历史").font(.headline)
         if versions.isEmpty {
-            if editError == nil { Text("暂无编辑历史").foregroundStyle(.secondary) }
+            if editError == nil { Text("暂无历史").foregroundStyle(.secondary) }
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(versions) { version in
+                        if version.id != versions.first?.id { Divider() }
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
                                 Text(version.date.formatted(date: .abbreviated, time: .standard))
@@ -131,8 +138,8 @@ struct MediaMetadataSheet: View {
                                 Spacer()
                                 Button("恢复此前版本…") { Task { await previewRestore(version) } }
                             }
-                            Text("标题  \(value(version.beforeTitle)) → \(value(version.afterTitle))")
-                            Text("艺人  \(value(version.beforeArtist)) → \(value(version.afterArtist))")
+                            MetadataHistoryDiff(field: "标题", before: version.beforeTitle, after: version.afterTitle)
+                            MetadataHistoryDiff(field: "艺人", before: version.beforeArtist, after: version.afterArtist)
                         }
                         .textSelection(.enabled)
                     }
@@ -145,35 +152,43 @@ struct MediaMetadataSheet: View {
 
     private func rollbackFields(_ plan: Mp3MetadataRollback) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("恢复标题和艺人").font(.headline)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                GridRow {
-                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                    Text("当前")
-                    Text("恢复为")
-                }
-                GridRow {
-                    Text("标题")
-                    Text(value(plan.currentTitle))
-                    Text(value(plan.version.beforeTitle))
-                }
-                GridRow {
-                    Text("艺人")
-                    Text(value(plan.currentArtist))
-                    Text(value(plan.version.beforeArtist))
-                }
-            }
+            MetadataHistoryDiff(field: "标题", before: plan.currentTitle, after: plan.version.beforeTitle)
+            MetadataHistoryDiff(field: "艺人", before: plan.currentArtist, after: plan.version.beforeArtist)
             Text("恢复前会保留当前完整原件。").foregroundStyle(.secondary)
         }
         .textSelection(.enabled)
     }
 
-    private func revealMp3Backup(_ backup: URL) -> some View {
-        Button("查看原件备份") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }
+    private func revealMp3Backup(_ version: Mp3MetadataVersion) -> some View {
+        Button("查看原件备份") {
+            Task {
+                working = true
+                defer { working = false }
+                editError = nil
+                do {
+                    let folder = try await model.mp3HistoryBackup(media, version: version)
+                    NSWorkspace.shared.activateFileViewerSelecting([folder])
+                } catch {
+                    editError = error.localizedDescription
+                    if rollback == nil { await loadHistoryAvailability() }
+                }
+            }
+        }
     }
 
-    private func value(_ field: String) -> String {
-        field.isEmpty ? "未提供" : field
+    private func reloadPanel() async {
+        latestHistory = nil
+        let reading = await readMetadata()
+        guard !Task.isCancelled else { return }
+        result = reading
+        await loadHistoryAvailability()
+    }
+
+    private func loadHistoryAvailability() async {
+        latestHistory = nil
+        guard supportsEditing else { return }
+        let available = try? await model.latestUsableMp3HistoryVersion(media)
+        if !Task.isCancelled { latestHistory = available }
     }
 
     private func showHistory() async {
@@ -204,12 +219,10 @@ struct MediaMetadataSheet: View {
         editError = nil
         defer { working = false }
         do {
-            if let saved = try await model.rollbackMp3Metadata(plan) {
-                backup = saved
-            }
+            _ = try await model.rollbackMp3Metadata(plan)
             rollback = nil
             history = nil
-            result = await readMetadata()
+            await reloadPanel()
         } catch {
             rollback = nil
             editError = error.localizedDescription
@@ -235,11 +248,9 @@ struct MediaMetadataSheet: View {
         editError = nil
         defer { working = false }
         do {
-            if let saved = try await model.saveMp3Metadata(edit, title: title, artist: artist) {
-                backup = saved
-            }
+            _ = try await model.saveMp3Metadata(edit, title: title, artist: artist)
             self.edit = nil
-            result = await readMetadata()
+            await reloadPanel()
         } catch {
             editError = error.localizedDescription
         }
@@ -269,5 +280,45 @@ struct MediaMetadataSheet: View {
         } catch {
             return .failure(MediaMetadata.ReadError.unreadable(media.kind))
         }
+    }
+}
+
+private struct MetadataHistoryDiff: View {
+    let field: String
+    let before: String
+    let after: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var removed: Color {
+        colorScheme == .dark
+            ? Color(red: 252/255, green: 165/255, blue: 165/255)
+            : Color(red: 180/255, green: 35/255, blue: 24/255)
+    }
+
+    private var added: Color {
+        colorScheme == .dark
+            ? Color(red: 134/255, green: 239/255, blue: 172/255)
+            : Color(red: 17/255, green: 99/255, blue: 41/255)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(field).foregroundStyle(.secondary)
+            if before.utf8.elementsEqual(after.utf8) {
+                Text(before.isEmpty ? "未提供" : before)
+            } else {
+                if !before.isEmpty {
+                    Text("- \(before)")
+                        .foregroundStyle(removed)
+                        .accessibilityLabel("移除原值 \(before)")
+                }
+                if !after.isEmpty {
+                    Text("+ \(after)")
+                        .foregroundStyle(added)
+                        .accessibilityLabel("加入新值 \(after)")
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

@@ -41,12 +41,16 @@ internal sealed class Mp3MetadataEdit
     }
 
     internal void ValidateOriginal(Mp3MetadataVersion version, string dataDirectory)
+        => ValidateHistoryBackup(Media, version, AudioPayloadSHA256, dataDirectory);
+
+    internal static string ValidateHistoryBackup(Media media, Mp3MetadataVersion version, string payload,
+        string dataDirectory)
     {
-        if (AudioPayloadSHA256 != version.AudioPayloadSHA256)
+        if (payload != version.AudioPayloadSHA256)
             throw new IOException("当前文件的音频内容与这条历史记录不一致。");
         var root = Mp3MetadataHistory.Root(dataDirectory);
-        var track = Mp3MetadataHistory.Track(dataDirectory, Media);
-        var directory = Mp3MetadataHistory.Bundle(dataDirectory, Media, version.Id);
+        var track = Mp3MetadataHistory.Track(dataDirectory, media);
+        var directory = Mp3MetadataHistory.Bundle(dataDirectory, media, version.Id);
         foreach (var folder in new[] { root, track, directory })
             Mp3MetadataHistory.RequireOrdinaryDirectory(folder);
         var path = Path.Combine(directory, "original.mp3");
@@ -57,8 +61,9 @@ internal sealed class Mp3MetadataEdit
             throw new IOException(Verification);
         var tags = new Mp3Tags(file);
         file.Position = tags.PayloadOffset;
-        if (tags.Title != version.BeforeTitle || tags.Artist != version.BeforeArtist || Digest(file) != AudioPayloadSHA256)
+        if (tags.Title != version.BeforeTitle || tags.Artist != version.BeforeArtist || Digest(file) != payload)
             throw new IOException(Verification);
+        return directory;
     }
 
     private static string Digest(Stream file) => Convert.ToHexStringLower(SHA256.HashData(file));

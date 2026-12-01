@@ -2,12 +2,15 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+using Windows.UI.ViewManagement;
 
 namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private async Task<string?> ShowMp3HistoryAsync(Media item)
+    private async Task ShowMp3HistoryAsync(Media item)
     {
         var status = HistoryText("正在读取…");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -15,7 +18,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 12, Children = { HistoryText(item.FileName), status, list } };
         var dialog = new ContentDialog
         {
-            Title = "编辑历史",
+            Title = "历史",
             XamlRoot = Root.XamlRoot,
             RequestedTheme = Root.RequestedTheme,
             Content = panel,
@@ -36,23 +39,24 @@ public sealed partial class MainWindow
                 if (closed)
                     return;
 
-                status.Text = versions.Count == 0 ? "暂无编辑历史" : "";
+                status.Text = versions.Count == 0 ? "暂无历史" : "";
                 status.Visibility = versions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 foreach (var version in versions)
                 {
                     var clock = DateTimeOffset.FromUnixTimeMilliseconds(version.Timestamp).ToLocalTime();
                     var action = version.Restores is null ? "保存" : "恢复";
-                    var row = new StackPanel
+                    var row = new StackPanel { Spacing = 6, Padding = new Thickness(0, 6, 0, 6) };
+                    if (list.Items.Count != 0)
+                        row.Children.Add(HistorySeparator());
+                    row.Children.Add(HistoryText($"{clock:G}  {action}", selectable: false));
+                    row.Children.Add(HistoryDiff("标题", version.BeforeTitle, version.AfterTitle, selectable: false));
+                    row.Children.Add(HistoryDiff("艺人", version.BeforeArtist, version.AfterArtist, selectable: false));
+                    list.Items.Add(new ListViewItem
                     {
-                        Spacing = 4,
-                        Children =
-                        {
-                            HistoryText($"{clock:G}  {action}", selectable: false),
-                            HistoryText($"标题  {HistoryValue(version.BeforeTitle)} → {HistoryValue(version.AfterTitle)}", selectable: false),
-                            HistoryText($"艺人  {HistoryValue(version.BeforeArtist)} → {HistoryValue(version.AfterArtist)}", selectable: false),
-                        },
-                    };
-                    list.Items.Add(new ListViewItem { Content = row, Tag = version });
+                        Content = row,
+                        Tag = version,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    });
                 }
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
@@ -64,12 +68,12 @@ public sealed partial class MainWindow
                 }
             }
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary &&
-            list.SelectedItem is ListViewItem { Tag: Mp3MetadataVersion version }
-            ? await ShowMp3RollbackAsync(item, version) : null;
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary &&
+            list.SelectedItem is ListViewItem { Tag: Mp3MetadataVersion version })
+            await ShowMp3RollbackAsync(item, version);
     }
 
-    private async Task<string?> ShowMp3RollbackAsync(Media item, Mp3MetadataVersion version)
+    private async Task ShowMp3RollbackAsync(Media item, Mp3MetadataVersion version)
     {
         var status = HistoryText("正在校验备份…");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -89,7 +93,6 @@ public sealed partial class MainWindow
         var closed = false;
         var saving = false;
         Mp3MetadataRollback? plan = null;
-        string? backup = null;
         dialog.Closing += (_, args) => args.Cancel = saving;
         dialog.Closed += (_, _) => closed = true;
         dialog.Opened += async (_, _) =>
@@ -101,12 +104,10 @@ public sealed partial class MainWindow
                 if (closed)
                     return;
                 plan = prepared;
-                details.Children.Add(HistoryText($"当前标题  {HistoryValue(plan.Edit.Title)}"));
-                details.Children.Add(HistoryText($"恢复为  {HistoryValue(plan.Version.BeforeTitle)}"));
-                details.Children.Add(HistoryText($"当前艺人  {HistoryValue(plan.Edit.Artist)}"));
-                details.Children.Add(HistoryText($"恢复为  {HistoryValue(plan.Version.BeforeArtist)}"));
+                details.Children.Add(HistoryDiff("标题", plan.Edit.Title, plan.Version.BeforeTitle));
+                details.Children.Add(HistoryDiff("艺人", plan.Edit.Artist, plan.Version.BeforeArtist));
                 status.Text = "恢复前会保留当前完整原件。";
-                panel.Children.Add(Mp3BackupLink(plan.OriginalBackup, status));
+                panel.Children.Add(Mp3BackupLink(item, plan.Version, status));
                 dialog.IsPrimaryButtonEnabled = true;
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
@@ -125,7 +126,7 @@ public sealed partial class MainWindow
             {
                 var catalog = Database;
                 if (plan is { } confirmed)
-                    backup = await Task.Run(() => catalog.RollbackMp3Metadata(confirmed));
+                    await Task.Run(() => catalog.RollbackMp3Metadata(confirmed));
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
             {
@@ -138,11 +139,57 @@ public sealed partial class MainWindow
                 deferral.Complete();
             }
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? backup : null;
+        await dialog.ShowAsync();
     }
 
     private static TextBlock HistoryText(string text, bool selectable = true) =>
         new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = selectable };
 
-    private static string HistoryValue(string value) => string.IsNullOrEmpty(value) ? "未提供" : value;
+    private static StackPanel HistoryDiff(string field, string before, string after, bool selectable = true)
+    {
+        var panel = new StackPanel { Spacing = 2, Children = { HistoryText(field, selectable: false) } };
+        if (before == after)
+        {
+            panel.Children.Add(HistoryText(before.Length == 0 ? "未提供" : before, selectable));
+            return panel;
+        }
+
+        if (before.Length != 0)
+            panel.Children.Add(HistoryChangeText(field, before, removed: true, selectable));
+        if (after.Length != 0)
+            panel.Children.Add(HistoryChangeText(field, after, removed: false, selectable));
+        return panel;
+    }
+
+    private static TextBlock HistoryChangeText(string field, string value, bool removed, bool selectable)
+    {
+        var text = HistoryText($"{(removed ? "-" : "+")} {value}", selectable);
+        AutomationProperties.SetName(text, $"{field} {(removed ? "移除原值" : "加入新值")} {value}");
+        var light = removed ? Color.FromArgb(255, 180, 35, 24) : Color.FromArgb(255, 17, 99, 41);
+        var dark = removed ? Color.FromArgb(255, 252, 165, 165) : Color.FromArgb(255, 134, 239, 172);
+        void ApplyContrast()
+        {
+            if (new AccessibilitySettings().HighContrast)
+            {
+                text.ClearValue(TextBlock.ForegroundProperty);
+                return;
+            }
+
+            text.Foreground = new SolidColorBrush(text.ActualTheme == ElementTheme.Dark ? dark : light);
+        }
+
+        text.Loaded += (_, _) => ApplyContrast();
+        text.ActualThemeChanged += (_, _) => ApplyContrast();
+        return text;
+    }
+
+    private static Border HistorySeparator()
+    {
+        var separator = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 4) };
+        void ApplyContrast() => separator.Background = new SolidColorBrush(separator.ActualTheme == ElementTheme.Dark
+            ? Color.FromArgb(255, 112, 120, 130) : Color.FromArgb(255, 128, 134, 142));
+        separator.Loaded += (_, _) => ApplyContrast();
+        separator.ActualThemeChanged += (_, _) => ApplyContrast();
+        return separator;
+    }
 }

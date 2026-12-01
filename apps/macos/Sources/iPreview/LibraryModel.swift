@@ -383,6 +383,16 @@ final class LibraryModel {
         return try await catalog.mp3MetadataHistory(media)
     }
 
+    func latestUsableMp3HistoryVersion(_ media: Media) async throws -> Mp3MetadataVersion? {
+        guard let catalog else { throw FileError.unavailable }
+        return try await catalog.latestUsableMp3HistoryVersion(media)
+    }
+
+    func mp3HistoryBackup(_ media: Media, version: Mp3MetadataVersion) async throws -> URL {
+        guard let catalog else { throw FileError.unavailable }
+        return try await catalog.mp3HistoryBackup(media, version: version)
+    }
+
     func previewMp3MetadataRollback(_ media: Media, to version: Mp3MetadataVersion) async throws -> Mp3MetadataRollback {
         guard let catalog, !isWorking else { throw FileError.unavailable }
         return try await catalog.previewMp3MetadataRollback(media, to: version)
