@@ -23,6 +23,9 @@ struct LibraryView: View {
     @ViewState private var mediaTrash: MediaTrashConfirmation?
     @ViewState private var trashInFlight: MediaTrashSelection?
     @ViewState private var clearedTrashID: Int64?
+    @ViewState private var browserPresentation: BrowserPresentation?
+    @ViewState private var pendingSourceShortcuts: [PendingSourceShortcut] = []
+    @ViewState private var sourceActionRunning = false
     @State private var reconnectPlan: SourceReconnectPlan?
     @State private var cleanupPlan: SourceCleanupPlan?
     @ViewState private var revealedSource: Int64?
@@ -76,6 +79,19 @@ struct LibraryView: View {
     private struct MediaTrashConfirmation {
         let target: SourceMediaTrashTarget
         let selection: MediaTrashSelection
+    }
+
+    private struct BrowserPresentation: Equatable {
+        let page: LibraryPage
+        let items: [Media]
+    }
+
+    private enum SourceShortcut { case trash, undo }
+
+    private struct PendingSourceShortcut {
+        let kind: SourceShortcut
+        let page: LibraryPage
+        let windowNumber: Int
     }
 
     private var libraryOverlayShown: Bool { preview != nil || videoWorkPreview != nil || searchDomain != nil }
@@ -291,7 +307,11 @@ struct LibraryView: View {
         .focusedSceneValue(\.librarySearchActions, searchActions)
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
+        .focusedSceneValue(\.libraryTrashAction, trashAction(in: scope))
         .focusedSceneValue(\.libraryUndoAction, undoAction)
+        .onChange(of: canReceiveSourceShortcuts) { _, allowed in
+            if !allowed { pendingSourceShortcuts.removeAll() }
+        }
     }
 
     private var libraryContent: some View {
@@ -932,7 +952,6 @@ struct LibraryView: View {
             SortedMedia(request: MediaSortRequest(items: scope.items, sort: removalSelection == nil ? mediaSort : .init(),
                                                    revision: model.revision)) { items in
                 mediaGallery(items, in: scope.virtualAlbum, sourceLayout: scope.source?.layout)
-                    .focusedSceneValue(\.libraryTrashAction, trashAction(in: items))
             }
             .id(page)
         } else if model.isWorking {
@@ -1118,12 +1137,13 @@ struct LibraryView: View {
                         }
                         return .handled
                     }
-                    .onChange(of: items, initial: true) { _, updated in
-                        if let selected {
-                            guard !updated.contains(where: { $0.id == selected }),
-                                  !(trashInFlight?.page == page && trashInFlight?.targetID == selected) else { return }
+                    .onChange(of: BrowserPresentation(page: page, items: items), initial: true) { _, updated in
+                        browserPresentation = updated
+                        let selectionIsBeingTrashed = trashInFlight?.page == page && trashInFlight?.targetID == selected
+                        if !selectionIsBeingTrashed, !updated.items.contains(where: { $0.id == selected }) {
+                            selected = updated.items.first(where: { $0.id != clearedTrashID })?.id
                         }
-                        selected = updated.first(where: { $0.id != clearedTrashID })?.id
+                        runNextSourceShortcut()
                     }
                     .task(id: mediaToReveal) {
                         guard let target = mediaToReveal, items.contains(where: { $0.id == target.id }) else { return }
@@ -1255,7 +1275,7 @@ struct LibraryView: View {
                     Button("将原文件移到废纸篓…", role: .destructive) {
                         beginMediaTrash(item, among: items)
                     }
-                    .disabled(model.isWorking || model.isChangingSourceMedia || trashInFlight != nil)
+                    .disabled(!canStartSourceMenuAction)
                 }
                 if let album, removalSelection == nil {
                     Button("从合集移除", role: .destructive) {
@@ -1386,6 +1406,7 @@ struct LibraryView: View {
     }
 
     private func navigate(_ page: LibraryPage, selecting folder: LibraryPage? = nil, selectingMedia mediaID: Int64? = nil) {
+        pendingSourceShortcuts.removeAll()
         self.page = page
         removalSelection = nil
         selected = mediaID
@@ -1472,70 +1493,132 @@ struct LibraryView: View {
         }
     }
 
-    private var canChangeSourceMedia: Bool {
+    private var canReceiveSourceShortcuts: Bool {
         canChooseFolder && titleEdit == nil && removalSelection == nil && albumOrder.drag == nil
-            && !model.isChangingSourceMedia && trashInFlight == nil
     }
 
-    private func trashAction(in items: [Media]) -> (@MainActor (Bool) -> Void)? {
-        guard canChangeSourceMedia, items.contains(where: { $0.id == selected && $0.isAvailable }) else { return nil }
-        let displayedPage = page
-        return { direct in
-            guard canChangeSourceMedia, displayedPage == page, !(NSApp.keyWindow?.firstResponder is NSTextView),
-                  let target = items.first(where: { $0.id == selected && $0.isAvailable }) else { return }
-            if direct {
-                let selection = MediaTrashSelection(page: page, targetID: target.id, orderedIDs: items.map(\.id))
-                runMediaTrash(selection) { await model.trashMediaImmediately(target) }
-            } else {
-                beginMediaTrash(target, among: items)
+    private var canStartSourceMenuAction: Bool {
+        canReceiveSourceShortcuts && !sourceActionRunning && !model.isChangingSourceMedia && pendingSourceShortcuts.isEmpty
+    }
+
+    private var sourceShortcutPending: Bool { sourceActionRunning || !pendingSourceShortcuts.isEmpty }
+
+    private func trashAction(in scope: ContentScope) -> (@MainActor (Bool) -> Void)? {
+        guard canReceiveSourceShortcuts,
+              sourceShortcutPending || scope.items.contains(where: { $0.id == selected && $0.isAvailable }) else { return nil }
+        return { keyboard in
+            if keyboard {
+                enqueueSourceShortcut(.trash)
+            } else if canStartSourceMenuAction, let browserPresentation, browserPresentation.page == page,
+                      let target = browserPresentation.items.first(where: { $0.id == selected && $0.isAvailable }) {
+                beginMediaTrash(target, among: browserPresentation.items)
             }
         }
     }
 
-    private var undoAction: (@MainActor () -> Void)? {
-        guard model.canUndoSourceOperation, canChangeSourceMedia else { return nil }
-        return {
-            guard canChangeSourceMedia, !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
-            let startingPage = page
-            let startingSelection = selected
-            Task {
-                switch await model.undoSourceOperation() {
-                case .media(let id):
-                    if page == startingPage, selected == startingSelection, !libraryOverlayShown,
-                       model.contentScope(for: page).items.contains(where: { $0.id == id }) {
-                        selected = id
-                        clearedTrashID = nil
-                        mediaToReveal = MediaReveal(id: id, centered: false)
-                    }
-                case .directory(let source, let from, let to):
-                    page = page.renamedDirectory(source: source, from: from, to: to) ?? page
-                    selectedFolder = selectedFolder?.renamedDirectory(source: source, from: from, to: to) ?? selectedFolder
-                case nil:
-                    break
-                }
+    private var undoAction: (@MainActor (Bool) -> Void)? {
+        guard canReceiveSourceShortcuts, sourceShortcutPending || model.canUndoSourceOperation else { return nil }
+        return { keyboard in
+            if keyboard {
+                enqueueSourceShortcut(.undo)
+            } else if canStartSourceMenuAction {
+                runSourceUndo()
             }
+        }
+    }
+
+    private func enqueueSourceShortcut(_ kind: SourceShortcut) {
+        guard canReceiveSourceShortcuts, let window = NSApp.keyWindow, !(window.firstResponder is NSTextView) else { return }
+        pendingSourceShortcuts.append(PendingSourceShortcut(kind: kind, page: page, windowNumber: window.windowNumber))
+        runNextSourceShortcut()
+    }
+
+    private func runNextSourceShortcut() {
+        guard !sourceActionRunning, !model.isChangingSourceMedia else { return }
+        while let next = pendingSourceShortcuts.first {
+            guard canReceiveSourceShortcuts, next.page == page, let window = NSApp.keyWindow,
+                  window.windowNumber == next.windowNumber, !(window.firstResponder is NSTextView) else {
+                pendingSourceShortcuts.removeAll()
+                return
+            }
+            switch next.kind {
+            case .trash:
+                let visible = model.contentScope(for: page).items
+                guard let target = visible.first(where: { $0.id == selected && $0.isAvailable }) else {
+                    pendingSourceShortcuts.removeFirst()
+                    continue
+                }
+                // Wait for the new rows to be displayed after the previous operation, including any active sort.
+                guard let browserPresentation, browserPresentation.page == page,
+                      Set(browserPresentation.items) == Set(visible) else { return }
+                let selection = MediaTrashSelection(page: page, targetID: target.id, orderedIDs: browserPresentation.items.map(\.id))
+                pendingSourceShortcuts.removeFirst()
+                runMediaTrash(selection) { await model.trashMediaImmediately(target) }
+            case .undo:
+                pendingSourceShortcuts.removeFirst()
+                guard model.canUndoSourceOperation else { continue }
+                runSourceUndo()
+            }
+            return
         }
     }
 
     private func beginMediaTrash(_ item: Media, among items: [Media]) {
-        guard canChangeSourceMedia else { return }
+        guard canStartSourceMenuAction else { return }
         let selection = MediaTrashSelection(page: page, targetID: item.id, orderedIDs: items.map(\.id))
         Task {
-            if let target = await model.prepareMediaTrash(item), page == selection.page, canChangeSourceMedia {
+            if let target = await model.prepareMediaTrash(item), page == selection.page, canStartSourceMenuAction {
                 mediaTrash = MediaTrashConfirmation(target: target, selection: selection)
             }
         }
     }
 
     private func runMediaTrash(_ selection: MediaTrashSelection, action: @escaping @MainActor () async -> Bool) {
-        guard trashInFlight == nil, !model.isChangingSourceMedia else { return }
+        guard !sourceActionRunning, !model.isChangingSourceMedia else { return }
         trashInFlight = selection
-        Task {
+        runSourceAction {
             defer { trashInFlight = nil }
-            guard await action(), page == selection.page, selected == selection.targetID else { return }
-            let visible = model.contentScope(for: page).items
-            selected = selection.neighbor(in: visible)
-            clearedTrashID = selected == nil ? selection.targetID : nil
+            guard await action() else { return false }
+            if page == selection.page, selected == selection.targetID {
+                let visible = model.contentScope(for: page).items
+                selected = selection.neighbor(in: visible)
+                clearedTrashID = selected == nil ? selection.targetID : nil
+            }
+            return true
+        }
+    }
+
+    private func runSourceUndo() {
+        let startingPage = page
+        let startingSelection = selected
+        runSourceAction {
+            guard let undone = await model.undoSourceOperation() else { return false }
+            switch undone {
+            case .media(let id):
+                if page == startingPage, selected == startingSelection, canReceiveSourceShortcuts,
+                   model.contentScope(for: page).items.contains(where: { $0.id == id }) {
+                    selected = id
+                    clearedTrashID = nil
+                    mediaToReveal = MediaReveal(id: id, centered: false)
+                }
+            case .directory(let source, let from, let to):
+                page = page.renamedDirectory(source: source, from: from, to: to) ?? page
+                selectedFolder = selectedFolder?.renamedDirectory(source: source, from: from, to: to) ?? selectedFolder
+            }
+            return true
+        }
+    }
+
+    private func runSourceAction(_ action: @escaping @MainActor () async -> Bool) {
+        sourceActionRunning = true
+        Task {
+            let succeeded = await action()
+            sourceActionRunning = false
+            if succeeded {
+                runNextSourceShortcut()
+            } else {
+                pendingSourceShortcuts.removeAll()
+            }
         }
     }
 

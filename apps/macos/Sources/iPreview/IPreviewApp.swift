@@ -43,7 +43,7 @@ private struct LibraryTrashActionKey: FocusedValueKey {
 }
 
 private struct LibraryUndoActionKey: FocusedValueKey {
-    typealias Value = @MainActor () -> Void
+    typealias Value = @MainActor (Bool) -> Void
 }
 
 private struct PreviewPlayActionKey: FocusedValueKey {
@@ -75,7 +75,7 @@ extension FocusedValues {
         set { self[LibraryTrashActionKey.self] = newValue }
     }
 
-    var libraryUndoAction: (@MainActor () -> Void)? {
+    var libraryUndoAction: (@MainActor (Bool) -> Void)? {
         get { self[LibraryUndoActionKey.self] }
         set { self[LibraryUndoActionKey.self] = newValue }
     }
@@ -136,7 +136,9 @@ private struct LibraryFileCommands: Commands {
             CommandGroup(replacing: .undoRedo) {
                 Button("撤销媒体操作") {
                     let event = NSApp.currentEvent
-                    if event?.type != .keyDown || event?.isARepeat != true { undoMedia() }
+                    let direct = event?.type == .keyDown && event?.keyCode == UInt16(kVK_ANSI_Z)
+                        && event?.modifierFlags.contains(.command) == true
+                    if !(direct && event?.isARepeat == true) { undoMedia(direct) }
                 }
                 .keyboardShortcut("z", modifiers: .command)
             }
