@@ -77,8 +77,17 @@ struct SortedMedia<Content: View>: View {
     }
 
     let request: MediaSortRequest
-    @ViewBuilder let content: ([Media]) -> Content
+    @ViewBuilder let content: ([Media], Bool) -> Content
     @ViewState private var completed: Completion?
+
+    init(request: MediaSortRequest, @ViewBuilder content: @escaping ([Media]) -> Content) {
+        self.init(request: request) { items, _ in content(items) }
+    }
+
+    init(request: MediaSortRequest, @ViewBuilder content: @escaping ([Media], Bool) -> Content) {
+        self.request = request
+        self.content = content
+    }
 
     var body: some View {
         let cached = completed?.request.revision == request.revision ? completed?.measurements ?? [:] : [:]
@@ -87,7 +96,7 @@ struct SortedMedia<Content: View>: View {
         } : []
         let displayed = completed.flatMap { $0.request == request ? $0.order : nil }
             ?? order(using: cached)
-        content(displayed)
+        content(displayed, completed?.request == request || missing.isEmpty)
             .task(id: request) {
                 guard request.sort.field != .original, completed?.request != request, !Task.isCancelled else { return }
                 var measurements = cached

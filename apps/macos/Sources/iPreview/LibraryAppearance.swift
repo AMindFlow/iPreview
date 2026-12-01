@@ -63,10 +63,10 @@ extension LibraryPage {
     func renamedDirectory(source: Int64, from oldPath: String, to newPath: String) -> LibraryPage? {
         guard sourceID == source else { return nil }
         switch self {
-        case .creator(let id, let path) where path == oldPath:
+        case .creator(let id, let path) where path.utf8.elementsEqual(oldPath.utf8):
             return .creator(id, newPath)
-        case .folder(let id, let path) where path == oldPath || path.hasPrefix(oldPath + "/"):
-            return .folder(id, newPath + path.dropFirst(oldPath.count))
+        case .folder(let id, let path) where path.utf8.elementsEqual(oldPath.utf8) || path.utf8.starts(with: (oldPath + "/").utf8):
+            return .folder(id, newPath + String(decoding: path.utf8.dropFirst(oldPath.utf8.count), as: UTF8.self))
         default:
             return nil
         }

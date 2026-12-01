@@ -136,9 +136,8 @@ private struct LibraryFileCommands: Commands {
             CommandGroup(replacing: .undoRedo) {
                 Button("撤销媒体操作") {
                     let event = NSApp.currentEvent
-                    let direct = event?.type == .keyDown && event?.keyCode == UInt16(kVK_ANSI_Z)
-                        && event?.modifierFlags.contains(.command) == true
-                    if !(direct && event?.isARepeat == true) { undoMedia(direct) }
+                    if event?.type == .keyDown && event?.isARepeat == true { return }
+                    undoMedia(event?.type == .keyDown && event?.modifierFlags.contains(.command) == true)
                 }
                 .keyboardShortcut("z", modifiers: .command)
             }

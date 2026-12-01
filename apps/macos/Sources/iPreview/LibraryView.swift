@@ -61,6 +61,8 @@ struct LibraryView: View {
     private struct MediaReveal: Equatable {
         let id: Int64
         var centered = true
+        var waitsForOrder = false
+        var relativePath: String?
     }
 
     private struct MediaTrashSelection {
@@ -90,7 +92,7 @@ struct LibraryView: View {
 
     private struct PendingSourceShortcut {
         let kind: SourceShortcut
-        let page: LibraryPage
+        var page: LibraryPage
         let windowNumber: Int
     }
 
@@ -105,6 +107,16 @@ struct LibraryView: View {
 
     private var canChangeBrowseMode: Bool {
         canChooseFolder && titleEdit == nil && model.contentScope(for: page).folders.isEmpty
+    }
+
+    private var mediaBrowseSort: Binding<MediaSort> {
+        Binding(get: { mediaSort }, set: { sort in
+            guard sort != mediaSort else { return }
+            mediaSort = sort
+            if let selected {
+                mediaToReveal = MediaReveal(id: selected, centered: false, waitsForOrder: true)
+            }
+        })
     }
 
     private var searchActions: LibrarySearchActions {
@@ -816,7 +828,7 @@ struct LibraryView: View {
                     }
                     if !scope.items.isEmpty && scope.folders.isEmpty {
                         if removalSelection == nil {
-                            MediaSortMenu(sort: $mediaSort)
+                            MediaSortMenu(sort: mediaBrowseSort)
                                 .disabled(model.isWorking || titleEdit != nil)
                         }
                         LibraryBrowseModePicker(selection: $browseMode)
@@ -950,8 +962,8 @@ struct LibraryView: View {
             folderGallery(scope.folders, sourceLayout: scope.source?.layout)
         } else if !scope.items.isEmpty {
             SortedMedia(request: MediaSortRequest(items: scope.items, sort: removalSelection == nil ? mediaSort : .init(),
-                                                   revision: model.revision)) { items in
-                mediaGallery(items, in: scope.virtualAlbum, sourceLayout: scope.source?.layout)
+                                                   revision: model.revision)) { items, orderSettled in
+                mediaGallery(items, orderSettled: orderSettled, in: scope.virtualAlbum, sourceLayout: scope.source?.layout)
             }
             .id(page)
         } else if model.isWorking {
@@ -1095,10 +1107,17 @@ struct LibraryView: View {
         }
     }
 
-    private func mediaGallery(_ items: [Media], in album: VirtualAlbum?, sourceLayout: iPreviewCore.Layout?) -> some View {
+    private func mediaGallery(_ items: [Media], orderSettled: Bool, in album: VirtualAlbum?,
+                              sourceLayout: iPreviewCore.Layout?) -> some View {
         GeometryReader { geometry in
             let grid = columns(for: geometry.size.width)
             let layout = browseMode.layout(gridColumns: grid.count)
+            let reveal = mediaToReveal.flatMap { target -> MediaReveal? in
+                guard orderSettled || !target.waitsForOrder,
+                      let item = items.first(where: { $0.id == target.id }),
+                      target.relativePath.map({ item.relativePath.utf8.elementsEqual($0.utf8) }) ?? true else { return nil }
+                return target
+            }
             ScrollViewReader { reader in
                 mediaBrowser(items, album: album, grid: grid, layout: layout)
                     .albumOrderOverlay(albumOrder)
@@ -1145,11 +1164,13 @@ struct LibraryView: View {
                         }
                         runNextSourceShortcut()
                     }
-                    .task(id: mediaToReveal) {
-                        guard let target = mediaToReveal, items.contains(where: { $0.id == target.id }) else { return }
+                    .task(id: reveal) {
+                        guard let reveal else { return }
                         await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        if selected == target.id { reader.scrollTo(target.id, anchor: target.centered ? .center : nil) }
+                        guard !Task.isCancelled, mediaToReveal == reveal else { return }
+                        if selected == reveal.id, trashInFlight?.targetID != reveal.id {
+                            reader.scrollTo(reveal.id, anchor: reveal.centered ? .center : nil)
+                        }
                         mediaToReveal = nil
                     }
                     .onChange(of: browseMode) {
@@ -1479,9 +1500,13 @@ struct LibraryView: View {
     }
 
     private func renameSourceItem(_ edit: SourceNameEdit, to name: String) async throws {
+        let startingPage = page
         let path = try await model.renameSourceItem(edit, to: name)
         guard let folder = edit.folder else {
-            selected = edit.mediaID
+            if let id = edit.mediaID, page == startingPage {
+                selected = id
+                mediaToReveal = MediaReveal(id: id, centered: false, waitsForOrder: true, relativePath: path)
+            }
             return
         }
         if let updatedPage = page.renamedDirectory(in: edit, to: path) {
@@ -1599,10 +1624,16 @@ struct LibraryView: View {
                    model.contentScope(for: page).items.contains(where: { $0.id == id }) {
                     selected = id
                     clearedTrashID = nil
-                    mediaToReveal = MediaReveal(id: id, centered: false)
+                    mediaToReveal = MediaReveal(id: id, centered: false, waitsForOrder: true)
                 }
             case .directory(let source, let from, let to):
-                page = page.renamedDirectory(source: source, from: from, to: to) ?? page
+                let previousPage = page
+                if let updatedPage = previousPage.renamedDirectory(source: source, from: from, to: to) {
+                    for index in pendingSourceShortcuts.indices where pendingSourceShortcuts[index].page == previousPage {
+                        pendingSourceShortcuts[index].page = updatedPage
+                    }
+                    page = updatedPage
+                }
                 selectedFolder = selectedFolder?.renamedDirectory(source: source, from: from, to: to) ?? selectedFolder
             }
             return true
