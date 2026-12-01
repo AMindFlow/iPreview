@@ -65,16 +65,60 @@ struct MediaSortRequest: Equatable {
 }
 
 struct SortedMedia<Content: View>: View {
+    private struct Measurement {
+        let media: Media
+        let facts: MediaFileFacts
+    }
+
+    private struct Completion {
+        let request: MediaSortRequest
+        let order: [Media]
+        let measurements: [Int64: Measurement]
+    }
+
     let request: MediaSortRequest
     @ViewBuilder let content: ([Media]) -> Content
-    @ViewState private var completed: (request: MediaSortRequest, items: [Media])?
+    @ViewState private var completed: Completion?
 
     var body: some View {
-        let previous = completed.flatMap { $0.request.items == request.items ? $0.items : nil }
-        content(request.sort.field == .original ? request.items : previous ?? request.items)
+        let cached = completed?.request.revision == request.revision ? completed?.measurements ?? [:] : [:]
+        let missing = request.sort.needsFileFacts ? request.items.filter {
+            $0.isAvailable && cached[$0.id]?.media != $0
+        } : []
+        let displayed = completed.flatMap { $0.request == request ? $0.order : nil }
+            ?? order(using: cached)
+        content(displayed)
             .task(id: request) {
-                let ordered = await request.ordered()
-                if !Task.isCancelled { completed = (request, ordered) }
+                guard request.sort.field != .original, completed?.request != request, !Task.isCancelled else { return }
+                var measurements = cached
+                if !missing.isEmpty {
+                    let worker = Task.detached(priority: .utility) { MediaSort.measure(missing) }
+                    let facts = await withTaskCancellationHandler {
+                        await worker.value
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                    guard !Task.isCancelled else { return }
+                    for item in missing {
+                        if let measured = facts[item.id] {
+                            measurements[item.id] = Measurement(media: item, facts: measured)
+                        }
+                    }
+                }
+                completed = Completion(request: request,
+                                       order: missing.isEmpty ? displayed : order(using: measurements),
+                                       measurements: measurements)
             }
+    }
+
+    private func order(using measurements: [Int64: Measurement]) -> [Media] {
+        guard request.sort.needsFileFacts else { return request.sort.arrange(request.items) }
+        var facts: [Int64: MediaFileFacts] = [:]
+        for item in request.items {
+            if let measurement = measurements[item.id], measurement.media == item {
+                facts[item.id] = measurement.facts
+            }
+        }
+        return request.sort.arrange(request.items, fileFacts: facts)
     }
 }
