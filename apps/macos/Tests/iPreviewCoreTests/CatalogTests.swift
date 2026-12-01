@@ -57,8 +57,14 @@ struct CatalogChecks {
         try await checkOrderingAndBatchReferenceRemoval()
         try await checkAlbumDeletion()
         try await checkSourceDeletion()
+        try await checkSourceMaintenance()
+        try await checkPartialSourceScan()
+        try await checkPartialVideoWorkScan()
+        try await checkCleanupAfterLastWorkPhoto()
         try await checkSearch()
         try await checkSourceRename()
+        try await checkSourceOperationUndo()
+        try await checkReclaimingRenameDestination()
         try await checkReservedDirectoryName()
         try await checkStaleFolderAnchor()
         try await checkRenameRecovery()
@@ -275,6 +281,10 @@ struct CatalogChecks {
         try verify(work.relativePath == "Maker/Complete" && work.samples.map(\.name) == ["样张.jpg"])
         try verify(work.photoSets.first?.cover?.name == "封面.jpg")
         try verify(flat.relativePath.isEmpty && flat.photoSets.first?.cover == nil)
+        for source in initial.sources {
+            let scan = try SourceScanner.scan(source)
+            try verify(scan.matches(initial, for: source))
+        }
 
         let completeAlbum = SourceAlbumKey(media: work.video)
         let compactAlbum = SourceAlbumKey(media: flat.video)
@@ -303,11 +313,14 @@ struct CatalogChecks {
         let offline = try await reopened.snapshot()
         try verify(offline.videoWorks.first { $0.id == work.id }?.video.isAvailable == false)
         try fixtures.file(complete + "/附加写真集/图册 2/照片 2.jpg")
-        let scanned = try SourceScanner.rescan(work.video.source)
+        let scan = try SourceScanner.scan(work.video.source)
+        try verify(!scan.matches(initial, for: work.video.source))
+        let scanned = scan.entries
         try await reopened.update(source: work.video.source, entries: scanned)
         let rescanned = try await reopened.snapshot()
         let updated = try required(rescanned.videoWorks.first { $0.id == work.id })
         try verify(updated.video.isAvailable && updated.photoSets[0].photos.map(\.name) == ["照片 1.jpg", "照片 2.jpg"])
+        try verify(scan.matches(rescanned, for: updated.video.source))
         for file in scanned {
             let contents = try Data(contentsOf: work.video.source.url.appendingPathComponent(file.relativePath))
             try verify(contents == Data("fixture".utf8))
@@ -993,6 +1006,162 @@ struct CatalogChecks {
         try verify(removed.albums.first?.mediaIDs == [memberIDs[1]])
     }
 
+    static func checkSourceMaintenance() async throws {
+        let fixtures = try Fixtures()
+        for path in ["Original/Album/keep.jpg", "Original/Album/missing.jpg", "Original/Album/.ignore.jpg",
+                     "Original/Album/notes.txt", "Target/Album/keep.jpg", "Target/Album/new.jpg", "Other/file.jpg"] {
+            try fixtures.file(path)
+        }
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let original = try SourceScanner.inspect(fixtures.directory("Original"), dataDirectory: fixtures.databaseDirectory)
+        let candidate = try required(original.candidates.first)
+        try verify(original.summary(for: candidate).ignoredCount == 2)
+        try await catalog.importSource(root: original.root, candidate: candidate, displayName: "  测试来源  ")
+        if original.root.path.hasPrefix("/var/") {
+            let alias = URL(fileURLWithPath: "/private" + original.root.path, isDirectory: true)
+            try await expectAsyncError(ScanError.self) {
+                try await catalog.importSource(root: alias, candidate: candidate, displayName: "重复登记")
+            }
+        }
+        let other = try SourceScanner.inspect(fixtures.directory("Other"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: other.root, candidate: try required(other.candidates.first))
+        let before = try await catalog.snapshot()
+        let source = try required(before.sources.first { $0.name == "测试来源" })
+        let sourceItems = before.media.filter { $0.source.id == source.id }
+        let album = try await catalog.createAlbum(named: "保留顺序")
+        let orderedIDs = Array(sourceItems.reversed().map(\.id))
+        try await catalog.append(mediaIDs: orderedIDs, to: album)
+        try await catalog.setFavorite(true, for: SourceAlbumKey(sourceID: source.id, relativePath: "Album"))
+
+        let originalOffline = fixtures.directory("Original-offline")
+        try FileManager.default.moveItem(at: source.url, to: originalOffline)
+        try await catalog.markUnavailable(source: source)
+        let offline = try await catalog.snapshot()
+        let disconnected = try required(offline.sources.first { $0.id == source.id })
+        try verify(!disconnected.isAvailable)
+        try verify(offline.media.filter { $0.source.id == source.id }.allSatisfy { !$0.isAvailable })
+        try await expectAsyncError(ScanError.self) { _ = try await catalog.previewReconnect(disconnected, to: other.root) }
+        let plan = try await catalog.previewReconnect(disconnected, to: fixtures.directory("Target"))
+        try verify(plan.matchingCount == 1 && plan.missingPaths == ["Album/missing.jpg"])
+        _ = try await catalog.reconnect(plan)
+        let reconnected = try await catalog.snapshot()
+        let updated = try required(reconnected.sources.first { $0.id == source.id })
+        try verify(updated.name == source.name && updated.path == plan.directory.path && updated.layout == source.layout)
+        try verify(updated.isAvailable)
+        try verify(reconnected.albums.first?.mediaIDs == orderedIDs)
+        try verify(reconnected.media.first { $0.id == sourceItems.first?.id }?.isAvailable == true)
+        try verify(reconnected.media.first { $0.name == "new.jpg" }?.isAvailable == true)
+        let organization = try await catalog.sourceAlbumOrganization(for: SourceAlbumKey(sourceID: source.id, relativePath: "Album"))
+        try verify(organization.favorite)
+        let cleanup = try await catalog.previewCleanup(updated)
+        try verify(cleanup.paths == ["Album/missing.jpg"] && cleanup.collectionReferences == 1)
+        try fixtures.file("Target/Album/missing.jpg")
+        try await expectAsyncError(SourceRenameError.self) { try await catalog.cleanMissing(cleanup) }
+        try FileManager.default.moveItem(at: fixtures.directory("Target/Album/missing.jpg"), to: fixtures.directory("Moved.jpg"))
+        try await catalog.cleanMissing(cleanup)
+        let cleaned = try await catalog.snapshot()
+        let keepID = try required(sourceItems.first).id
+        try verify(cleaned.albums.first?.mediaIDs == [keepID])
+        try verify(cleaned.media.filter { $0.source.id == updated.id }.map(\.name) == ["keep.jpg", "new.jpg"])
+        try verify(FileManager.default.fileExists(atPath: originalOffline.appendingPathComponent("Album/missing.jpg").path))
+    }
+
+    static func checkPartialSourceScan() async throws {
+        guard geteuid() != 0 else { return }
+        let fixtures = try Fixtures()
+        try fixtures.file("Source/Locked/keep.jpg")
+        try fixtures.file("Source/Readable/missing.jpg")
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: fixtures.databaseDirectory)
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let initial = try await catalog.snapshot()
+        let source = try required(initial.sources.first)
+        let lockedID = try required(initial.media.first { $0.name == "keep.jpg" }).id
+        let album = try await catalog.createAlbum(named: "保留引用", mediaID: lockedID)
+        let locked = source.url.appendingPathComponent("Locked")
+        try verify(chmod(locked.path, 0) == 0)
+        defer { _ = chmod(locked.path, S_IRWXU) }
+        try FileManager.default.moveItem(at: source.url.appendingPathComponent("Readable/missing.jpg"),
+                                         to: fixtures.directory("Missing.jpg"))
+        try fixtures.file("Source/Readable/new.jpg")
+        let scan = try SourceScanner.scan(source)
+        try verify(scan.summary.issues.map(\.path) == ["Locked"])
+        try await catalog.update(source: source, entries: scan.entries, issues: scan.summary.issues)
+        let indexed = try await catalog.snapshot()
+        try verify(indexed.media.first { $0.id == lockedID }?.existsInSource == true)
+        try verify(indexed.media.first { $0.name == "missing.jpg" }?.existsInSource == false)
+        try verify(indexed.media.first { $0.name == "new.jpg" }?.existsInSource == true)
+        try verify(indexed.albums.first { $0.id == album }?.mediaIDs == [lockedID])
+        try await expectAsyncError(ScanError.self) { try await catalog.previewCleanup(source) }
+    }
+
+    static func checkPartialVideoWorkScan() async throws {
+        guard geteuid() != 0 else { return }
+        let fixtures = try Fixtures()
+        for path in ["Locked/main.mov", "Locked/Photos/keep.jpg", "Readable/main.mov", "Readable/Photos/old.jpg"] {
+            try fixtures.file("Source/" + path)
+        }
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let before = try await catalog.snapshot()
+        let source = try required(before.sources.first)
+        let lockedWork = try required(before.videoWorks.first { $0.relativePath == "Locked" })
+        let readableWork = try required(before.videoWorks.first { $0.relativePath == "Readable" })
+
+        let lockedDirectory = source.url.appendingPathComponent("Locked/Photos")
+        try verify(chmod(lockedDirectory.path, 0) == 0)
+        defer { _ = chmod(lockedDirectory.path, S_IRWXU) }
+        try FileManager.default.moveItem(at: source.url.appendingPathComponent("Readable/Photos/old.jpg"),
+                                         to: fixtures.directory("Moved.jpg"))
+        for path in ["Readable/Photos/updated.jpg", "New/main.mov", "New/Photos/new.jpg"] {
+            try fixtures.file("Source/" + path)
+        }
+        let scan = try SourceScanner.scan(source)
+        try verify(scan.summary.issues.map(\.path) == ["Locked/Photos"])
+        try await catalog.update(source: source, entries: scan.entries, issues: scan.summary.issues)
+        let after = try await catalog.snapshot()
+        let actual = Dictionary(uniqueKeysWithValues: after.videoWorks.map { ($0.relativePath, $0) })
+        try verify(actual["Locked"] == lockedWork)
+        try verify(actual["Readable"]?.video.id == readableWork.video.id)
+        try verify(actual["Readable"]?.photoSets.first?.photos.map(\.name) == ["updated.jpg"])
+        try verify(actual["New"]?.photoSets.first?.photos.map(\.name) == ["new.jpg"])
+    }
+
+    static func checkCleanupAfterLastWorkPhoto() async throws {
+        let fixtures = try Fixtures()
+        for path in ["Source/main.mov", "Source/官方样张.jpg", "Source/Photos/last.jpg"] {
+            try fixtures.file(path)
+        }
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let initial = try await catalog.snapshot()
+        let work = try required(initial.videoWorks.first)
+        let source = work.video.source
+        let photo = try required(work.photoSets.first?.photos.first)
+        let album = try await catalog.createAlbum(named: "作品选片")
+        try await catalog.append(mediaIDs: [photo.id, work.video.id], to: album)
+        try FileManager.default.moveItem(at: source.url.appendingPathComponent(photo.relativePath),
+                                         to: fixtures.directory("Moved.jpg"))
+        try fixtures.file("Source/new.mp3")
+
+        // The cleanup is the first scan after the work loses its last photo.
+        let cleanup = try await catalog.previewCleanup(source)
+        try verify(cleanup.paths == [photo.relativePath] && cleanup.collectionReferences == 1)
+        try await catalog.cleanMissing(cleanup)
+        let cleaned = try await catalog.snapshot()
+        try verify(cleaned.videoWorks.isEmpty)
+        try verify(cleaned.media.contains { $0.id == work.video.id && $0.isAvailable })
+        try verify(cleaned.media.contains { $0.name == "new.mp3" && $0.isAvailable })
+        try verify(!cleaned.media.contains { $0.id == photo.id })
+        try verify(cleaned.albums.first?.mediaIDs == [work.video.id])
+        let backup = try await catalog.portableBackup()
+        let file = fixtures.directory("portable.json")
+        try backup.encoded().write(to: file)
+        _ = try PortableLibraryBackup.load(file)
+    }
+
     static func checkOrderingAndBatchReferenceRemoval() async throws {
         let fixtures = try Fixtures()
         for path in ["First/01.png", "First/02.png", "Second/03.mov", "Second/04.png"] {
@@ -1144,6 +1313,129 @@ struct CatalogChecks {
         try verify(afterBytes == bytes && afterTimes == times)
     }
 
+    static func checkSourceOperationUndo() async throws {
+        let fixtures = try Fixtures()
+        let selected = fixtures.directory("Undo")
+        try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: true)
+        let physical = try required(realpath(selected.path, nil))
+        defer { free(physical) }
+        let root = URL(fileURLWithPath: String(cString: physical), isDirectory: true)
+        // Two structurally valid MPEG-1 Layer III frame headers for the metadata reader.
+        let frame = Data([0xff, 0xfb, 0x90, 0x64]) + Data(repeating: 0, count: 413)
+        let original = frame + frame
+        let initialURL = root.appendingPathComponent("initial.mp3")
+        try original.write(to: initialURL)
+        let dataDirectory = root.deletingLastPathComponent().appendingPathComponent("Catalog", isDirectory: true)
+        let catalog = try Catalog(directory: dataDirectory)
+        let inspection = try SourceScanner.inspect(root, dataDirectory: dataDirectory)
+        try await catalog.importSource(root: root, candidate: try required(inspection.candidates.first))
+        let seed = try await catalog.snapshot()
+        let media = try required(seed.media.first)
+        let album = try await catalog.createAlbum(named: "原身份", mediaID: media.id)
+        _ = try await catalog.renameSourceItem(sourceID: media.source.id, path: media.relativePath, mediaID: media.id, to: "edited")
+        let renamed = try await catalog.snapshot()
+        let current = try required(renamed.media.first)
+        let first = try await catalog.editMp3Metadata(current)
+        _ = try await catalog.saveMp3Metadata(first, title: "First", artist: "One")
+        let second = try await catalog.editMp3Metadata(current)
+        _ = try await catalog.saveMp3Metadata(second, title: "Second", artist: "Two")
+
+        let url = try current.readableURL()
+        let held = fixtures.directory("Held.mp3")
+        try FileManager.default.moveItem(at: url, to: held)
+        try FileManager.default.copyItem(at: held, to: url)
+        try await expectAsyncError(SourceUndoError.self) { try await catalog.undoSourceOperation() }
+        try FileManager.default.moveItem(at: url, to: fixtures.directory("Replacement.mp3"))
+        try FileManager.default.moveItem(at: held, to: url)
+        _ = try await catalog.undoSourceOperation()
+        let firstAgain = try await catalog.editMp3Metadata(current)
+        try verify(firstAgain.title == "First" && firstAgain.artist == "One")
+        _ = try await catalog.undoSourceOperation()
+        let cleared = try await catalog.editMp3Metadata(current)
+        try verify(cleared.title.isEmpty && cleared.artist.isEmpty)
+        _ = try await catalog.undoSourceOperation()
+        let restored = try await catalog.snapshot()
+        try verify(restored.media.first?.id == media.id && restored.media.first?.name == "initial.mp3")
+        try verify(restored.albums.first { $0.id == album }?.mediaIDs == [media.id])
+        let restoredBytes = try Data(contentsOf: initialURL)
+        try verify(restoredBytes == original)
+        let empty = try await catalog.undoSourceOperation()
+        try verify(empty == nil)
+    }
+
+    static func checkReclaimingRenameDestination() async throws {
+        let fixtures = try Fixtures()
+        for name in ["1.mp3", "1.mp4", "2.mp3", "protected.mp3", "recovery.mp3"] {
+            try fixtures.file("Source/" + name)
+        }
+        let root = fixtures.directory("Source")
+        let inspected = try SourceScanner.inspect(root, dataDirectory: fixtures.databaseDirectory)
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: inspected.root, candidate: try required(inspected.candidates.first))
+        let before = try await catalog.snapshot()
+        let track = try required(before.media.first { $0.name == "2.mp3" })
+        let stale = try required(before.media.first { $0.name == "1.mp3" })
+        let protected = try required(before.media.first { $0.name == "protected.mp3" })
+        let recovery = try required(before.media.first { $0.name == "recovery.mp3" })
+        let collection = try await catalog.createAlbum(named: "保持引用")
+        try await catalog.append(mediaIDs: [protected.id, track.id], to: collection)
+        for item in [stale, protected, recovery] {
+            try FileManager.default.moveItem(at: root.appendingPathComponent(item.name),
+                                             to: fixtures.directory(item.name))
+        }
+        try await catalog.update(source: track.source, entries: SourceScanner.rescan(track.source))
+
+        let occupied = root.appendingPathComponent("1.mp3")
+        let unrelated = Data("different on-disk file".utf8)
+        try unrelated.write(to: occupied)
+        do {
+            _ = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "1")
+            throw CheckFailure(location: "disk collision should be rejected before inspecting the index")
+        } catch SourceRenameError.diskCollision {}
+        let diskBytes = try Data(contentsOf: occupied)
+        try verify(diskBytes == unrelated)
+        try FileManager.default.moveItem(at: occupied, to: fixtures.directory("collision.mp3"))
+        do {
+            _ = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "protected")
+            throw CheckFailure(location: "referenced missing destination must stay reserved")
+        } catch SourceRenameError.indexedCollision {}
+
+        try fixtures.sql("""
+            CREATE TRIGGER reject_reuse BEFORE UPDATE OF relative_path ON media
+            BEGIN SELECT RAISE(ABORT, 'reject destination reuse'); END;
+            """)
+        do {
+            _ = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "1")
+            throw CheckFailure(location: "failed index update should restore both rows")
+        } catch {
+            try verify(error.localizedDescription.contains("reject destination reuse"))
+        }
+        let rolledBack = try await catalog.snapshot()
+        try verify(rolledBack.media.contains { $0.id == stale.id && !$0.isAvailable })
+        try verify(FileManager.default.fileExists(atPath: root.appendingPathComponent("2.mp3").path))
+        try verify(!FileManager.default.fileExists(atPath: occupied.path))
+        try fixtures.sql("DROP TRIGGER reject_reuse")
+
+        let renamed = try await catalog.renameSourceItem(sourceID: track.source.id, path: track.relativePath, mediaID: track.id, to: "1")
+        try verify(renamed == "1.mp3")
+        let after = try await catalog.snapshot()
+        try verify(after.media.contains { $0.id == track.id && $0.name == "1.mp3" && $0.isAvailable })
+        try verify(!after.media.contains { $0.id == stale.id })
+        try verify(after.media.contains { $0.name == "1.mp4" && $0.isAvailable })
+        try verify(after.media.contains { $0.id == protected.id && !$0.isAvailable })
+        try verify(after.albums.first { $0.id == collection }?.mediaIDs == [protected.id, track.id])
+
+        let identity = try renameFixtureIdentity(occupied)
+        try fixtures.sql("INSERT INTO pending_rename VALUES (1, \(track.source.id), '1.mp3', 'recovery.mp3', 0, '\(identity)')")
+        try FileManager.default.moveItem(at: occupied, to: root.appendingPathComponent("recovery.mp3"))
+        let reopened = try Catalog(directory: fixtures.databaseDirectory)
+        try verify(reopened.renameRecoveryNotice == nil)
+        let recovered = try await reopened.snapshot()
+        try verify(recovered.media.contains { $0.id == track.id && $0.name == "recovery.mp3" && $0.isAvailable })
+        try verify(!recovered.media.contains { $0.id == recovery.id })
+        try verify(recovered.albums.first { $0.id == collection }?.mediaIDs == [protected.id, track.id])
+    }
+
     static func checkSourceRename() async throws {
         let fixtures = try Fixtures()
         try fixtures.file("Source/Artist/Album/Original.PNG")
@@ -1240,9 +1532,16 @@ struct CatalogChecks {
         }
         let composed = try await catalog.renameSourceItem(sourceID: source.id, path: caseOnly,
                                                          mediaID: original.id, to: "Café")
+        let composedSnapshot = try await catalog.snapshot()
         let decomposedName = "Café".decomposedStringWithCanonicalMapping
         let decomposed = try await catalog.renameSourceItem(sourceID: source.id, path: composed,
                                                            mediaID: original.id, to: decomposedName)
+        let decomposedSnapshot = try await catalog.snapshot()
+        let renamed = try required(decomposedSnapshot.media.first { $0.id == original.id })
+        try verify(composedSnapshot.dataVersion == decomposedSnapshot.dataVersion)
+        try verify(composedSnapshot.media != decomposedSnapshot.media)
+        try verify(renamed.relativePath.utf8.elementsEqual(decomposed.utf8))
+        _ = try await catalog.prepareMediaTrash(renamed)
         let spellings = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Artist/Album").path)
         try verify(spellings.contains { $0.utf8.elementsEqual((decomposedName + ".PNG").utf8) })
         let changedURL = root.appendingPathComponent(decomposed)

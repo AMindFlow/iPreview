@@ -84,7 +84,9 @@ public sealed partial class MainWindow
                 MainImage.Source is BitmapImage { PixelWidth: > 0, PixelHeight: > 0 } shown)
                 poster = shown;
             var ratio = (double)poster.PixelWidth / poster.PixelHeight;
-            var fitted = MediaBounds(stage, ratio, fill: false);
+            var fitted = LayeredPhotoPreview
+                ? PreviewNeighborLayer.TransformToVisual(Root).TransformBounds(GetPreviewPhotoLayout(ratio).Photo)
+                : MediaBounds(stage, ratio, fill: false);
             var filled = MediaBounds(thumbnail.Bounds, ratio, fill: true);
             if (fitted.Width > 0 && fitted.Height > 0)
             {

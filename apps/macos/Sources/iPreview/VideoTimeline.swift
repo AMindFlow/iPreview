@@ -6,6 +6,7 @@ struct VideoTimeline<Control: Hashable>: View {
     let control: Control
     let spacing: CGFloat
     @Binding var showsKeyboardFocus: Bool
+    var allowsKeyboardFocus = true
     var seekLabel = "视频进度"
     var showsTimeLabels = true
     var keys: Set<KeyEquivalent> = []
@@ -31,48 +32,11 @@ struct VideoTimeline<Control: Hashable>: View {
                 .monospacedDigit()
             }
 
-            Slider(value: Binding(
-                get: { min(position, upperBound) },
-                set: { position in
-                    if scrubOrigin != nil {
-                        scrubPosition = position
-                    } else {
-                        video.seek(position)
-                    }
+            seekSlider(upperBound: upperBound)
+                .transaction {
+                    $0.animation = nil
+                    $0.disablesAnimations = true
                 }
-            ), in: 0...upperBound, onEditingChanged: { editing in
-                showsKeyboardFocus = false
-                if editing {
-                    scrubOrigin = position
-                } else {
-                    if let scrubPosition {
-                        video.seek(scrubPosition)
-                        self.scrubPosition = nil
-                    }
-                    scrubOrigin = nil
-                    focus.wrappedValue = control
-                }
-            })
-            .labelsHidden()
-            .controlSize(.small)
-            .accessibilityLabel(seekLabel)
-            .disabled(!canSeek)
-            .focusable(canSeek, interactions: .edit)
-            .focusEffectDisabled()
-            .focused(focus, equals: control)
-            .onKeyPress(keys: keys, phases: [.down, .repeat], action: handleKey)
-            .overlay {
-                if canSeek, showsKeyboardFocus, focus.wrappedValue == control {
-                    Capsule()
-                        .strokeBorder(contrast == .increased ? Color.primary : Color.accentColor, lineWidth: 2)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .transaction {
-                $0.animation = nil
-                $0.disablesAnimations = true
-            }
 
             if showsTimeLabels {
                 Text(duration)
@@ -86,6 +50,54 @@ struct VideoTimeline<Control: Hashable>: View {
                 scrubOrigin = nil
                 scrubPosition = nil
             }
+        }
+    }
+
+    @ViewBuilder
+    private func seekSlider(upperBound: Double) -> some View {
+        let slider = Slider(value: Binding(
+            get: { min(position, upperBound) },
+            set: { position in
+                if scrubOrigin != nil {
+                    scrubPosition = position
+                } else {
+                    video.seek(position)
+                }
+            }
+        ), in: 0...upperBound, onEditingChanged: { editing in
+            showsKeyboardFocus = false
+            if editing {
+                scrubOrigin = position
+            } else {
+                if let scrubPosition {
+                    video.seek(scrubPosition)
+                    self.scrubPosition = nil
+                }
+                scrubOrigin = nil
+                focus.wrappedValue = control
+            }
+        })
+        .labelsHidden()
+        .controlSize(.small)
+        .accessibilityLabel(seekLabel)
+        .disabled(!canSeek)
+
+        if allowsKeyboardFocus {
+            slider
+                .focusable(canSeek, interactions: .edit)
+                .focusEffectDisabled()
+                .focused(focus, equals: control)
+                .onKeyPress(keys: keys, phases: [.down, .repeat], action: handleKey)
+                .overlay {
+                    if canSeek, showsKeyboardFocus, focus.wrappedValue == control {
+                        Capsule()
+                            .strokeBorder(contrast == .increased ? Color.primary : Color.accentColor, lineWidth: 2)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        } else {
+            slider.focusable(false).focusEffectDisabled()
         }
     }
 }

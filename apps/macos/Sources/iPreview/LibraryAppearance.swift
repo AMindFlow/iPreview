@@ -57,12 +57,16 @@ extension LibraryPage {
     }
 
     func renamedDirectory(in edit: SourceNameEdit, to newPath: String) -> LibraryPage? {
-        guard sourceID == edit.source.id else { return nil }
+        renamedDirectory(source: edit.source.id, from: edit.path, to: newPath)
+    }
+
+    func renamedDirectory(source: Int64, from oldPath: String, to newPath: String) -> LibraryPage? {
+        guard sourceID == source else { return nil }
         switch self {
-        case .creator(let id, let path) where path == edit.path:
+        case .creator(let id, let path) where path.utf8.elementsEqual(oldPath.utf8):
             return .creator(id, newPath)
-        case .folder(let id, let path) where path == edit.path || path.hasPrefix(edit.path + "/"):
-            return .folder(id, newPath + path.dropFirst(edit.path.count))
+        case .folder(let id, let path) where path.utf8.elementsEqual(oldPath.utf8) || path.utf8.starts(with: (oldPath + "/").utf8):
+            return .folder(id, newPath + String(decoding: path.utf8.dropFirst(oldPath.utf8.count), as: UTF8.self))
         default:
             return nil
         }

@@ -113,7 +113,7 @@ enum VideoWorkImageRole: String {
     case sample, cover, photo
 }
 
-enum VideoWorkMembership: Sendable {
+enum VideoWorkMembership: Equatable, Sendable {
     case video(VideoWork.Structure)
     case image(videoPath: String, role: VideoWorkImageRole, set: Int, position: Int)
 }

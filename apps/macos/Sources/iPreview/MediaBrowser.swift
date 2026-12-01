@@ -96,6 +96,11 @@ struct MediaListColumns<Name: View, Modified: View, Size: View, Kind: View>: Vie
 }
 
 struct MediaListRow: View {
+    private struct FactsRequest: Equatable {
+        let media: Media
+        let revision: Int
+    }
+
     let media: Media
     let revision: Int
     let selected: Bool
@@ -136,7 +141,7 @@ struct MediaListRow: View {
             }
         }
         .contentShape(Rectangle())
-        .task(id: revision) {
+        .task(id: FactsRequest(media: media, revision: revision)) {
             facts = nil
             if media.isAvailable {
                 let result = await Task.detached(priority: .utility) { MediaFileFacts(media) }.value
@@ -188,12 +193,15 @@ struct InlineGalleryImage: View {
 
     let media: Media
     let revision: Int
+    let canKeepArtwork: (Int64) -> Bool
     @ViewState private var artwork: Artwork?
 
     var body: some View {
         let request = Load(media: media, revision: revision)
         let current = artwork?.request == request
-        let displayImage = current || (media.kind != .audio && artwork?.request.media.kind != .audio)
+        let displayImage = current || (media.kind != .audio && artwork.map {
+            $0.request.media.kind != .audio && canKeepArtwork($0.request.media.id)
+        } == true)
         GeometryReader { geometry in
             Group {
                 if displayImage, let image = artwork?.image {

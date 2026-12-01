@@ -15,10 +15,19 @@ struct LibraryView: View {
     @ViewState private var browseMode = MediaBrowseMode.list
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
-    @ViewState private var mediaToReveal: Int64?
+    @ViewState private var mediaToReveal: MediaReveal?
     @ViewState private var creatingAlbum = false
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
+    @State private var scanReportSource: Source?
+    @ViewState private var mediaTrash: MediaTrashConfirmation?
+    @ViewState private var trashInFlight: MediaTrashSelection?
+    @ViewState private var clearedTrashID: Int64?
+    @ViewState private var browserPresentation: BrowserPresentation?
+    @ViewState private var pendingSourceShortcuts: [PendingSourceShortcut] = []
+    @ViewState private var sourceActionRunning = false
+    @State private var reconnectPlan: SourceReconnectPlan?
+    @State private var cleanupPlan: SourceCleanupPlan?
     @ViewState private var revealedSource: Int64?
     @ViewState private var organizationTarget: AlbumOrganizationTarget?
     @ViewState private var editSourceName: SourceNameEdit?
@@ -26,7 +35,7 @@ struct LibraryView: View {
     @ViewState private var titleDraft = ""
     @ViewState private var titleSelection: TextSelection?
     @ViewState private var addAlbumMedia: VirtualAlbum?
-    @ViewState private var videoMetadata: Media?
+    @ViewState private var mediaMetadata: Media?
     @ViewState private var settingsSheet = false
     @ViewState private var backupSaved = false
     @ViewState private var removalSelection: Set<Int64>?
@@ -49,23 +58,73 @@ struct LibraryView: View {
         let dataVersion: Int64
     }
 
+    private struct MediaReveal: Equatable {
+        let id: Int64
+        var centered = true
+        var waitsForOrder = false
+        var relativePath: String?
+    }
+
+    private struct MediaTrashSelection {
+        let page: LibraryPage
+        let targetID: Int64
+        let orderedIDs: [Int64]
+
+        func neighbor(in visibleItems: [Media]) -> Int64? {
+            guard let index = orderedIDs.firstIndex(of: targetID) else { return nil }
+            let visible = Set(visibleItems.map(\.id))
+            return orderedIDs.suffix(from: index + 1).first(where: visible.contains)
+                ?? orderedIDs.prefix(upTo: index).reversed().first(where: visible.contains)
+        }
+    }
+
+    private struct MediaTrashConfirmation {
+        let target: SourceMediaTrashTarget
+        let selection: MediaTrashSelection
+    }
+
+    private struct BrowserPresentation: Equatable {
+        let page: LibraryPage
+        let items: [Media]
+    }
+
+    private enum SourceShortcut { case trash, undo }
+
+    private struct PendingSourceShortcut {
+        let kind: SourceShortcut
+        var page: LibraryPage
+        let windowNumber: Int
+    }
+
     private var libraryOverlayShown: Bool { preview != nil || videoWorkPreview != nil || searchDomain != nil }
 
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
-            && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && editSourceName == nil && addAlbumMedia == nil
-            && organizationTarget == nil && videoMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
+            && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
+            && reconnectPlan == nil && cleanupPlan == nil && scanReportSource == nil
+            && organizationTarget == nil && mediaMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
 
     private var canChangeBrowseMode: Bool {
         canChooseFolder && titleEdit == nil && model.contentScope(for: page).folders.isEmpty
     }
 
+    private var mediaBrowseSort: Binding<MediaSort> {
+        Binding(get: { mediaSort }, set: { sort in
+            guard sort != mediaSort else { return }
+            mediaSort = sort
+            if let selected {
+                mediaToReveal = MediaReveal(id: selected, centered: false, waitsForOrder: true)
+            }
+        })
+    }
+
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
-              !creatingAlbum, albumDeletion == nil, sourceDeletion == nil,
-              addAlbumMedia == nil, organizationTarget == nil, videoMetadata == nil, !settingsSheet,
-              model.inspection == nil, model.error == nil else {
+              !creatingAlbum, albumDeletion == nil, sourceDeletion == nil, mediaTrash == nil,
+              addAlbumMedia == nil, organizationTarget == nil, mediaMetadata == nil, !settingsSheet,
+              model.inspection == nil, model.error == nil,
+              reconnectPlan == nil, cleanupPlan == nil, scanReportSource == nil else {
             return LibrarySearchActions(show: nil)
         }
         return LibrarySearchActions(show: showSearch)
@@ -78,14 +137,46 @@ struct LibraryView: View {
             await model.start()
             await model.monitorAutomaticBackups()
         }
+        .task {
+            await model.monitorSources { canChooseFolder && titleEdit == nil }
+        }
         .sheet(item: $model.inspection) { inspection in
-            ImportSheet(inspection: inspection) { candidate in
+            ImportSheet(inspection: inspection) { candidate, displayName in
                 Task {
-                    await model.register(inspection, candidate: candidate)
+                    await model.register(inspection, candidate: candidate, displayName: displayName)
                     if let imported = model.snapshot.sources.first(where: { $0.path == inspection.root.path }) {
                         navigate(.source(imported.id))
                     }
                 }
+            }
+        }
+        .sheet(item: $scanReportSource, onDismiss: focusBrowser) { source in
+            if let summary = model.scanSummaries[source.id] {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("\(source.name) · 扫描结果").font(.title2.weight(.semibold))
+                    SourceScanSummaryView(summary: summary)
+                    Button("完成") { scanReportSource = nil }
+                        .keyboardShortcut(.defaultAction)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(24)
+                .frame(width: 460)
+            }
+        }
+        .sheet(item: $reconnectPlan, onDismiss: focusBrowser) { plan in
+            SourceMaintenanceSheet(title: "重连「\(plan.source.name)」", path: plan.directory.path,
+                                   summary: "匹配 \(plan.matchingCount) 项，失联 \(plan.missingPaths.count) 项。",
+                                   paths: plan.missingPaths, action: "重连") {
+                reconnectPlan = nil
+                Task { await model.reconnect(plan) }
+            }
+        }
+        .sheet(item: $cleanupPlan, onDismiss: focusBrowser) { plan in
+            SourceMaintenanceSheet(title: "清理「\(plan.source.name)」的失效索引", path: nil,
+                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用和 \(plan.coverReferences) 条封面引用。原始文件保持原状。",
+                                   paths: plan.paths, action: "清理") {
+                cleanupPlan = nil
+                Task { await model.cleanMissing(plan) }
             }
         }
         .sheet(isPresented: $creatingAlbum, onDismiss: focusBrowser) {
@@ -108,10 +199,10 @@ struct LibraryView: View {
         .sheet(item: $addAlbumMedia) { album in
             AlbumMediaPicker(album: album, model: model)
         }
-        .sheet(item: $videoMetadata, onDismiss: {
+        .sheet(item: $mediaMetadata, onDismiss: {
             if preview == nil, videoWorkPreview == nil { focusBrowser() }
         }) { media in
-            VideoMetadataSheet(media: media)
+            MediaMetadataSheet(media: media, model: model)
         }
         .alert("删除合集", isPresented: Binding(
             get: { albumDeletion != nil },
@@ -148,6 +239,18 @@ struct LibraryView: View {
             }
         } message: { target in
             Text("将删除「\(target.source.name)」的索引、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
+        }
+        .alert("将文件移到废纸篓？", isPresented: Binding(
+            get: { mediaTrash != nil },
+            set: { if !$0 { mediaTrash = nil } }
+        ), presenting: mediaTrash) { confirmation in
+            Button("取消", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+            Button("移到废纸篓", role: .destructive) {
+                runMediaTrash(confirmation.selection) { await model.trashMedia(confirmation.target) }
+            }
+        } message: { confirmation in
+            Text("\(confirmation.target.media.name)\n将原文件移到废纸篓，合集引用保留。可撤销此次回收。")
         }
         .alert("无法完成操作", isPresented: Binding(
             get: { model.error != nil },
@@ -216,6 +319,11 @@ struct LibraryView: View {
         .focusedSceneValue(\.librarySearchActions, searchActions)
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
+        .focusedSceneValue(\.libraryTrashAction, trashAction(in: scope))
+        .focusedSceneValue(\.libraryUndoAction, undoAction)
+        .onChange(of: canReceiveSourceShortcuts) { _, allowed in
+            if !allowed { pendingSourceShortcuts.removeAll() }
+        }
     }
 
     private var libraryContent: some View {
@@ -239,7 +347,7 @@ struct LibraryView: View {
         }
         .overlay {
             if let searchDomain {
-                LibrarySearchPanel(index: model.searchIndex, revision: model.revision, page: page,
+                LibrarySearchPanel(index: model.searchIndex, revision: model.searchRevision, page: page,
                                    sourceAlbums: model.sourceAlbumIndex,
                                    albumMembers: Set(page.virtualMembers(in: model.snapshot)),
                                    domain: searchDomain, isPreviewing: preview != nil,
@@ -265,8 +373,8 @@ struct LibraryView: View {
             self.videoWorkPreview = nil
             focusBrowser()
         }
-        .onChange(of: model.revision) { _, _ in
-            audio.refreshCatalog(model.snapshot.media)
+        .onChange(of: model.snapshot.media) { _, media in
+            audio.refreshCatalog(media)
         }
         .onChange(of: preview?.media.kind) { _, kind in
             if kind != .audio { audio.leavePreview() }
@@ -279,7 +387,7 @@ struct LibraryView: View {
                         if searchDomain == nil,
                            model.contentScope(for: page).items.contains(where: { $0.id == selection }) {
                             selected = selection
-                            mediaToReveal = selection
+                            mediaToReveal = MediaReveal(id: selection)
                         }
                         self.preview = nil
                         focus = searchDomain == nil ? .browser : .searchResults
@@ -294,7 +402,7 @@ struct LibraryView: View {
                         MediaPreview(session: preview, thumbnail: thumbnail) { selection, hasThumbnail in
                             if searchDomain == nil {
                                 selected = selection
-                                if !hasThumbnail { mediaToReveal = selection }
+                                if !hasThumbnail { mediaToReveal = MediaReveal(id: selection) }
                             }
                         } close: {
                             self.preview = nil
@@ -430,7 +538,9 @@ struct LibraryView: View {
                                            if open { revealedSource = source.id }
                                            else if revealedSource == source.id { revealedSource = nil }
                                        },
-                                       rescan: { rescanSource(source) }, delete: { confirmSourceDeletion(source) }) {
+                                       rescan: { rescanSource(source) }, reconnect: { chooseReconnectFolder(for: source) },
+                                       cleanup: source.isAvailable ? { prepareSourceCleanup(source) } : nil,
+                                       delete: { confirmSourceDeletion(source) }) {
                             sidebarRow(source.name, icon: source.layout.sidebarSymbol,
                                        active: page.sourceID == source.id && child == nil,
                                        status: source.isAvailable ? source.layout.title : "\(source.layout.title)，离线",
@@ -498,6 +608,28 @@ struct LibraryView: View {
     private func rescanSource(_ source: Source) {
         revealedSource = nil
         Task { await model.rescan(source) }
+    }
+
+    private func chooseReconnectFolder(for source: Source) {
+        guard canChooseFolder else { return }
+        revealedSource = nil
+        chooseSourceDirectory(title: "重连媒体源", prompt: "扫描") { url in
+            reconnectPlan = await model.prepareReconnect(source, to: url)
+        }
+    }
+
+    private func prepareSourceCleanup(_ source: Source) {
+        guard canChooseFolder else { return }
+        revealedSource = nil
+        Task {
+            if let plan = await model.prepareCleanup(source) {
+                if plan.paths.isEmpty {
+                    model.error = "该媒体源没有已确认缺失的条目。"
+                } else {
+                    cleanupPlan = plan
+                }
+            }
+        }
     }
 
     private func confirmSourceDeletion(_ source: Source) {
@@ -666,6 +798,10 @@ struct LibraryView: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 6)
                     if let source = scope.source {
+                        if model.scanSummaries[source.id] != nil {
+                            Button("扫描结果") { scanReportSource = source }
+                                .buttonStyle(.borderless)
+                        }
                         Button {
                             Task { await model.rescan(source) }
                         } label: {
@@ -692,7 +828,7 @@ struct LibraryView: View {
                     }
                     if !scope.items.isEmpty && scope.folders.isEmpty {
                         if removalSelection == nil {
-                            MediaSortMenu(sort: $mediaSort)
+                            MediaSortMenu(sort: mediaBrowseSort)
                                 .disabled(model.isWorking || titleEdit != nil)
                         }
                         LibraryBrowseModePicker(selection: $browseMode)
@@ -826,9 +962,10 @@ struct LibraryView: View {
             folderGallery(scope.folders, sourceLayout: scope.source?.layout)
         } else if !scope.items.isEmpty {
             SortedMedia(request: MediaSortRequest(items: scope.items, sort: removalSelection == nil ? mediaSort : .init(),
-                                                   revision: model.revision)) { items in
-                mediaGallery(items, in: scope.virtualAlbum, sourceLayout: scope.source?.layout)
+                                                   revision: model.revision)) { items, orderSettled in
+                mediaGallery(items, orderSettled: orderSettled, in: scope.virtualAlbum, sourceLayout: scope.source?.layout)
             }
+            .id(page)
         } else if model.isWorking {
             ProgressView()
                 .accessibilityLabel("正在读取媒体库")
@@ -970,10 +1107,17 @@ struct LibraryView: View {
         }
     }
 
-    private func mediaGallery(_ items: [Media], in album: VirtualAlbum?, sourceLayout: iPreviewCore.Layout?) -> some View {
+    private func mediaGallery(_ items: [Media], orderSettled: Bool, in album: VirtualAlbum?,
+                              sourceLayout: iPreviewCore.Layout?) -> some View {
         GeometryReader { geometry in
             let grid = columns(for: geometry.size.width)
             let layout = browseMode.layout(gridColumns: grid.count)
+            let reveal = mediaToReveal.flatMap { target -> MediaReveal? in
+                guard orderSettled || !target.waitsForOrder,
+                      let item = items.first(where: { $0.id == target.id }),
+                      target.relativePath.map({ item.relativePath.utf8.elementsEqual($0.utf8) }) ?? true else { return nil }
+                return target
+            }
             ScrollViewReader { reader in
                 mediaBrowser(items, album: album, grid: grid, layout: layout)
                     .albumOrderOverlay(albumOrder)
@@ -1012,20 +1156,21 @@ struct LibraryView: View {
                         }
                         return .handled
                     }
-                    .onChange(of: items, initial: true) { previous, updated in
-                        if let selected, let index = updated.firstIndex(where: { $0.id == selected }) {
-                            if !libraryOverlayShown, previous.firstIndex(where: { $0.id == selected }) != index {
-                                reader.scrollTo(selected, anchor: browseMode == .list ? nil : .center)
-                            }
-                        } else {
-                            selected = updated.first?.id
+                    .onChange(of: BrowserPresentation(page: page, items: items), initial: true) { _, updated in
+                        browserPresentation = updated
+                        let selectionIsBeingTrashed = trashInFlight?.page == page && trashInFlight?.targetID == selected
+                        if !selectionIsBeingTrashed, !updated.items.contains(where: { $0.id == selected }) {
+                            selected = updated.items.first(where: { $0.id != clearedTrashID })?.id
                         }
+                        runNextSourceShortcut()
                     }
-                    .task(id: mediaToReveal) {
-                        guard let target = mediaToReveal, items.contains(where: { $0.id == target }) else { return }
+                    .task(id: reveal) {
+                        guard let reveal else { return }
                         await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        reader.scrollTo(target, anchor: .center)
+                        guard !Task.isCancelled, mediaToReveal == reveal else { return }
+                        if selected == reveal.id, trashInFlight?.targetID != reveal.id {
+                            reader.scrollTo(reveal.id, anchor: reveal.centered ? .center : nil)
+                        }
                         mediaToReveal = nil
                     }
                     .onChange(of: browseMode) {
@@ -1093,9 +1238,11 @@ struct LibraryView: View {
             }
         case .gallery:
             VStack(spacing: 10) {
-                if let item = items.first(where: { $0.id == selected }) ?? items.first {
-                    InlineGalleryImage(media: item, revision: model.revision)
-                        .id(page)
+                if let item = items.first(where: { $0.id == selected }) ?? items.first(where: { $0.id != clearedTrashID }) {
+                    InlineGalleryImage(media: item, revision: model.revision) { id in
+                        items.contains { $0.id == id && $0.isAvailable }
+                    }
+                    .id(page)
                 }
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 9) {
@@ -1142,8 +1289,14 @@ struct LibraryView: View {
                 }
             }
             .contextMenu {
-                if item.kind == .video, !adjusting {
-                    Button("媒体元信息") { videoMetadata = item }
+                if item.kind != .image, !adjusting {
+                    Button("媒体元信息") { mediaMetadata = item }
+                }
+                if item.isAvailable, !adjusting {
+                    Button("将原文件移到废纸篓…", role: .destructive) {
+                        beginMediaTrash(item, among: items)
+                    }
+                    .disabled(!canStartSourceMenuAction)
                 }
                 if let album, removalSelection == nil {
                     Button("从合集移除", role: .destructive) {
@@ -1245,9 +1398,15 @@ struct LibraryView: View {
 
     private func chooseFolder() {
         guard canChooseFolder else { return }
+        chooseSourceDirectory(title: "导入媒体目录", prompt: "扫描") { url in
+            await model.inspect(url)
+        }
+    }
+
+    private func chooseSourceDirectory(title: String, prompt: String, selected: @escaping @MainActor (URL) async -> Void) {
         let picker = NSOpenPanel()
-        picker.title = "导入媒体目录"
-        picker.prompt = "扫描"
+        picker.title = title
+        picker.prompt = prompt
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
         picker.canCreateDirectories = false
@@ -1255,23 +1414,25 @@ struct LibraryView: View {
         if let window = NSApp.keyWindow {
             picker.beginSheetModal(for: window) { answer in
                 if answer == .OK, let url = picker.url {
-                    Task { await model.inspect(url) }
+                    Task { await selected(url) }
                 }
             }
         } else {
             picker.begin { answer in
                 if answer == .OK, let url = picker.url {
-                    Task { await model.inspect(url) }
+                    Task { await selected(url) }
                 }
             }
         }
     }
 
     private func navigate(_ page: LibraryPage, selecting folder: LibraryPage? = nil, selectingMedia mediaID: Int64? = nil) {
+        pendingSourceShortcuts.removeAll()
         self.page = page
         removalSelection = nil
         selected = mediaID
-        mediaToReveal = mediaID
+        clearedTrashID = nil
+        mediaToReveal = mediaID.map { MediaReveal(id: $0) }
         selectedFolder = folder
         focusBrowser()
     }
@@ -1339,9 +1500,13 @@ struct LibraryView: View {
     }
 
     private func renameSourceItem(_ edit: SourceNameEdit, to name: String) async throws {
+        let startingPage = page
         let path = try await model.renameSourceItem(edit, to: name)
         guard let folder = edit.folder else {
-            selected = edit.mediaID
+            if let id = edit.mediaID, page == startingPage {
+                selected = id
+                mediaToReveal = MediaReveal(id: id, centered: false, waitsForOrder: true, relativePath: path)
+            }
             return
         }
         if let updatedPage = page.renamedDirectory(in: edit, to: path) {
@@ -1350,6 +1515,141 @@ struct LibraryView: View {
         } else if page == folder.parent(in: edit.source.layout)?.page,
                   selectedFolder == folder {
             selectedFolder = folder.renamedDirectory(in: edit, to: path)
+        }
+    }
+
+    private var canReceiveSourceShortcuts: Bool {
+        canChooseFolder && titleEdit == nil && removalSelection == nil && albumOrder.drag == nil
+    }
+
+    private var canStartSourceMenuAction: Bool {
+        canReceiveSourceShortcuts && !sourceActionRunning && !model.isChangingSourceMedia && pendingSourceShortcuts.isEmpty
+    }
+
+    private var sourceShortcutPending: Bool { sourceActionRunning || !pendingSourceShortcuts.isEmpty }
+
+    private func trashAction(in scope: ContentScope) -> (@MainActor (Bool) -> Void)? {
+        guard canReceiveSourceShortcuts,
+              sourceShortcutPending || scope.items.contains(where: { $0.id == selected && $0.isAvailable }) else { return nil }
+        return { keyboard in
+            if keyboard {
+                enqueueSourceShortcut(.trash)
+            } else if canStartSourceMenuAction, let browserPresentation, browserPresentation.page == page,
+                      let target = browserPresentation.items.first(where: { $0.id == selected && $0.isAvailable }) {
+                beginMediaTrash(target, among: browserPresentation.items)
+            }
+        }
+    }
+
+    private var undoAction: (@MainActor (Bool) -> Void)? {
+        guard canReceiveSourceShortcuts, sourceShortcutPending || model.canUndoSourceOperation else { return nil }
+        return { keyboard in
+            if keyboard {
+                enqueueSourceShortcut(.undo)
+            } else if canStartSourceMenuAction {
+                runSourceUndo()
+            }
+        }
+    }
+
+    private func enqueueSourceShortcut(_ kind: SourceShortcut) {
+        guard canReceiveSourceShortcuts, let window = NSApp.keyWindow, !(window.firstResponder is NSTextView) else { return }
+        pendingSourceShortcuts.append(PendingSourceShortcut(kind: kind, page: page, windowNumber: window.windowNumber))
+        runNextSourceShortcut()
+    }
+
+    private func runNextSourceShortcut() {
+        guard !sourceActionRunning, !model.isChangingSourceMedia else { return }
+        while let next = pendingSourceShortcuts.first {
+            guard canReceiveSourceShortcuts, next.page == page, let window = NSApp.keyWindow,
+                  window.windowNumber == next.windowNumber, !(window.firstResponder is NSTextView) else {
+                pendingSourceShortcuts.removeAll()
+                return
+            }
+            switch next.kind {
+            case .trash:
+                let visible = model.contentScope(for: page).items
+                guard let target = visible.first(where: { $0.id == selected && $0.isAvailable }) else {
+                    pendingSourceShortcuts.removeFirst()
+                    continue
+                }
+                // Wait for the new rows to be displayed after the previous operation, including any active sort.
+                guard let browserPresentation, browserPresentation.page == page,
+                      Set(browserPresentation.items) == Set(visible) else { return }
+                let selection = MediaTrashSelection(page: page, targetID: target.id, orderedIDs: browserPresentation.items.map(\.id))
+                pendingSourceShortcuts.removeFirst()
+                runMediaTrash(selection) { await model.trashMediaImmediately(target) }
+            case .undo:
+                pendingSourceShortcuts.removeFirst()
+                guard model.canUndoSourceOperation else { continue }
+                runSourceUndo()
+            }
+            return
+        }
+    }
+
+    private func beginMediaTrash(_ item: Media, among items: [Media]) {
+        guard canStartSourceMenuAction else { return }
+        let selection = MediaTrashSelection(page: page, targetID: item.id, orderedIDs: items.map(\.id))
+        Task {
+            if let target = await model.prepareMediaTrash(item), page == selection.page, canStartSourceMenuAction {
+                mediaTrash = MediaTrashConfirmation(target: target, selection: selection)
+            }
+        }
+    }
+
+    private func runMediaTrash(_ selection: MediaTrashSelection, action: @escaping @MainActor () async -> Bool) {
+        guard !sourceActionRunning, !model.isChangingSourceMedia else { return }
+        trashInFlight = selection
+        runSourceAction {
+            defer { trashInFlight = nil }
+            guard await action() else { return false }
+            if page == selection.page, selected == selection.targetID {
+                let visible = model.contentScope(for: page).items
+                selected = selection.neighbor(in: visible)
+                clearedTrashID = selected == nil ? selection.targetID : nil
+            }
+            return true
+        }
+    }
+
+    private func runSourceUndo() {
+        let startingPage = page
+        let startingSelection = selected
+        runSourceAction {
+            guard let undone = await model.undoSourceOperation() else { return false }
+            switch undone {
+            case .media(let id):
+                if page == startingPage, selected == startingSelection, canReceiveSourceShortcuts,
+                   model.contentScope(for: page).items.contains(where: { $0.id == id }) {
+                    selected = id
+                    clearedTrashID = nil
+                    mediaToReveal = MediaReveal(id: id, centered: false, waitsForOrder: true)
+                }
+            case .directory(let source, let from, let to):
+                let previousPage = page
+                if let updatedPage = previousPage.renamedDirectory(source: source, from: from, to: to) {
+                    for index in pendingSourceShortcuts.indices where pendingSourceShortcuts[index].page == previousPage {
+                        pendingSourceShortcuts[index].page = updatedPage
+                    }
+                    page = updatedPage
+                }
+                selectedFolder = selectedFolder?.renamedDirectory(source: source, from: from, to: to) ?? selectedFolder
+            }
+            return true
+        }
+    }
+
+    private func runSourceAction(_ action: @escaping @MainActor () async -> Bool) {
+        sourceActionRunning = true
+        Task {
+            let succeeded = await action()
+            sourceActionRunning = false
+            if succeeded {
+                runNextSourceShortcut()
+            } else {
+                pendingSourceShortcuts.removeAll()
+            }
         }
     }
 
@@ -1395,7 +1695,7 @@ struct LibraryView: View {
     }
 
     private func metadataAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
-        guard videoMetadata == nil else { return nil }
+        guard mediaMetadata == nil else { return nil }
         let item: Media?
         if let preview {
             item = preview.closingSelection == nil ? preview.media : nil
@@ -1405,8 +1705,8 @@ struct LibraryView: View {
             guard canChooseFolder, titleEdit == nil, removalSelection == nil else { return nil }
             item = scope.items.first { $0.id == selected }
         }
-        guard let item, item.kind == .video else { return nil }
-        return { videoMetadata = item }
+        guard let item, item.kind != .image else { return nil }
+        return { mediaMetadata = item }
     }
 }
 

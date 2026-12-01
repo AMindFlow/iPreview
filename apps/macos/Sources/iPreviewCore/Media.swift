@@ -54,6 +54,19 @@ public struct Source: Sendable, Identifiable, Hashable {
 
     public var url: URL { URL(fileURLWithPath: path, isDirectory: true) }
     public var name: String { displayName ?? url.lastPathComponent }
+
+    public static func == (left: Self, right: Self) -> Bool {
+        left.id == right.id && left.path.utf8.elementsEqual(right.path.utf8)
+            && left.layout == right.layout && left.isAvailable == right.isAvailable && left.displayName == right.displayName
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        for byte in path.utf8 { hasher.combine(byte) }
+        hasher.combine(layout)
+        hasher.combine(isAvailable)
+        hasher.combine(displayName)
+    }
 }
 
 public struct Media: Sendable, Identifiable, Hashable {
@@ -75,6 +88,25 @@ public struct Media: Sendable, Identifiable, Hashable {
     public var album: String {
         if let workAlbumPath { return workAlbumPath.split(separator: "/").last.map(String.init) ?? source.name }
         return albumComponents.last ?? source.name
+    }
+
+    private var workAlbumKey: SourceAlbumKey? {
+        workAlbumPath.map { SourceAlbumKey(sourceID: source.id, relativePath: $0) }
+    }
+
+    public static func == (left: Self, right: Self) -> Bool {
+        // Commands use the exact stored path. A visually identical rename can change its bytes.
+        left.id == right.id && left.source == right.source && left.relativePath.utf8.elementsEqual(right.relativePath.utf8)
+            && left.kind == right.kind && left.existsInSource == right.existsInSource && left.workAlbumKey == right.workAlbumKey
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(source)
+        for byte in relativePath.utf8 { hasher.combine(byte) }
+        hasher.combine(kind)
+        hasher.combine(existsInSource)
+        hasher.combine(workAlbumKey)
     }
 
     /// Resolve a live path without accepting symlink redirection added since the scan.

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 @main
@@ -18,7 +19,7 @@ struct IPreviewApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             LibraryBrowseCommands()
-            LibraryImportCommands()
+            LibraryFileCommands()
             LibrarySearchCommands()
             MediaPreviewCommands()
         }
@@ -35,6 +36,14 @@ private struct LibraryBackupActionKey: FocusedValueKey {
 
 private struct LibraryMetadataActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
+}
+
+private struct LibraryTrashActionKey: FocusedValueKey {
+    typealias Value = @MainActor (Bool) -> Void
+}
+
+private struct LibraryUndoActionKey: FocusedValueKey {
+    typealias Value = @MainActor (Bool) -> Void
 }
 
 private struct PreviewPlayActionKey: FocusedValueKey {
@@ -59,6 +68,16 @@ extension FocusedValues {
     var libraryMetadataAction: (@MainActor () -> Void)? {
         get { self[LibraryMetadataActionKey.self] }
         set { self[LibraryMetadataActionKey.self] = newValue }
+    }
+
+    var libraryTrashAction: (@MainActor (Bool) -> Void)? {
+        get { self[LibraryTrashActionKey.self] }
+        set { self[LibraryTrashActionKey.self] = newValue }
+    }
+
+    var libraryUndoAction: (@MainActor (Bool) -> Void)? {
+        get { self[LibraryUndoActionKey.self] }
+        set { self[LibraryUndoActionKey.self] = newValue }
     }
 
     var previewPlayAction: (@MainActor () -> Void)? {
@@ -89,9 +108,11 @@ private struct MediaPreviewCommands: Commands {
     }
 }
 
-private struct LibraryImportCommands: Commands {
+private struct LibraryFileCommands: Commands {
     @FocusedValue(\.libraryImportAction) private var importFolder
     @FocusedValue(\.libraryBackupAction) private var manageBackups
+    @FocusedValue(\.libraryTrashAction) private var trashMedia
+    @FocusedValue(\.libraryUndoAction) private var undoMedia
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
@@ -100,6 +121,26 @@ private struct LibraryImportCommands: Commands {
                 .disabled(importFolder == nil)
             Button("资料库备份与恢复…") { manageBackups?() }
                 .disabled(manageBackups == nil)
+        }
+        CommandGroup(after: .pasteboard) {
+            Button("将原文件移到废纸篓…") {
+                let event = NSApp.currentEvent
+                let direct = event?.type == .keyDown && event?.keyCode == UInt16(kVK_Delete)
+                    && event?.modifierFlags.contains(.command) == true
+                if !(direct && event?.isARepeat == true) { trashMedia?(direct) }
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(trashMedia == nil)
+        }
+        if let undoMedia {
+            CommandGroup(replacing: .undoRedo) {
+                Button("撤销媒体操作") {
+                    let event = NSApp.currentEvent
+                    if event?.type == .keyDown && event?.isARepeat == true { return }
+                    undoMedia(event?.type == .keyDown && event?.modifierFlags.contains(.command) == true)
+                }
+                .keyboardShortcut("z", modifiers: .command)
+            }
         }
     }
 }

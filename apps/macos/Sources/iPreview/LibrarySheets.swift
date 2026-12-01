@@ -3,9 +3,10 @@ import iPreviewCore
 
 struct ImportSheet: View {
     let inspection: SourceInspection
-    let confirm: (ImportCandidate) -> Void
+    let confirm: (ImportCandidate, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var layout: iPreviewCore.Layout?
+    @State private var displayName = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -17,6 +18,10 @@ struct ImportSheet: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            LabeledContent("显示名称") {
+                TextField(inspection.root.lastPathComponent, text: $displayName)
+                    .textFieldStyle(.roundedBorder)
+            }
             if inspection.candidates.count > 1 {
                 Picker("目录结构", selection: $layout) {
                     ForEach(inspection.candidates) { candidate in
@@ -27,13 +32,16 @@ struct ImportSheet: View {
             } else if let candidate = inspection.candidates.first {
                 Label(summary(candidate), systemImage: "folder")
             }
+            if let candidate = inspection.candidates.first(where: { $0.layout == layout }) {
+                SourceScanSummaryView(summary: inspection.summary(for: candidate))
+            }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("导入") {
                     if let candidate = inspection.candidates.first(where: { $0.layout == layout }) {
-                        confirm(candidate)
+                        confirm(candidate, displayName)
                     }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -52,6 +60,63 @@ struct ImportSheet: View {
             return "视频作品 · \(candidate.entries.count) 项"
         }
         return "\(candidate.layout.title) · \(candidate.albumCount) 个专辑，\(candidate.entries.count) 项"
+    }
+}
+
+struct SourceScanSummaryView: View {
+    let summary: SourceScanSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("忽略 \(summary.ignoredCount) 项，扫描问题 \(summary.issues.count) 项")
+            if !summary.issues.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(summary.issues) { issue in
+                            Text("\(issue.path)：\(issue.reason)")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+}
+
+struct SourceMaintenanceSheet: View {
+    let title: String
+    let path: String?
+    let summary: String
+    let paths: [String]
+    let action: String
+    let confirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title2.weight(.semibold))
+            if let path { Text(path).textSelection(.enabled) }
+            Text(summary).foregroundStyle(.secondary)
+            if !paths.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(paths, id: \.self) { path in Text(path) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(action, action: confirm)
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
     }
 }
 

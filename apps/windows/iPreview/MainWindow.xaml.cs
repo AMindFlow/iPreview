@@ -11,7 +11,6 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
-using Windows.Storage.Pickers;
 using Windows.Storage.FileProperties;
 using Windows.System;
 
@@ -58,6 +57,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         InitializeImagePreviewControls();
+        InitializePreviewNeighbors();
         Timeline.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TimelinePointerPressed), true);
         Timeline.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TimelinePointerEnded), true);
         Timeline.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TimelinePointerEnded), true);
@@ -93,7 +93,7 @@ public sealed partial class MainWindow : Window
             CancelWorkOpening();
             workMotionSettings.AnimationsEnabledChanged -= WorkAnimationsChanged;
             StopWorkAura();
-            previewNeighborGeneration++;
+            CancelPreviewNeighborLoad();
             sidebarAnimation?.Stop();
             sidebarAnimation = null;
             previewCopyTimer.Stop();
@@ -107,6 +107,7 @@ public sealed partial class MainWindow : Window
             EndMusicSession();
             StopVideo();
             FinishLibraryBackup();
+            StopSourceMonitoring();
             catalog?.Dispose();
         };
     }
@@ -124,6 +125,7 @@ public sealed partial class MainWindow : Window
             var dataDirectory = isolated ?? Path.Combine(localAppData, "iPreview");
             catalog = new Catalog(dataDirectory);
             Reload();
+            StartSourceMonitoring();
             LibraryHomeButton.Focus(FocusState.Programmatic);
             if (catalog.RenameRecoveryNotice is { } warning)
                 ShowNotice("有待恢复的重命名", warning, InfoBarSeverity.Warning);
@@ -160,13 +162,19 @@ public sealed partial class MainWindow : Window
         sourceAlbumIndex = Database.ReadSourceAlbumIndex();
         sourceAlbumKeys = media.Where(item => item.Present).Select(SourceAlbumKey.FromMedia).ToHashSet();
         videoWorks = snapshot.VideoWorks;
+        SyncSourceWatches();
 
         RevealSourceActions(null);
         AlbumNavigation.ItemsSource = albums.Select(album => new Navigation(album.Name, Album: album.Id,
             Glyph: "\uE7B8")).ToList();
 
-        if (current.Source is long sourceId && !sources.ContainsKey(sourceId))
-            current = Library;
+        if (current.Source is long sourceId)
+        {
+            if (!sources.TryGetValue(sourceId, out var source))
+                current = Library;
+            else if (current.Folder is null)
+                current = current with { Label = source.Name };
+        }
         if (current.Album is long albumId)
             current = albums.Find(album => album.Id == albumId) is { } album
                 ? new(album.Name, Album: albumId) : Library;
@@ -446,15 +454,12 @@ public sealed partial class MainWindow : Window
         SetBusy(true);
         try
         {
-            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
-            picker.FileTypeFilter.Add("*");
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is null)
+            var directory = await PickSourceDirectoryAsync();
+            if (directory is null)
                 return;
-            Database.CheckSourcePath(folder.Path);
+            Database.CheckSourcePath(directory);
             var scanVersion = Database.DataVersion;
-            var summary = await Task.Run(() => MediaFiles.Probe(folder.Path));
+            var summary = await Task.Run(() => MediaFiles.Probe(directory));
             if (summary.Options.Count == 0)
             {
                 ShowNotice("未找到支持的媒体", "请选择媒体所在目录，或包含创作者与专辑的文件夹。", InfoBarSeverity.Warning);
@@ -462,7 +467,14 @@ public sealed partial class MainWindow : Window
             }
 
             var layout = summary.Options.Keys.First();
+            var displayName = new TextBox
+            {
+                Header = "显示名称",
+                PlaceholderText = MediaFiles.FolderName(summary.Path)
+            };
             var optionPicker = new StackPanel { Spacing = 10 };
+            var scanDetails = new ContentControl { Content = ScanDetails(summary.Summaries[layout]) };
+            optionPicker.Children.Add(displayName);
             foreach (var option in summary.Options)
             {
                 var choice = new RadioButton
@@ -471,9 +483,14 @@ public sealed partial class MainWindow : Window
                     Content = $"{ImportLayoutName(option.Key, option.Value)} · {option.Value.Count} 项",
                     IsChecked = option.Key == layout
                 };
-                choice.Checked += (_, _) => layout = option.Key;
+                choice.Checked += (_, _) =>
+                {
+                    layout = option.Key;
+                    scanDetails.Content = ScanDetails(summary.Summaries[layout]);
+                };
                 optionPicker.Children.Add(choice);
             }
+            optionPicker.Children.Add(scanDetails);
 
             var result = await new ContentDialog
             {
@@ -488,8 +505,10 @@ public sealed partial class MainWindow : Window
 
             if (result == ContentDialogResult.Primary)
             {
-                var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion);
+                var imported = Database.Import(summary.Path, layout, summary.Options[layout], scanVersion,
+                    displayName.Text, summary.Summaries[layout].Issues);
                 current = new Navigation(MediaFiles.FolderName(summary.Path), Source: imported);
+                scanSummaries[imported] = summary.Summaries[layout];
                 Notice.IsOpen = false;
                 Reload();
                 if (browsingFolders)
@@ -518,6 +537,7 @@ public sealed partial class MainWindow : Window
         if (busy || catalog is null)
             return;
         SetBusy(true);
+        var token = sourceMonitorLifetime.Token;
         try
         {
             var offline = new List<string>();
@@ -529,17 +549,12 @@ public sealed partial class MainWindow : Window
                     pending.Add(source.Name);
                     continue;
                 }
-                List<ScannedMedia>? scan = null;
                 var scanVersion = libraryDataVersion;
-                try
-                {
-                    scan = await Task.Run(() => MediaFiles.Scan(source.Path, source.Layout));
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
+                var scan = await ReadSourceScanAsync(source, token);
+                token.ThrowIfCancellationRequested();
+                if (scan is null)
                     offline.Add(source.Name);
-                }
-                Database.Rescan(source.Id, scan, scanVersion);
+                ApplySourceScan(source, scan, scanVersion);
             }
             if (pending.Count > 0)
             {
@@ -554,6 +569,7 @@ public sealed partial class MainWindow : Window
                 ShowNotice("部分媒体源不可用", string.Join("、", offline), InfoBarSeverity.Warning);
             Reload(Selection?.Media.Id);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (InvalidOperationException error)
         {
             if (libraryDataVersion != Database.DataVersion)
@@ -562,12 +578,15 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            SetBusy(false);
+            if (!token.IsCancellationRequested)
+                SetBusy(false);
         }
     }
 
     private void SetBusy(bool value)
     {
+        if (value)
+            sourceOperationRevision++;
         busy = value;
         AddSourceButton.IsEnabled = !value && catalog is not null;
         SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
@@ -741,10 +760,8 @@ public sealed partial class MainWindow : Window
     private static async Task<BitmapImage?> DecodeVideoThumbnail(Media media, uint width = 320,
         CancellationToken cancellationToken = default)
     {
-        var file = await OpenMediaFile(media, cancellationToken);
-        using var stream = await file.GetThumbnailAsync(ThumbnailMode.VideosView, width, ThumbnailOptions.ResizeThumbnail)
-            .AsTask(cancellationToken);
-        if (stream is null || stream.Type != ThumbnailType.Image)
+        using var stream = await OpenVideoThumbnail(media, width, cancellationToken);
+        if (stream is null)
             return null;
         var bitmap = new BitmapImage();
         await bitmap.SetSourceAsync(stream).AsTask(cancellationToken);
@@ -848,6 +865,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         previewClosing = true;
+        CancelPreviewNeighborLoad();
         comicPageLoad?.Cancel();
         StopNativeVideoVerification();
         previewSort.Cancel();
@@ -1088,23 +1106,7 @@ public sealed partial class MainWindow : Window
         previewImageGeneration = generation;
         MainImage.Visibility = Visibility.Visible;
         ClearComicImages();
-    }
-
-    private async void LoadNeighbor(Image image, BrowseDirection direction, int generation)
-    {
-        image.Source = null;
-        if (previewLayout.NeighborOf(previewIndex, previewTiles.Count, direction) is not int index)
-            return;
-        try
-        {
-            var media = previewTiles[index].Media;
-            if (media.IsAudio)
-                return;
-            var bitmap = media.IsVideo ? await DecodeVideoThumbnail(media) : await DecodeImage(media, 24, false);
-            if (generation == previewNeighborGeneration && !previewClosing && previewIndex >= 0)
-                image.Source = bitmap;
-        }
-        catch (Exception error) when (MediaFailure(error)) { }
+        PositionPreviewNeighbors();
     }
 
     private void StartMedia(StorageFile file, Media media, int generation)
@@ -1202,6 +1204,7 @@ public sealed partial class MainWindow : Window
         StopVideo();
         ClearComicImages();
         MainImage.Visibility = Visibility.Collapsed;
+        PositionPreviewNeighbors();
         VideoSurface.Visibility = Visibility.Collapsed;
         PlayPause.IsEnabled = false;
         SetPreviewSeekEnabled(false);

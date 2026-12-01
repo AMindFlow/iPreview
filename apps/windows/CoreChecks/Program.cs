@@ -3,6 +3,7 @@ using System.Security.Principal;
 using IPreview;
 
 await Mp3ArtworkChecks.Run();
+await WaveInfoChecks.Run();
 
 var seek = new VideoSeek();
 Check(seek.RequestPosition(54, 1) == 54, "send the first seek to the engine");
@@ -79,6 +80,9 @@ try
     CheckNativeVideoFormats(work);
     CheckAudioCatalogUpgrade(work);
     PortableLibraryChecks.Run(Path.Combine(work, "portable-library"));
+    await CheckSourceMaintenance(work);
+    await CheckVideoWorkCleanup(work);
+    CheckPartialVideoWorkRescan(work);
     var creator = Path.Combine(work, "北京");
     var mixed = Path.Combine(work, "catalog");
     var flat = Path.Combine(work, "flat");
@@ -264,6 +268,7 @@ try
     CheckLegacyWorkRolesWithExtraPictures(work);
     CheckLegacyWorkAlbumOrganization(work);
     CheckSourceRename(work);
+    CheckUnreferencedRenameDestination(work);
     Console.WriteLine("Windows catalog, search, preview navigation and source rename checks passed.");
 }
 finally
@@ -288,6 +293,192 @@ static void CheckNativeVideoFormats(string work)
         var results = MediaSearch.Find(library.Sources.Values, library.Media, new("clip." + extension, true), GlobalSearchScope.Files);
         Check(results.Single().Name == "clip." + extension.ToUpperInvariant(), "native video suffix filters exact results");
     }
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static async Task CheckSourceMaintenance(string work)
+{
+    var original = Path.Combine(work, "maintenance-original");
+    var replacement = Path.Combine(work, "maintenance-replacement");
+    var occupied = Path.Combine(work, "maintenance-occupied");
+    AddFile(original, "Album/Keep.jpg");
+    AddFile(original, "Album/Missing.jpg");
+    AddFile(original, "Unreadable/Held.jpg");
+    AddFile(replacement, "Album/Keep.jpg");
+    AddFile(replacement, "Album/New.jpg");
+    AddFile(occupied, "Occupied.jpg");
+
+    using var catalog = new Catalog(Path.Combine(work, "maintenance-index"));
+    var id = catalog.Import(original, Layout.Creator, MediaFiles.Scan(original, Layout.Creator), displayName: "原始媒体");
+    catalog.Import(occupied, Layout.Flat, MediaFiles.Scan(occupied, Layout.Flat));
+    var before = catalog.Read().Media.Where(item => item.Source.Id == id).ToDictionary(item => item.RelativePath);
+    var collection = catalog.CreateAlbum("测试合集");
+    var organized = new SourceAlbumKey(id, "Album");
+    catalog.AppendToAlbum(collection, [before["Album/Missing.jpg"].Id, before["Album/Keep.jpg"].Id]);
+    catalog.SetFavorite(true, organized);
+    catalog.ReplaceCover([before["Album/Missing.jpg"].Id], organized);
+
+    catalog.Rescan(id, [new ScannedMedia("Album/Keep.jpg", MediaKind.Image)],
+        issues: [new SourceScanIssue("Unreadable", "fixture access denied")]);
+    var partial = catalog.Read().Media.Where(item => item.Source.Id == id).ToDictionary(item => item.RelativePath);
+    Check(!partial["Album/Missing.jpg"].Present && partial["Unreadable/Held.jpg"].Present &&
+        partial["Unreadable/Held.jpg"].Id == before["Unreadable/Held.jpg"].Id,
+        "partial source scan preserves prior availability under the failed subtree");
+
+    var offlinePath = original + "-offline";
+    Directory.Move(original, offlinePath);
+    catalog.Rescan(id, null);
+    var offline = catalog.Read().Sources[id];
+    try
+    {
+        await catalog.PreviewReconnectAsync(offline, occupied, CancellationToken.None);
+        throw new Exception("accepted a root registered to a different source");
+    }
+    catch (InvalidOperationException) { }
+
+    var reconnect = await catalog.PreviewReconnectAsync(offline, replacement, CancellationToken.None);
+    Check(reconnect.MatchingCount == 1 && reconnect.MissingPaths.SequenceEqual(["Album/Missing.jpg", "Unreadable/Held.jpg"]) &&
+        catalog.Read().Sources[id] == offline, "preview shows missing paths without updating the source");
+    await catalog.ReconnectAsync(reconnect, CancellationToken.None);
+    var reconnected = catalog.Read();
+    var source = reconnected.Sources[id];
+    Check(source is { Name: "原始媒体", Available: true } && source.Path == replacement && source.Layout == Layout.Creator &&
+        reconnected.Media.Single(item => item.Id == before["Album/Keep.jpg"].Id).Present &&
+        reconnected.AlbumMembers[collection].Select(item => item.Id).SequenceEqual(
+            [before["Album/Missing.jpg"].Id, before["Album/Keep.jpg"].Id]) &&
+        catalog.ReadSourceAlbumOrganization(organized).Favorite,
+        "reattach keeps the source identity, matching IDs, collection order, and source album organization");
+
+    var locked = Directory.CreateDirectory(Path.Combine(replacement, "Unreadable"));
+    using var identity = WindowsIdentity.GetCurrent();
+    var restricted = locked.GetAccessControl();
+    var denyListing = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+    restricted.AddAccessRule(denyListing);
+    locked.SetAccessControl(restricted);
+    try
+    {
+        await catalog.PreviewCleanupAsync(source, CancellationToken.None);
+        throw new Exception("offered cleanup after a partial source scan");
+    }
+    catch (IOException) { }
+    finally
+    {
+        restricted.RemoveAccessRuleSpecific(denyListing);
+        locked.SetAccessControl(restricted);
+    }
+
+    var plan = await catalog.PreviewCleanupAsync(source, CancellationToken.None);
+    Check(plan.Paths.SequenceEqual(reconnect.MissingPaths) && plan.CollectionReferences == 1 && plan.CoverReferences == 1,
+        "cleanup reports the exact source paths and affected references");
+    AddFile(replacement, "Album/Missing.jpg");
+    try
+    {
+        await catalog.CleanMissingAsync(plan, CancellationToken.None);
+        throw new Exception("cleaned an index entry whose source file reappeared");
+    }
+    catch (SourceMaintenanceChangedException) { }
+
+    var cleaned = await catalog.PreviewCleanupAsync(source, CancellationToken.None);
+    Check(cleaned.Paths.SequenceEqual(["Unreadable/Held.jpg"]), "reappearance prevents a path from being cleaned");
+    await catalog.CleanMissingAsync(cleaned, CancellationToken.None);
+    Check(!catalog.Read().Media.Any(item => item.Id == before["Unreadable/Held.jpg"].Id) &&
+        catalog.Read().AlbumMembers[collection].Count == 2 && File.Exists(Path.Combine(offlinePath, "Unreadable", "Held.jpg")) &&
+        File.Exists(Path.Combine(replacement, "Album", "Missing.jpg")), "cleanup only removes confirmed missing index records");
+
+    File.Delete(Path.Combine(replacement, "Album", "Missing.jpg"));
+    await catalog.CleanMissingAsync(await catalog.PreviewCleanupAsync(source, CancellationToken.None), CancellationToken.None);
+    Check(catalog.Read().AlbumMembers[collection].Single().Id == before["Album/Keep.jpg"].Id &&
+        catalog.ReadSourceAlbumOrganization(organized).ConfiguredCoverIds.Count == 0 &&
+        File.Exists(Path.Combine(offlinePath, "Album", "Missing.jpg")), "cleanup removes only the listed collection and cover references");
+}
+
+static async Task CheckVideoWorkCleanup(string root)
+{
+    var directory = Path.Combine(root, "maintenance-video-works");
+    const string coverOnly = "Maker/Cover only/";
+    const string replacement = "Maker/Replacement/";
+    const string originalPhoto = "附加写真集/图册/原照.jpg";
+    const string cover = "附加写真集/图册/封面.jpg";
+    const string newPhoto = "附加写真集/图册/新照.jpg";
+    foreach (var work in new[] { coverOnly, replacement })
+    {
+        AddFile(directory, work + "视频/影片.mp4");
+        AddFile(directory, work + cover);
+        AddFile(directory, work + originalPhoto);
+    }
+    using var catalog = new Catalog(Path.Combine(root, "maintenance-video-works-index"));
+    var id = catalog.Import(directory, Layout.MultiCreator, MediaFiles.Scan(directory, Layout.MultiCreator));
+    var before = catalog.Read();
+    Check(before.VideoWorks.Count == 2, "cleanup fixture starts with two works with photos");
+    var coverOnlyWork = before.VideoWorks.Single(work => work.RelativePath == coverOnly.TrimEnd('/'));
+    var replacementWork = before.VideoWorks.Single(work => work.RelativePath == replacement.TrimEnd('/'));
+
+    foreach (var work in new[] { coverOnly, replacement })
+        File.Delete(Path.Combine(directory, work + originalPhoto));
+    AddFile(directory, replacement + newPhoto);
+    var plan = await catalog.PreviewCleanupAsync(before.Sources[id], CancellationToken.None);
+    Check(plan.Paths.Count == 2 && plan.Paths.All(path => path.EndsWith(originalPhoto, StringComparison.Ordinal)),
+        "only entries for the physically missing photos are scheduled for deletion");
+    Check(plan.VideoWorkReferences == 3, "cleanup counts the removed cover relationship of the work that loses its last photo");
+    await catalog.CleanMissingAsync(plan, CancellationToken.None);
+
+    var after = catalog.Read();
+    var remaining = after.VideoWorks.Single();
+    Check(remaining.Video.Id == replacementWork.Video.Id && remaining.PhotoSets.Single().Photos.Single().RelativePath == replacement + newPhoto &&
+        after.Media.Any(item => item.Id == coverOnlyWork.Video.Id) && File.Exists(Path.Combine(directory, coverOnly + cover)),
+        "cleanup reclassifies the cover-only work and indexes the replacement photo without deleting the former work's video or cover");
+    var backup = Path.Combine(root, "maintenance-video-works-backup.ipreview-library.json");
+    catalog.ExportPortableLibrary(backup);
+    Check(PortableLibrary.Read(backup).Tables("video_works").Count() == 1, "cleanup produces a readable portable backup");
+}
+
+static void CheckPartialVideoWorkRescan(string root)
+{
+    var directory = Path.Combine(root, "partial-video-works");
+    const string protectedWork = "Maker/Protected";
+    const string changedWork = "Makery/Changed";
+    const string removedWork = "Makery/Removed";
+    const string newWork = "Makery/New";
+    const string original = "/附加写真集/图册/原照.jpg";
+    const string replacement = "/附加写真集/图册/替换.jpg";
+    foreach (var work in new[] { protectedWork, changedWork, removedWork })
+    {
+        AddFile(directory, work + "/视频/影片.mp4");
+        AddFile(directory, work + original);
+    }
+    using var catalog = new Catalog(Path.Combine(root, "partial-video-works-index"));
+    var id = catalog.Import(directory, Layout.MultiCreator, MediaFiles.Scan(directory, Layout.MultiCreator));
+    var before = catalog.Read().VideoWorks.ToDictionary(work => work.RelativePath);
+    Check(before.Count == 3, "partial scan fixture starts with three recognized works");
+
+    File.Delete(Path.Combine(directory, changedWork + original));
+    File.Delete(Path.Combine(directory, removedWork + original));
+    AddFile(directory, changedWork + replacement);
+    AddFile(directory, newWork + "/视频/影片.mp4");
+    AddFile(directory, newWork + original);
+
+    var readable = MediaFiles.Scan(directory, Layout.MultiCreator)
+        .Where(item => !item.RelativePath.StartsWith(protectedWork + "/", StringComparison.Ordinal)).ToList();
+    foreach (var failure in new[] { "Maker", protectedWork, protectedWork + "/附加写真集/图册" })
+    {
+        catalog.Rescan(id, readable, issues: [new(failure, "fixture access denied")]);
+        var indexed = catalog.Read().VideoWorks.ToDictionary(work => work.RelativePath);
+        var held = indexed[protectedWork];
+        Check(held.Video == before[protectedWork].Video &&
+            held.PhotoSets.Single().Photos.SequenceEqual(before[protectedWork].PhotoSets.Single().Photos),
+            "an ancestor, exact, or descendant scan issue preserves the work and its indexed photos");
+        Check(indexed[changedWork].Video.Id == before[changedWork].Video.Id &&
+            indexed[changedWork].PhotoSets.Single().Photos.Single().RelativePath == changedWork + replacement &&
+            indexed[newWork].PhotoSets.Single().Photos.Single().RelativePath == newWork + original &&
+            !indexed.ContainsKey(removedWork), "a partial scan updates only independently readable work roots");
+    }
+
+    File.Delete(Path.Combine(directory, protectedWork + original));
+    AddFile(directory, protectedWork + replacement);
+    catalog.Rescan(id, MediaFiles.Scan(directory, Layout.MultiCreator));
+    var confirmed = catalog.Read().VideoWorks.Single(work => work.RelativePath == protectedWork);
+    Check(confirmed.PhotoSets.Single().Photos.Single().RelativePath == protectedWork + replacement,
+        "a complete scan refreshes the formerly protected work");
 }
 
 static void AddFile(string folder, string relative)
@@ -999,6 +1190,7 @@ static void CheckSourceRename(string work)
         secondId = indexed.Single(item => item.FileName == "second.png").Id;
         albumId = catalog.CreateAlbum("物理重命名检查", coverId);
         catalog.AddToAlbum(albumId, secondId);
+        catalog.CreateAlbum("保留失联引用", indexed.Single(item => item.FileName == "used.jpg").Id);
         using (var organization = new Sqlite(indexPath))
         {
             organization.Execute("""
@@ -1129,6 +1321,56 @@ static void CheckSourceRename(string work)
         Check(File.Exists(Path.Combine(sourcePath, oldPath)) && File.Exists(Path.Combine(sourcePath, newPath)) &&
               catalog.Read().Media.Single(item => item.Id == secondId).RelativePath == newPath,
             "ambiguous recovery preserves both originals and the existing index");
+    }
+}
+
+static void CheckUnreferencedRenameDestination(string work)
+{
+    var sourcePath = Path.Combine(work, "reclaimable-rename-source");
+    foreach (var name in new[] { "1.mp3", "1.mp4", "2.mp3", "recovery.mp3" })
+        AddFile(sourcePath, name);
+    var data = Path.Combine(work, "reclaimable-rename-catalog");
+    var index = Catalog.GetCatalogPath(data);
+    using (var catalog = new Catalog(data))
+    {
+        var sourceId = catalog.Import(sourcePath, Layout.Flat, MediaFiles.Scan(sourcePath, Layout.Flat));
+        var original = catalog.Read().Media;
+        var track = original.Single(item => item.FileName == "2.mp3");
+        var stale = original.Single(item => item.FileName == "1.mp3");
+        var recovery = original.Single(item => item.FileName == "recovery.mp3");
+        var album = catalog.CreateAlbum("原引用", track.Id);
+        var target = Path.Combine(sourcePath, "1.mp3");
+        File.Move(target, Path.Combine(work, "held-rename-audio.mp3"));
+        File.Move(Path.Combine(sourcePath, "recovery.mp3"), Path.Combine(work, "held-rename-recovery.mp3"));
+        catalog.Rescan(sourceId, MediaFiles.Scan(sourcePath, Layout.Flat));
+        File.WriteAllText(target, "physical occupant");
+        try
+        {
+            catalog.RenameSourceItem(sourceId, "2.mp3", "1", false, track.Id);
+            throw new InvalidOperationException("An on-disk destination must not be reclaimed.");
+        }
+        catch (IOException error)
+        {
+            Check(error.Message.Contains("目录中已经存在同名项目"), "physical and index collisions have different warnings");
+        }
+        Check(File.ReadAllText(target) == "physical occupant", "disk collision preserves the occupant");
+        File.Move(target, Path.Combine(work, "physical-rename-occupant.mp3"));
+
+        Check(catalog.RenameSourceItem(sourceId, "2.mp3", "1", false, track.Id) == "1.mp3",
+            "a missing unreferenced exact destination can be reused beside a different extension");
+        var renamed = catalog.Read();
+        Check(renamed.Media.Any(item => item.Id == track.Id && item.FileName == "1.mp3" && item.Available) &&
+            renamed.Media.Any(item => item.FileName == "1.mp4" && item.Available) &&
+            renamed.Media.All(item => item.Id != stale.Id) && renamed.AlbumMembers[album].Single().Id == track.Id,
+            "reuse preserves the renamed identity and collection and releases only the stale index row");
+
+        WriteRenameIntent(index, sourceId, "1.mp3", "recovery.mp3", SourceRename.Identity(track.Source, "1.mp3", isDirectory: false));
+        File.Move(target, Path.Combine(sourcePath, "recovery.mp3"));
+        using var reopened = new Catalog(data);
+        var recovered = reopened.Read();
+        Check(!reopened.HasPendingRename(sourceId) && recovered.Media.All(item => item.Id != recovery.Id) &&
+            recovered.AlbumMembers[album].Single().Id == track.Id && recovered.AlbumMembers[album].Single().FileName == "recovery.mp3",
+            "rename recovery also reclaims an unreferenced stale destination in its index update");
     }
 }
 

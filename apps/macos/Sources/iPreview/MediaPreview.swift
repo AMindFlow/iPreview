@@ -134,7 +134,6 @@ struct MediaPreview: View {
     @ViewState private var closingThumbnail: PreviewThumbnail?
     @ViewState private var video = VideoPlayback()
     @ViewState private var videoLocked = false
-    @ViewState private var timelineKeyboardFocus = false
     @ViewState private var comic = false
     @ViewState private var coverSingle = true
     @ViewState private var comicTurnTarget: Int64?
@@ -142,14 +141,16 @@ struct MediaPreview: View {
     @ViewState private var slideState = ImageSlideState.stopped
     @ViewState private var slideInterval = 2.0
     @ViewState private var resolvedImage: Int64?
+    @ViewState private var displayedPhotoAspect: CGFloat?
     @ViewState private var resolvedLeftPage: Int64?
     @ViewState private var resolvedRightPage: Int64?
     @FocusState private var focus: Focus?
 
-    private enum Focus: Hashable { case canvas, timeline }
+    private enum Focus: Hashable { case canvas }
     private static let keypadEnter = KeyEquivalent("\u{3}")
+    private static let backTab = KeyEquivalent("\u{19}")
     private static let previewKeys: Set<KeyEquivalent> = [
-        .escape, .space, .return, keypadEnter, .tab, .leftArrow, .rightArrow, .upArrow, .downArrow,
+        .escape, .space, .return, keypadEnter, .tab, backTab, .leftArrow, .rightArrow, .upArrow, .downArrow,
     ]
 
     private var media: Media { session.media }
@@ -246,6 +247,15 @@ struct MediaPreview: View {
             let showChrome = expanded && !session.hidesImageControls
             let source = reduceMotion ? nil : origin
             let displayedThumbnail = thumbnail(media.id)
+            let photoAspect = displayedThumbnail?.aspectRatio ?? displayedPhotoAspect
+            let photoLayout: PreviewPhotoLayout? = if spread == nil, media.kind == .image, let photoAspect {
+                PreviewPhotoLayout(viewport: size, photo: previewMediaBounds(in: destination, aspectRatio: photoAspect),
+                                   left: neighbor(toward: .leftArrow) != nil, right: neighbor(toward: .rightArrow) != nil,
+                                   top: neighbor(toward: .upArrow) != nil, bottom: neighbor(toward: .downArrow) != nil)
+            } else {
+                nil
+            }
+            let stageAspect = photoLayout == nil ? displayedThumbnail?.aspectRatio : photoAspect
             ZStack {
                 Color.clear
                     .contentShape(Rectangle())
@@ -257,11 +267,12 @@ struct MediaPreview: View {
                     .opacity(expanded ? 1 : 0)
                     .allowsHitTesting(false)
                 if spread == nil {
-                    neighbors(in: size)
+                    neighbors(in: size, layout: photoLayout)
                         .opacity(expanded ? 1 : 0)
                 }
-                PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source, destination: destination,
-                             aspectRatio: spread == nil ? displayedThumbnail?.aspectRatio : nil) {
+                PreviewStage(progress: expanded || reduceMotion ? 1 : 0, source: source,
+                             destination: photoLayout?.photo ?? destination,
+                             aspectRatio: spread == nil ? stageAspect : nil) {
                     if let spread, let target = comicTarget(startingAt: session.index) {
                         ComicPhotoSpread(target: target,
                                          previous: spread.previous.flatMap(comicTarget(startingAt:)),
@@ -378,7 +389,6 @@ struct MediaPreview: View {
         .task(id: media.id) {
             guard session.closingSelection == nil else { return }
             videoLocked = false
-            timelineKeyboardFocus = false
             if media.kind != .image {
                 slideState = .stopped
                 comic = false
@@ -442,21 +452,13 @@ struct MediaPreview: View {
                 guard focus == .canvas else { return .ignored }
                 if press.phase == .down { session.dismiss() }
             }
-        case .tab:
+        case .tab, Self.backTab:
             if media.kind == .image { return .ignored }
-            guard video.message == nil, video.duration > 0 else { return .handled }
-            if press.phase == .down {
-                focus = focus == .timeline ? .canvas : .timeline
-                timelineKeyboardFocus = focus == .timeline
-            }
+            if press.phase == .down { focus = .canvas }
         default:
             if videoLocked {
                 if press.key == .leftArrow { video.seek(video.elapsed - 15) }
                 if press.key == .rightArrow { video.seek(video.elapsed + 15) }
-            } else if focus == .timeline {
-                timelineKeyboardFocus = true
-                let backward = press.key == .leftArrow || press.key == .downArrow
-                video.seek(video.elapsed + (backward ? -0.25 : 0.25))
             } else if let destination = neighbor(toward: press.key) {
                 move(to: destination)
             }
@@ -490,7 +492,8 @@ struct MediaPreview: View {
                     }
             }
         } else if media.kind == .image {
-            PhotoCanvas(media: media, poster: poster, onResolved: { resolvedImage = $0 })
+            PhotoCanvas(media: media, poster: poster, onResolved: { resolvedImage = $0 },
+                        onAspectChange: { displayedPhotoAspect = $0 })
         }
     }
 
@@ -552,32 +555,36 @@ struct MediaPreview: View {
         session.index = index
     }
 
-    @ViewBuilder
-    private func neighbors(in size: CGSize) -> some View {
-        ZStack {
-            neighborThumbnail(toward: .leftArrow, width: size.width * 0.27, height: size.height * 0.54)
-                .offset(x: -size.width * 0.43)
-            neighborThumbnail(toward: .rightArrow, width: size.width * 0.27, height: size.height * 0.54)
-                .offset(x: size.width * 0.43)
-            neighborThumbnail(toward: .upArrow, width: size.width * 0.54, height: size.height * 0.22)
-                .offset(y: -size.height * 0.43)
-            neighborThumbnail(toward: .downArrow, width: size.width * 0.54, height: size.height * 0.22)
-                .offset(y: size.height * 0.43)
+    private func neighbors(in size: CGSize, layout: PreviewPhotoLayout?) -> some View {
+        let side = CGSize(width: size.width * 0.27, height: size.height * 0.54)
+        let edge = CGSize(width: size.width * 0.54, height: size.height * 0.22)
+        let fit = layout != nil
+        return ZStack {
+            neighborThumbnail(toward: .leftArrow, size: layout?.left.size ?? side, fit: fit)
+                .position(x: layout?.left.midX ?? size.width * 0.07, y: layout?.left.midY ?? size.height / 2)
+            neighborThumbnail(toward: .rightArrow, size: layout?.right.size ?? side, fit: fit)
+                .position(x: layout?.right.midX ?? size.width * 0.93, y: layout?.right.midY ?? size.height / 2)
+            neighborThumbnail(toward: .upArrow, size: layout?.top.size ?? edge, fit: fit)
+                .position(x: layout?.top.midX ?? size.width / 2, y: layout?.top.midY ?? size.height * 0.07)
+            neighborThumbnail(toward: .downArrow, size: layout?.bottom.size ?? edge, fit: fit)
+                .position(x: layout?.bottom.midX ?? size.width / 2, y: layout?.bottom.midY ?? size.height * 0.93)
         }
         .frame(width: size.width, height: size.height)
         .opacity(0.31)
-        .blur(radius: 7)
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
     @ViewBuilder
-    private func neighborThumbnail(toward key: KeyEquivalent, width: CGFloat, height: CGFloat) -> some View {
+    private func neighborThumbnail(toward key: KeyEquivalent, size: CGSize, fit: Bool) -> some View {
         if let position = neighbor(toward: key) {
-            MediaThumbnail(media: session.items[position])
-                .frame(width: width, height: height)
-                .clipShape(.rect(cornerRadius: 12))
+            let neighbor = session.items[position]
+            PreviewNeighborThumbnail(media: neighbor, poster: thumbnail(neighbor.id)?.image, fit: fit)
+                .frame(width: size.width, height: size.height)
+                .clipShape(.rect(cornerRadius: fit ? 0 : 12))
+                .blur(radius: 7)
+                .opacity(size.width > 0 && size.height > 0 ? 1 : 0)
         }
     }
 
@@ -598,9 +605,8 @@ struct MediaPreview: View {
 
             skipButton(seconds: 15, icon: "goforward.15", label: "前进 15 秒")
 
-            VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 12,
-                          showsKeyboardFocus: $timelineKeyboardFocus,
-                          keys: Self.previewKeys, handleKey: handleKey)
+            VideoTimeline(video: video, focus: $focus, control: .canvas, spacing: 12,
+                          showsKeyboardFocus: .constant(false), allowsKeyboardFocus: false)
                 .id(media.id)
 
             Button(action: toggleVideoLock) {
@@ -633,6 +639,46 @@ struct MediaPreview: View {
         .disabled(video.duration <= 0)
         .accessibilityLabel(label)
         .help(label)
+    }
+}
+
+private struct PreviewNeighborThumbnail: View {
+    private struct Load: Equatable {
+        let media: Media
+        let poster: CGImage?
+    }
+
+    let media: Media
+    let poster: CGImage?
+    var fit = false
+    @ViewState private var displayedImage: CGImage?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let image = poster ?? displayedImage {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: fit ? .fit : .fill)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        }
+        .task(id: Load(media: media, poster: poster)) {
+            guard !Task.isCancelled else { return }
+            if let poster {
+                displayedImage = poster
+                return
+            }
+            let load = Task.detached(priority: .utility) { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                return await MediaImages.thumbnail(for: media)
+            }
+            let image = await withTaskCancellationHandler {
+                await load.value
+            } onCancel: {
+                load.cancel()
+            }
+            if !Task.isCancelled { displayedImage = image }
+        }
     }
 }
 
@@ -819,6 +865,98 @@ struct PreviewWindowChrome: NSViewRepresentable {
     }
 }
 
+private struct PreviewPhotoLayout {
+    let photo: CGRect
+    let left: CGRect
+    let right: CGRect
+    let top: CGRect
+    let bottom: CGRect
+
+    init(viewport: CGSize, photo original: CGRect, left: Bool, right: Bool, top: Bool, bottom: Bool) {
+        let gap: CGFloat = 8
+        let outerPadding: CGFloat = 4
+        let minimumPhotoScale: CGFloat = 0.80
+        let baselineGrowth: CGFloat = 1.35
+        let growth: CGFloat = 2.25
+        let halfWidth = original.width / 2
+        let halfHeight = original.height / 2
+        let crossHeight = 2 * min(original.midY, viewport.height - original.midY) - 2 * outerPadding
+        let crossWidth = 2 * min(original.midX, viewport.width - original.midX) - 2 * outerPadding
+        // Reconstruct the fitted neighbor boxes of the accepted size baseline.
+        let sideDepth = min(140, viewport.width * 0.18) * 0.68
+        let edgeDepth = min(110, viewport.height * 0.18) * 0.68
+        let sides: [(present: Bool, space: CGFloat, halfPhoto: CGFloat, legacyDepth: CGFloat, horizontal: Bool)] = [
+            (left, original.midX, halfWidth, sideDepth, true),
+            (right, viewport.width - original.midX, halfWidth, sideDepth, true),
+            (top, original.midY, halfHeight, edgeDepth, false),
+            (bottom, viewport.height - original.midY, halfHeight, edgeDepth, false),
+        ]
+        let availableDepths = sides.map { $0.space - $0.halfPhoto * minimumPhotoScale - gap - outerPadding }
+
+        func primaryScale(for depths: [CGFloat]) -> CGFloat {
+            zip(sides, depths).reduce(1) { scale, item in
+                let (side, depth) = item
+                guard depth > 0 else { return scale }
+                return min(scale, (side.space - gap - outerPadding - depth) / side.halfPhoto)
+            }
+        }
+
+        let baselineDepths = zip(sides, availableDepths).map { side, available -> CGFloat in
+            guard side.present else { return 0 }
+            let exposed = min(side.legacyDepth, max(0, side.space - side.halfPhoto))
+            let depth = min(baselineGrowth * exposed, available, side.halfPhoto)
+            return depth >= 12 ? depth : 0
+        }
+        let baselineScale = primaryScale(for: baselineDepths)
+        let baselineSideHeight = min(baselineGrowth * min(280, original.height * 0.62), original.height * baselineScale)
+        let baselineEdgeWidth = min(baselineGrowth * min(280, original.width * 0.62), original.width * baselineScale)
+
+        let proposed = sides.indices.map { index -> (depth: CGFloat, cross: CGFloat) in
+            let depth = baselineDepths[index] * growth
+            let cross = (sides[index].horizontal ? baselineSideHeight : baselineEdgeWidth) * growth
+            guard depth > 0, cross > 0 else { return (0, 0) }
+            let crossLimit = sides[index].horizontal ? crossHeight : crossWidth
+            let scale = max(0, min(1, availableDepths[index] / depth, crossLimit / cross))
+            return (depth * scale, cross * scale)
+        }
+        let proposedScale = primaryScale(for: proposed.map(\.depth))
+        let photoArea = original.width * original.height * proposedScale * proposedScale
+        let hasSideNeighbors = proposed[0].depth > 0 || proposed[1].depth > 0
+        let hasVerticalNeighbors = proposed[2].depth > 0 || proposed[3].depth > 0
+        let fitted = sides.indices.map { index -> (depth: CGFloat, cross: CGFloat) in
+            let (depth, cross) = proposed[index]
+            guard depth > 0 else { return (0, 0) }
+            let horizontal = sides[index].horizontal
+            let hasPerpendicularNeighbor = horizontal ? hasVerticalNeighbors : hasSideNeighbors
+            let photoCross = horizontal ? original.height : original.width
+            let crossScale = hasPerpendicularNeighbor ? photoCross * proposedScale / cross : 1
+            let scale = min(1, crossScale, sqrt(0.9 * photoArea / (depth * cross)))
+            return depth * scale >= 12 ? (depth * scale, cross * scale) : (0, 0)
+        }
+
+        let scale = primaryScale(for: fitted.map(\.depth))
+        let image = original.insetBy(dx: halfWidth * (1 - scale), dy: halfHeight * (1 - scale))
+        photo = image
+        let (l, r, t, b) = (fitted[0], fitted[1], fitted[2], fitted[3])
+        self.left = l.depth == 0 ? .zero : CGRect(x: image.minX - gap - l.depth, y: image.midY - l.cross / 2,
+                                                 width: l.depth, height: l.cross)
+        self.right = r.depth == 0 ? .zero : CGRect(x: image.maxX + gap, y: image.midY - r.cross / 2,
+                                                  width: r.depth, height: r.cross)
+        self.top = t.depth == 0 ? .zero : CGRect(x: image.midX - t.cross / 2, y: image.minY - gap - t.depth,
+                                                width: t.cross, height: t.depth)
+        self.bottom = b.depth == 0 ? .zero : CGRect(x: image.midX - b.cross / 2, y: image.maxY + gap,
+                                                   width: b.cross, height: b.depth)
+    }
+}
+
+private func previewMediaBounds(in bounds: CGRect, aspectRatio: CGFloat?, fill: Bool = false) -> CGRect {
+    guard let aspectRatio else { return bounds }
+    let widthLimitedHeight = bounds.width / aspectRatio
+    let height = fill ? max(bounds.height, widthLimitedHeight) : min(bounds.height, widthLimitedHeight)
+    return bounds.insetBy(dx: (bounds.width - height * aspectRatio) / 2,
+                          dy: (bounds.height - height) / 2)
+}
+
 private struct PreviewStage<Content: View>: View, Animatable {
     nonisolated var progress: CGFloat
     let source: PreviewThumbnail?
@@ -832,10 +970,11 @@ private struct PreviewStage<Content: View>: View, Animatable {
     }
 
     var body: some View {
-        let fitted = mediaBounds(in: destination, fill: false)
+        let fitted = previewMediaBounds(in: destination, aspectRatio: aspectRatio)
         let fallback = fitted.insetBy(dx: fitted.width * 0.10, dy: fitted.height * 0.10)
         let clip = interpolate(from: source?.visibleBounds ?? fallback, to: fitted)
-        let media = interpolate(from: mediaBounds(in: source?.bounds ?? fallback, fill: true), to: fitted)
+        let media = interpolate(from: previewMediaBounds(in: source?.bounds ?? fallback,
+                                                         aspectRatio: aspectRatio, fill: true), to: fitted)
         let radius = interpolate(from: source?.cornerRadius ?? 12, to: 12)
 
         content()
@@ -844,14 +983,6 @@ private struct PreviewStage<Content: View>: View, Animatable {
             .frame(width: clip.width, height: clip.height)
             .clipShape(.rect(cornerRadius: radius))
             .position(x: clip.midX, y: clip.midY)
-    }
-
-    private func mediaBounds(in bounds: CGRect, fill: Bool) -> CGRect {
-        guard let aspectRatio else { return bounds }
-        let widthLimitedHeight = bounds.width / aspectRatio
-        let height = fill ? max(bounds.height, widthLimitedHeight) : min(bounds.height, widthLimitedHeight)
-        return bounds.insetBy(dx: (bounds.width - height * aspectRatio) / 2,
-                              dy: (bounds.height - height) / 2)
     }
 
     private func interpolate(from start: CGRect, to end: CGRect) -> CGRect {

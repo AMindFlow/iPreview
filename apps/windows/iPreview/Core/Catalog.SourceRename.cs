@@ -58,8 +58,8 @@ internal sealed partial class Catalog
                     if (!StringComparer.OrdinalIgnoreCase.Equals(registeredPath, source.Path))
                         throw new IOException("媒体源路径已改变。");
                     EnsureSeparateRoots(source, pending);
-                    ValidateRenameProjection(pending, expectedMediaId);
                     EnsureRenameLocation(source, oldPath, newPath);
+                    var staleDestination = ValidateRenameProjection(pending, expectedMediaId);
                     SourceRename.AssertPath(target, source, oldPath, isDirectory);
                     SourceRename.Move(target, parent, SourceRename.SplitPath(newPath).Leaf);
                     moved = true;
@@ -67,7 +67,7 @@ internal sealed partial class Catalog
                     if (location != (false, true, false))
                         throw new IOException("磁盘未保留请求的新名称。");
                     SourceRename.AssertPath(target, source, newPath, isDirectory);
-                    UpdateRenamedPaths(pending);
+                    UpdateRenamedPaths(pending, staleDestination);
                     ClearPendingRename();
                 });
             }
@@ -103,13 +103,14 @@ internal sealed partial class Catalog
             throw new IOException("目录中已经存在同名项目。");
     }
 
-    private void ValidateRenameProjection(PendingRename pending, long? expectedMediaId = null)
+    private long? ValidateRenameProjection(PendingRename pending, long? expectedMediaId = null)
     {
         var items = database.Query("SELECT id, relative_path, available FROM media WHERE source_id = ?;",
             row => (Id: row.Number(0), Path: row.Text(1), Present: row.Number(2) != 0), pending.Source);
         var memberPrefix = pending.Before + "/";
         var targetPrefix = pending.After + "/";
         var hasPresentMember = false;
+        long? staleDestination = null;
         foreach (var (id, path, present) in items)
         {
             var belongs = pending.Directory ? path.StartsWith(memberPrefix, StringComparison.Ordinal) : path == pending.Before;
@@ -117,14 +118,29 @@ internal sealed partial class Catalog
                 hasPresentMember |= present && (expectedMediaId is null || expectedMediaId == id);
             else if (StringComparer.OrdinalIgnoreCase.Equals(path, pending.After) ||
                      path.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("新名称与媒体库中的已有路径冲突。");
+            {
+                if (pending.Directory || path != pending.After || present || !HasNoRenameReferences(id))
+                    throw new IOException("目标名称仍由媒体库中的记录占用。");
+                staleDestination = id;
+            }
         }
         if (!hasPresentMember)
             throw new IOException("所选项目已不在活动索引中。");
+        return staleDestination;
     }
 
-    private void UpdateRenamedPaths(PendingRename pending)
+    private bool HasNoRenameReferences(long mediaId) => database.Query("""
+        SELECT 1 FROM album_media WHERE media_id = ?1
+        UNION ALL SELECT 1 FROM source_album_cover_media WHERE media_id = ?1
+        UNION ALL SELECT 1 FROM video_works WHERE video_id = ?1
+        UNION ALL SELECT 1 FROM video_work_images WHERE media_id = ?1
+        LIMIT 1;
+        """, _ => true, mediaId).Count == 0;
+
+    private void UpdateRenamedPaths(PendingRename pending, long? staleDestination)
     {
+        if (staleDestination is long id)
+            database.Execute("DELETE FROM media WHERE id = ?;", id);
         if (pending.Directory)
         {
             database.Execute("""
@@ -200,8 +216,8 @@ internal sealed partial class Catalog
                          SourceRename.Identity(source, pending.After, pending.Directory) == pending.Identity)
                 {
                     EnsureSeparateRoots(source, pending);
-                    ValidateRenameProjection(pending);
-                    UpdateRenamedPaths(pending);
+                    var staleDestination = ValidateRenameProjection(pending);
+                    UpdateRenamedPaths(pending, staleDestination);
                     ClearPendingRename();
                 }
                 else
