@@ -316,8 +316,7 @@ final class LibraryModel {
                     scanSummaries.removeValue(forKey: source.id)
                     invalidateArtwork = true
                 }
-                publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
-                if invalidateArtwork { revision += 1 }
+                try await publishIncrementalSnapshot(catalog, invalidateArtwork: invalidateArtwork)
             } catch SourceRenameError.staleScan {
                 do { try await refresh(catalog, rebuildSearch: true) }
                 catch { self.error = error.localizedDescription }
@@ -447,7 +446,7 @@ final class LibraryModel {
         _ = try await catalog.trashMedia(target)
         recordSourceEcho(target.media, at: target.url, file: .missing)
         canUndoSourceOperation = true
-        publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
+        try await publishIncrementalSnapshot(catalog)
         return true
     }
 
@@ -462,8 +461,7 @@ final class LibraryModel {
             if case .directory = undone {
                 try await refresh(catalog, rebuildSearch: true)
             } else {
-                publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
-                if receipt.file == nil { revision += 1 }
+                try await publishIncrementalSnapshot(catalog, invalidateArtwork: receipt.file == nil)
             }
             return undone
         } ?? nil
@@ -606,6 +604,16 @@ final class LibraryModel {
         cachedScope = nil
         sourceAlbumIndex = albumIndex
         publishSnapshot(loaded, rebuildSearch: rebuildSearch)
+    }
+
+    private func publishIncrementalSnapshot(_ catalog: Catalog, invalidateArtwork: Bool = false) async throws {
+        let loaded = try await catalog.snapshot()
+        if loaded.dataVersion != snapshot.dataVersion {
+            try await refresh(catalog, rebuildSearch: true)
+        } else {
+            if invalidateArtwork { revision += 1 }
+            publishSnapshot(loaded, rebuildSearch: true)
+        }
     }
 
     private func publishSnapshot(_ loaded: LibrarySnapshot, rebuildSearch: Bool) {
