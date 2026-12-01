@@ -459,8 +459,12 @@ final class LibraryModel {
             if let file = receipt.file {
                 recordSourceEcho(file.media, at: file.url, file: file.stamp)
             }
-            publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
-            if receipt.file == nil { revision += 1 }
+            if case .directory = undone {
+                try await refresh(catalog, rebuildSearch: true)
+            } else {
+                publishSnapshot(try await catalog.snapshot(), rebuildSearch: true)
+                if receipt.file == nil { revision += 1 }
+            }
             return undone
         } ?? nil
     }
