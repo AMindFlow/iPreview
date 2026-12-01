@@ -1532,9 +1532,16 @@ struct CatalogChecks {
         }
         let composed = try await catalog.renameSourceItem(sourceID: source.id, path: caseOnly,
                                                          mediaID: original.id, to: "Café")
+        let composedSnapshot = try await catalog.snapshot()
         let decomposedName = "Café".decomposedStringWithCanonicalMapping
         let decomposed = try await catalog.renameSourceItem(sourceID: source.id, path: composed,
                                                            mediaID: original.id, to: decomposedName)
+        let decomposedSnapshot = try await catalog.snapshot()
+        let renamed = try required(decomposedSnapshot.media.first { $0.id == original.id })
+        try verify(composedSnapshot.dataVersion == decomposedSnapshot.dataVersion)
+        try verify(composedSnapshot.media != decomposedSnapshot.media)
+        try verify(renamed.relativePath.utf8.elementsEqual(decomposed.utf8))
+        _ = try await catalog.prepareMediaTrash(renamed)
         let spellings = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Artist/Album").path)
         try verify(spellings.contains { $0.utf8.elementsEqual((decomposedName + ".PNG").utf8) })
         let changedURL = root.appendingPathComponent(decomposed)
