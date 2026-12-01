@@ -92,47 +92,86 @@ public sealed partial class MainWindow
         {
             const double gap = 8;
             const double outerPadding = 4;
-            const double growth = 1.35;
             const double minimumPhotoScale = 0.80;
-            // The baseline placed 32% of each card under the photo before viewport clipping.
-            var sideDepth = Math.Min(140, viewport.Width * 0.18) * 0.68;
-            var edgeDepth = Math.Min(110, viewport.Height * 0.18) * 0.68;
-
-            static double NeighborDepth(bool present, double space, double halfPhoto, double oldDepth)
-            {
-                if (!present)
-                    return 0;
-                var desired = growth * Math.Min(oldDepth, Math.Max(0, space - halfPhoto));
-                var available = space - halfPhoto * minimumPhotoScale - gap - outerPadding;
-                var depth = Math.Min(desired, Math.Min(available, halfPhoto));
-                return depth >= 12 ? depth : 0;
-            }
-
-            static double ScaleLimit(double depth, double space, double halfPhoto) =>
-                depth == 0 ? 1 : (space - gap - outerPadding - depth) / halfPhoto;
-
+            const double baselineGrowth = 1.35;
+            const double growth = 2.25;
             var halfWidth = original.Width / 2;
             var halfHeight = original.Height / 2;
             var centerX = original.X + halfWidth;
             var centerY = original.Y + halfHeight;
-            var rightSpace = viewport.Width - centerX;
-            var bottomSpace = viewport.Height - centerY;
-            var leftDepth = NeighborDepth(left, centerX, halfWidth, sideDepth);
-            var rightDepth = NeighborDepth(right, rightSpace, halfWidth, sideDepth);
-            var topDepth = NeighborDepth(top, centerY, halfHeight, edgeDepth);
-            var bottomDepth = NeighborDepth(bottom, bottomSpace, halfHeight, edgeDepth);
-            var scale = Math.Min(1, Math.Min(
-                Math.Min(ScaleLimit(leftDepth, centerX, halfWidth), ScaleLimit(rightDepth, rightSpace, halfWidth)),
-                Math.Min(ScaleLimit(topDepth, centerY, halfHeight), ScaleLimit(bottomDepth, bottomSpace, halfHeight))));
+            var crossHeight = 2 * Math.Min(centerY, viewport.Height - centerY) - 2 * outerPadding;
+            var crossWidth = 2 * Math.Min(centerX, viewport.Width - centerX) - 2 * outerPadding;
+            // Reconstruct the fitted neighbor boxes of the accepted size baseline.
+            var sideDepth = Math.Min(140, viewport.Width * 0.18) * 0.68;
+            var edgeDepth = Math.Min(110, viewport.Height * 0.18) * 0.68;
+            (bool Present, double Space, double HalfPhoto, double LegacyDepth, bool Horizontal)[] sides =
+            [
+                (left, centerX, halfWidth, sideDepth, true),
+                (right, viewport.Width - centerX, halfWidth, sideDepth, true),
+                (top, centerY, halfHeight, edgeDepth, false),
+                (bottom, viewport.Height - centerY, halfHeight, edgeDepth, false)
+            ];
+            var availableDepths = sides.Select(side => side.Space - side.HalfPhoto * minimumPhotoScale - gap - outerPadding).ToArray();
+
+            double PrimaryScale(IEnumerable<double> depths)
+            {
+                var scale = 1d;
+                foreach (var (side, depth) in sides.Zip(depths))
+                    if (depth > 0)
+                        scale = Math.Min(scale, (side.Space - gap - outerPadding - depth) / side.HalfPhoto);
+                return scale;
+            }
+
+            var baselineDepths = sides.Zip(availableDepths, (side, available) =>
+            {
+                if (!side.Present)
+                    return 0;
+                var exposed = Math.Min(side.LegacyDepth, Math.Max(0, side.Space - side.HalfPhoto));
+                var depth = Math.Min(baselineGrowth * exposed, Math.Min(available, side.HalfPhoto));
+                return depth >= 12 ? depth : 0;
+            }).ToArray();
+            var baselineScale = PrimaryScale(baselineDepths);
+            var baselineSideHeight = Math.Min(baselineGrowth * Math.Min(280, original.Height * 0.62), original.Height * baselineScale);
+            var baselineEdgeWidth = Math.Min(baselineGrowth * Math.Min(280, original.Width * 0.62), original.Width * baselineScale);
+
+            var proposed = new (double Depth, double Cross)[sides.Length];
+            for (var index = 0; index < sides.Length; index++)
+            {
+                var depth = baselineDepths[index] * growth;
+                var cross = (sides[index].Horizontal ? baselineSideHeight : baselineEdgeWidth) * growth;
+                if (depth <= 0 || cross <= 0)
+                    continue;
+                var crossLimit = sides[index].Horizontal ? crossHeight : crossWidth;
+                var sizeScale = Math.Max(0, Math.Min(1, Math.Min(availableDepths[index] / depth, crossLimit / cross)));
+                proposed[index] = (depth * sizeScale, cross * sizeScale);
+            }
+
+            var proposedScale = PrimaryScale(proposed.Select(size => size.Depth));
+            var photoArea = original.Width * original.Height * proposedScale * proposedScale;
+            var hasSideNeighbors = proposed[0].Depth > 0 || proposed[1].Depth > 0;
+            var hasVerticalNeighbors = proposed[2].Depth > 0 || proposed[3].Depth > 0;
+            for (var index = 0; index < sides.Length; index++)
+            {
+                var (depth, cross) = proposed[index];
+                if (depth <= 0)
+                    continue;
+                var horizontal = sides[index].Horizontal;
+                var hasPerpendicularNeighbor = horizontal ? hasVerticalNeighbors : hasSideNeighbors;
+                var photoCross = horizontal ? original.Height : original.Width;
+                var crossScale = hasPerpendicularNeighbor ? photoCross * proposedScale / cross : 1;
+                var sizeScale = Math.Min(1, Math.Min(crossScale, Math.Sqrt(0.9 * photoArea / (depth * cross))));
+                proposed[index] = depth * sizeScale >= 12 ? (depth * sizeScale, cross * sizeScale) : (0, 0);
+            }
+
+            var scale = PrimaryScale(proposed.Select(size => size.Depth));
             var photo = new Rect(centerX - halfWidth * scale, centerY - halfHeight * scale,
                 original.Width * scale, original.Height * scale);
-            var sideHeight = Math.Min(growth * Math.Min(280, original.Height * 0.62), photo.Height);
-            var edgeWidth = Math.Min(growth * Math.Min(280, original.Width * 0.62), photo.Width);
+            var (l, r, t, b) = (proposed[0], proposed[1], proposed[2], proposed[3]);
             return new(photo,
-                leftDepth == 0 ? new() : new(photo.Left - gap - leftDepth, centerY - sideHeight / 2, leftDepth, sideHeight),
-                rightDepth == 0 ? new() : new(photo.Right + gap, centerY - sideHeight / 2, rightDepth, sideHeight),
-                topDepth == 0 ? new() : new(centerX - edgeWidth / 2, photo.Top - gap - topDepth, edgeWidth, topDepth),
-                bottomDepth == 0 ? new() : new(centerX - edgeWidth / 2, photo.Bottom + gap, edgeWidth, bottomDepth));
+                l.Depth == 0 ? new() : new(photo.Left - gap - l.Depth, centerY - l.Cross / 2, l.Depth, l.Cross),
+                r.Depth == 0 ? new() : new(photo.Right + gap, centerY - r.Cross / 2, r.Depth, r.Cross),
+                t.Depth == 0 ? new() : new(centerX - t.Cross / 2, photo.Top - gap - t.Depth, t.Cross, t.Depth),
+                b.Depth == 0 ? new() : new(centerX - b.Cross / 2, photo.Bottom + gap, b.Cross, b.Depth));
         }
     }
 

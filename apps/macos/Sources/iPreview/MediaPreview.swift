@@ -875,49 +875,77 @@ private struct PreviewPhotoLayout {
     init(viewport: CGSize, photo original: CGRect, left: Bool, right: Bool, top: Bool, bottom: Bool) {
         let gap: CGFloat = 8
         let outerPadding: CGFloat = 4
-        let growth: CGFloat = 1.35
         let minimumPhotoScale: CGFloat = 0.80
-        // The baseline placed 32% of each card under the photo before viewport clipping.
-        let sideDepth = min(140, viewport.width * 0.18) * 0.68
-        let edgeDepth = min(110, viewport.height * 0.18) * 0.68
-
-        func neighborDepth(_ present: Bool, space: CGFloat, halfPhoto: CGFloat, oldDepth: CGFloat) -> CGFloat {
-            guard present else { return 0 }
-            let desired = growth * min(oldDepth, max(0, space - halfPhoto))
-            let available = space - halfPhoto * minimumPhotoScale - gap - outerPadding
-            let depth = min(desired, available, halfPhoto)
-            return depth >= 12 ? depth : 0
-        }
-
-        func scaleLimit(_ depth: CGFloat, space: CGFloat, halfPhoto: CGFloat) -> CGFloat {
-            depth == 0 ? 1 : (space - gap - outerPadding - depth) / halfPhoto
-        }
-
+        let baselineGrowth: CGFloat = 1.35
+        let growth: CGFloat = 2.25
         let halfWidth = original.width / 2
         let halfHeight = original.height / 2
-        let leftSpace = original.midX
-        let rightSpace = viewport.width - original.midX
-        let topSpace = original.midY
-        let bottomSpace = viewport.height - original.midY
-        let leftDepth = neighborDepth(left, space: leftSpace, halfPhoto: halfWidth, oldDepth: sideDepth)
-        let rightDepth = neighborDepth(right, space: rightSpace, halfPhoto: halfWidth, oldDepth: sideDepth)
-        let topDepth = neighborDepth(top, space: topSpace, halfPhoto: halfHeight, oldDepth: edgeDepth)
-        let bottomDepth = neighborDepth(bottom, space: bottomSpace, halfPhoto: halfHeight, oldDepth: edgeDepth)
-        let scale = min(1, scaleLimit(leftDepth, space: leftSpace, halfPhoto: halfWidth),
-                        scaleLimit(rightDepth, space: rightSpace, halfPhoto: halfWidth),
-                        scaleLimit(topDepth, space: topSpace, halfPhoto: halfHeight),
-                        scaleLimit(bottomDepth, space: bottomSpace, halfPhoto: halfHeight))
-        photo = original.insetBy(dx: halfWidth * (1 - scale), dy: halfHeight * (1 - scale))
-        let sideHeight = min(growth * min(280, original.height * 0.62), photo.height)
-        let edgeWidth = min(growth * min(280, original.width * 0.62), photo.width)
-        self.left = leftDepth == 0 ? .zero : CGRect(x: photo.minX - gap - leftDepth, y: photo.midY - sideHeight / 2,
-                                                   width: leftDepth, height: sideHeight)
-        self.right = rightDepth == 0 ? .zero : CGRect(x: photo.maxX + gap, y: photo.midY - sideHeight / 2,
-                                                     width: rightDepth, height: sideHeight)
-        self.top = topDepth == 0 ? .zero : CGRect(x: photo.midX - edgeWidth / 2, y: photo.minY - gap - topDepth,
-                                                 width: edgeWidth, height: topDepth)
-        self.bottom = bottomDepth == 0 ? .zero : CGRect(x: photo.midX - edgeWidth / 2, y: photo.maxY + gap,
-                                                       width: edgeWidth, height: bottomDepth)
+        let crossHeight = 2 * min(original.midY, viewport.height - original.midY) - 2 * outerPadding
+        let crossWidth = 2 * min(original.midX, viewport.width - original.midX) - 2 * outerPadding
+        // Reconstruct the fitted neighbor boxes of the accepted size baseline.
+        let sideDepth = min(140, viewport.width * 0.18) * 0.68
+        let edgeDepth = min(110, viewport.height * 0.18) * 0.68
+        let sides: [(present: Bool, space: CGFloat, halfPhoto: CGFloat, legacyDepth: CGFloat, horizontal: Bool)] = [
+            (left, original.midX, halfWidth, sideDepth, true),
+            (right, viewport.width - original.midX, halfWidth, sideDepth, true),
+            (top, original.midY, halfHeight, edgeDepth, false),
+            (bottom, viewport.height - original.midY, halfHeight, edgeDepth, false),
+        ]
+        let availableDepths = sides.map { $0.space - $0.halfPhoto * minimumPhotoScale - gap - outerPadding }
+
+        func primaryScale(for depths: [CGFloat]) -> CGFloat {
+            zip(sides, depths).reduce(1) { scale, item in
+                let (side, depth) = item
+                guard depth > 0 else { return scale }
+                return min(scale, (side.space - gap - outerPadding - depth) / side.halfPhoto)
+            }
+        }
+
+        let baselineDepths = zip(sides, availableDepths).map { side, available -> CGFloat in
+            guard side.present else { return 0 }
+            let exposed = min(side.legacyDepth, max(0, side.space - side.halfPhoto))
+            let depth = min(baselineGrowth * exposed, available, side.halfPhoto)
+            return depth >= 12 ? depth : 0
+        }
+        let baselineScale = primaryScale(for: baselineDepths)
+        let baselineSideHeight = min(baselineGrowth * min(280, original.height * 0.62), original.height * baselineScale)
+        let baselineEdgeWidth = min(baselineGrowth * min(280, original.width * 0.62), original.width * baselineScale)
+
+        let proposed = sides.indices.map { index -> (depth: CGFloat, cross: CGFloat) in
+            let depth = baselineDepths[index] * growth
+            let cross = (sides[index].horizontal ? baselineSideHeight : baselineEdgeWidth) * growth
+            guard depth > 0, cross > 0 else { return (0, 0) }
+            let crossLimit = sides[index].horizontal ? crossHeight : crossWidth
+            let scale = max(0, min(1, availableDepths[index] / depth, crossLimit / cross))
+            return (depth * scale, cross * scale)
+        }
+        let proposedScale = primaryScale(for: proposed.map(\.depth))
+        let photoArea = original.width * original.height * proposedScale * proposedScale
+        let hasSideNeighbors = proposed[0].depth > 0 || proposed[1].depth > 0
+        let hasVerticalNeighbors = proposed[2].depth > 0 || proposed[3].depth > 0
+        let fitted = sides.indices.map { index -> (depth: CGFloat, cross: CGFloat) in
+            let (depth, cross) = proposed[index]
+            guard depth > 0 else { return (0, 0) }
+            let horizontal = sides[index].horizontal
+            let hasPerpendicularNeighbor = horizontal ? hasVerticalNeighbors : hasSideNeighbors
+            let photoCross = horizontal ? original.height : original.width
+            let crossScale = hasPerpendicularNeighbor ? photoCross * proposedScale / cross : 1
+            let scale = min(1, crossScale, sqrt(0.9 * photoArea / (depth * cross)))
+            return depth * scale >= 12 ? (depth * scale, cross * scale) : (0, 0)
+        }
+
+        let scale = primaryScale(for: fitted.map(\.depth))
+        let image = original.insetBy(dx: halfWidth * (1 - scale), dy: halfHeight * (1 - scale))
+        photo = image
+        let (l, r, t, b) = (fitted[0], fitted[1], fitted[2], fitted[3])
+        self.left = l.depth == 0 ? .zero : CGRect(x: image.minX - gap - l.depth, y: image.midY - l.cross / 2,
+                                                 width: l.depth, height: l.cross)
+        self.right = r.depth == 0 ? .zero : CGRect(x: image.maxX + gap, y: image.midY - r.cross / 2,
+                                                  width: r.depth, height: r.cross)
+        self.top = t.depth == 0 ? .zero : CGRect(x: image.midX - t.cross / 2, y: image.minY - gap - t.depth,
+                                                width: t.cross, height: t.depth)
+        self.bottom = b.depth == 0 ? .zero : CGRect(x: image.midX - b.cross / 2, y: image.maxY + gap,
+                                                   width: b.cross, height: b.depth)
     }
 }
 
