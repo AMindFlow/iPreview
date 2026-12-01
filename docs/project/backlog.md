@@ -8,7 +8,7 @@
 | [LIB-006](../specs/official/library.md#lib-006-两种视频作品结构) | 自动获取待确认 | 双端已接入本地作品目录及其随附样张。 | 外部样张提供方和自动获取方式待用户调研后确认。 |
 | [LIB-008](../specs/official/library.md#lib-008-单项连续重命名与系统回收) | 0.4.1 候选核验 | 连续单项重命名和系统回收，见[0.4.1 版本登记](releases/0.4.1.md)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
 | [META-001](../specs/official/metadata.md#独立音频) | 0.4.1 候选核验 | 0.4.0 已提供视频元信息。0.4.1 补齐[独立音频](../specs/official/metadata.md#独立音频)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
-| [META-002](../specs/official/metadata.md#meta-002-修改并写回-mp3-元信息) | 0.4.1 候选核验 | 0.4.1 双端只写 MP3 标题与艺人，提供编辑历史、完整原件备份及两字段回溯。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
+| [META-002](../specs/official/metadata.md#meta-002-修改并写回-mp3-元信息) | 0.4.1 候选核验 | 非 MP3 音频和视频的双端写回留待后续版本，统一由 [#3](https://github.com/AMindFlow/iPreview/issues/3) 追踪。0.4.1 交付 MP3 标题和艺人写回、历史、备份和回溯。 | 后续先确认格式和字段，并逐格式验证原件可恢复、失败保留源文件。0.4.1 见[版本验收](releases/0.4.1.md)。 |
 | [PLAT-001](../specs/spike/platforms.md#plat-001-ios-原生体验) | 待排期 | iOS 原生导入与触屏预览范围。 | 先确认媒体和来源，再独立构建与 iOS 实机验收。 |
 | [PLAT-002](../specs/spike/platforms.md#plat-002-旧版浏览器与局域网工作流) | 待产品与权限决定 | 是否保留浏览器／局域网入口、认证、移动端编辑及边界。 | 当前桌面应用不开放服务；决定后再验收可信／未授权设备。 |
 | [PLAT-003](../specs/spike/platforms.md#plat-003-旧版桌面安装与升级体验) | 部分完成 | 新原生 DMG／EXE 由 PLAT-005 覆盖；旧 Electron/Squirrel 数据发现、兼容升级与自动升级尚未交付。 | 依赖受支持旧版本确认，旧库数据迁移与恢复见 [LIB-005](../specs/official/library.md#lib-005-旧库迁移备份与恢复)。 |

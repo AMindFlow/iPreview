@@ -27,7 +27,7 @@ iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流�
 | ORIG-11 | 各级目录名和文件名模糊搜索 | 已交付，含拼音、首字母和拼写容错：[SRCH-001](../specs/official/search.md#srch-001-目录名与文件名)。 |
 | ORIG-12 | 精确／模糊及文件／目录搜索模式 | 0.1.0 交付精确、模糊与文件、目录筛选。0.2.0 增加创作者、专辑类别标记。0.3.0 增加结果分组、标签过滤与 `#` 联想，保留原有作用域与定位。[分类与标签搜索 PR #78](https://github.com/AMindFlow/iPreview/pull/78) |
 | ORIG-13 | 从媒体提取清晰度、作者等元信息 | 0.4.0 提供[视频元信息读取](../specs/official/metadata.md#meta-001-提取和展示视频文件元信息)，0.4.1 补齐[独立音频元信息查看](../specs/official/metadata.md#独立音频)。 |
-| ORIG-14 | 应用内修改元信息并反映到实际文件 | 0.4.1 实施 MP3 标题与艺人写回、编辑历史和回溯。见 [META-002](../specs/official/metadata.md#meta-002-修改并写回-mp3-元信息)。 |
+| ORIG-14 | 应用内修改元信息并反映到实际文件 | 0.4.1 实施 MP3 标题与艺人写回、历史和回溯。见 [META-002](../specs/official/metadata.md#meta-002-修改并写回-mp3-元信息)。非 MP3 音频和视频写回由 [#3](https://github.com/AMindFlow/iPreview/issues/3) 追踪。 |
 | ORIG-15 | 图片主显、自适应、四向相邻图层叠弱化，其余区域弱化 | 0.4.1 补齐按布局有效方向呈现的模糊层叠邻图。现行图片预览以毛玻璃遮挡下层，见 [PRE-001、009、010](../specs/official/preview.md)。旧版原始尺寸、首尾跳转和触摸滑动已撤出规划，见 [PRE-002](../specs/superseded/preview.md#pre-002-常规图片预览与旧版兼容)。 |
 | ORIG-16 | 漫画左右双页、即时调整首页单双页、仿真翻页 | 0.4.0 提供独立图片预览的双页翻书、首页配对与退出选中。见 [PRE-003](../specs/official/preview.md#pre-003-漫画双页翻页)。 |
 | ORIG-17 | 视频作品以影碟和图册展示、选择进入、Esc 逐层退出 | 双端用玻璃录像带与层叠图册展示专辑，优先使用本地官方样张作为影碟盒封面，缺少可用样张时从主视频取帧。按 Space 进入双区，Tab 在播放和翻图间切换。详见 [PRE-004](../specs/official/preview.md#pre-004-视频作品的沉浸模式)。双区入口已从原文 Enter 调整为 Space，Enter 用于真实重命名或视频预览锁定。 |
