@@ -270,6 +270,7 @@ struct LibraryView: View {
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
         .focusedSceneValue(\.libraryTrashAction, trashAction(in: scope))
+        .focusedSceneValue(\.libraryUndoAction, undoAction(in: scope))
     }
 
     private var libraryContent: some View {
@@ -934,9 +935,12 @@ struct LibraryView: View {
                 .help("添加媒体")
                 Text("合集为空").font(.title3.weight(.semibold))
             }
+            .focusable(model.canUndoSourceOperation)
+            .focusEffectDisabled()
+            .focused($focus, equals: .browser)
         } else if scope.source != nil {
             ContentUnavailableView("没有可显示的媒体", systemImage: "photo.on.rectangle")
-                .focusable(page.parent(in: scope.source?.layout) != nil)
+                .focusable(model.canUndoSourceOperation || page.parent(in: scope.source?.layout) != nil)
                 .focusEffectDisabled()
                 .focused($focus, equals: .browser)
                 .onKeyPress(keys: [.escape], phases: [.down, .repeat]) { press in
@@ -952,6 +956,9 @@ struct LibraryView: View {
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
             }
+            .focusable(model.canUndoSourceOperation)
+            .focusEffectDisabled()
+            .focused($focus, equals: .browser)
         }
     }
 
@@ -1447,13 +1454,47 @@ struct LibraryView: View {
         }
     }
 
-    private func trashAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
-        guard canChooseFolder, titleEdit == nil, removalSelection == nil,
+    private func trashAction(in scope: ContentScope) -> (@MainActor (Bool) -> Void)? {
+        guard canChooseFolder, focus == .browser, titleEdit == nil, removalSelection == nil,
               albumOrder.drag == nil, scope.folders.isEmpty,
               let target = scope.items.first(where: { $0.id == selected && $0.isAvailable }) else {
             return nil
         }
-        return { beginMediaTrash(target) }
+        return { direct in
+            guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+            if direct {
+                Task {
+                    await model.trashMediaImmediately(target)
+                    focusBrowser()
+                }
+            } else {
+                beginMediaTrash(target)
+            }
+        }
+    }
+
+    private func undoAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
+        let emptyBrowser = focus == nil && scope.items.isEmpty && scope.folders.isEmpty
+        guard model.canUndoSourceOperation, focus == .browser || emptyBrowser, canChooseFolder,
+              titleEdit == nil, removalSelection == nil, albumOrder.drag == nil else { return nil }
+        return {
+            guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+            Task {
+                switch await model.undoSourceOperation() {
+                case .media(let id):
+                    if model.contentScope(for: page).items.contains(where: { $0.id == id }) {
+                        selected = id
+                        mediaToReveal = id
+                    }
+                case .directory(let source, let from, let to):
+                    page = page.renamedDirectory(source: source, from: from, to: to) ?? page
+                    selectedFolder = selectedFolder?.renamedDirectory(source: source, from: from, to: to) ?? selectedFolder
+                case nil:
+                    break
+                }
+                focusBrowser()
+            }
+        }
     }
 
     private func beginMediaTrash(_ item: Media) {

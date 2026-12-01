@@ -8,12 +8,14 @@ extension Catalog {
 
     public func saveMp3Metadata(_ edit: Mp3MetadataEdit, title: String, artist: String) throws -> URL? {
         try requireIndexedMp3(edit.media)
-        return try edit.save(title: title, artist: artist, in: directory) { replace in
+        let written = try edit.save(title: title, artist: artist, in: directory) { replace in
             try database.transaction {
                 try requireIndexedMp3(edit.media)
                 try replace()
             }
         }
+        if let written { sourceUndoStack.append(.mp3(written.undo)) }
+        return written?.backup
     }
 
     public func mp3MetadataHistory(_ media: Media) throws -> [Mp3MetadataVersion] {
@@ -37,6 +39,19 @@ extension Catalog {
     }
 
     public func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) throws -> URL? {
+        let written = try writeMp3Rollback(plan)
+        if let written { sourceUndoStack.append(.mp3(written.undo)) }
+        return written?.backup
+    }
+
+    func undoMp3SourceEdit(_ undo: Mp3SourceUndo) throws -> Mp3SourceVersion {
+        let plan = try previewMp3MetadataRollback(undo.media, to: undo.version)
+        guard plan.edit.sourceVersion == undo.current else { throw SourceUndoError.changed }
+        guard let written = try writeMp3Rollback(plan) else { throw SourceUndoError.changed }
+        return written.undo.current
+    }
+
+    private func writeMp3Rollback(_ plan: Mp3MetadataRollback) throws -> Mp3SourceWrite? {
         let edit = plan.edit
         let version = plan.version
         try requireIndexedMp3(edit.media)

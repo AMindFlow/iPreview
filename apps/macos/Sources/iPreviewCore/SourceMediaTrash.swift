@@ -5,9 +5,15 @@ import SQLite3
 public struct SourceMediaTrashTarget: Identifiable, Sendable {
     public let media: Media
     public let url: URL
-    fileprivate let identity: TrashFileIdentity
+    fileprivate let identity: SourceFileNode
+    fileprivate let parent: SourceFileNode
 
     public var id: Int64 { media.id }
+}
+
+struct SourceTrashUndo: Sendable {
+    let target: SourceMediaTrashTarget
+    let trash: URL
 }
 
 public extension Catalog {
@@ -19,16 +25,18 @@ public extension Catalog {
     func trashMedia(_ target: SourceMediaTrashTarget) throws -> URL {
         var movedTo: NSURL?
         do {
-            return try database.transaction {
+            let trashed = try database.transaction {
                 let current = try checkedTrashTarget(target.media)
-                guard current.identity == target.identity else { throw MediaTrashError.changed }
+                guard current.identity == target.identity, current.parent == target.parent else { throw MediaTrashError.changed }
                 try FileManager.default.trashItem(at: current.url, resultingItemURL: &movedTo)
-                guard let result = movedTo as URL?, try TrashFileIdentity(at: result) == target.identity else {
+                guard let result = movedTo as URL?, try trashNode(at: result) == target.identity else {
                     throw MediaTrashError.uncertain(target.url, movedTo as URL?)
                 }
                 try database.execute("UPDATE media SET available = 0 WHERE id = ?", [.integer(target.id)])
                 return result
             }
+            sourceUndoStack.append(.trash(SourceTrashUndo(target: target, trash: trashed)))
+            return trashed
         } catch {
             if let movedTo { throw MediaTrashError.uncertain(target.url, movedTo as URL) }
             throw error
@@ -36,55 +44,139 @@ public extension Catalog {
     }
 
     private func checkedTrashTarget(_ media: Media) throws -> SourceMediaTrashTarget {
+        try requireTrashIndex(media)
+        let url = try media.readableURL()
+        guard try url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true else {
+            throw MediaTrashError.unsupportedVolume
+        }
+        let parent = try SourceRename.openSourceParent(of: media)
+        defer { close(parent) }
+        return SourceMediaTrashTarget(media: media, url: url, identity: try fileNode(in: parent, name: media.name),
+                                      parent: try directoryNode(parent))
+    }
+
+    private func requireTrashSource(_ media: Media) throws {
         let rename = SourceRename(database: database)
         try rename.blockScan(sourceID: media.source.id)
-        let matches = try database.select("""
-            SELECT 1 FROM media JOIN sources ON sources.id = media.source_id
-            WHERE media.id = ? AND media.source_id = ? AND media.relative_path = ? AND sources.path = ?
-            AND media.available = 1 AND sources.available = 1
-            """, [.integer(media.id), .integer(media.source.id), .text(media.relativePath), .text(media.source.path)]) { _ in true }
+        let matches = try database.select("SELECT 1 FROM sources WHERE id = ? AND path = ? AND available = 1",
+                                          [.integer(media.source.id), .text(media.source.path)]) { _ in true }
         guard matches.first == true else { throw MediaTrashError.changed }
-
-        let url = try media.readableURL()
         do {
             try rename.checkOverlaps(source: media.source, paths: [media.relativePath], isDirectory: false)
-            guard try url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true else {
-                throw MediaTrashError.unsupportedVolume
-            }
-            return SourceMediaTrashTarget(media: media, url: url, identity: try TrashFileIdentity(at: url))
         } catch SourceRenameError.overlappingSources {
             throw MediaTrashError.overlappingSources
         }
     }
+
+    private func requireTrashIndex(_ media: Media) throws {
+        try requireTrashSource(media)
+        let matches = try database.select("""
+            SELECT 1 FROM media WHERE id = ? AND source_id = ? AND relative_path = ? AND available = 1
+            """, [.integer(media.id), .integer(media.source.id), .text(media.relativePath)]) { _ in true }
+        guard matches.first == true else { throw MediaTrashError.changed }
+    }
+
+    private func canReuseTrashIndex(_ media: Media) throws -> Bool {
+        try requireTrashSource(media)
+        let rows = try database.select("SELECT id, source_id, relative_path, kind FROM media WHERE id = ? OR source_id = ?",
+                                       [.integer(media.id), .integer(media.source.id)]) { row in
+            (id: sqlite3_column_int64(row, 0), sourceID: sqlite3_column_int64(row, 1), path: textColumn(row, 2), kind: textColumn(row, 3))
+        }
+        let path = SourceRename.collisionKey(media.relativePath)
+        guard !rows.contains(where: { $0.id != media.id && SourceRename.collisionKey($0.path) == path }) else {
+            throw SourceRenameError.indexedCollision
+        }
+        guard let previous = rows.first(where: { $0.id == media.id }) else { return false }
+        guard previous.sourceID == media.source.id, previous.path.utf8.elementsEqual(media.relativePath.utf8),
+              previous.kind == media.kind.rawValue else { throw SourceUndoError.changed }
+        return true
+    }
+
 }
 
-private struct TrashFileIdentity: Equatable, Sendable {
-    let device: dev_t
-    let inode: ino_t
-    let birthSeconds: time_t
-    let birthNanoseconds: Int
+extension Catalog {
+    func undoTrash(_ undo: SourceTrashUndo) throws {
+        let target = undo.target
+        let parent = try SourceRename.openSourceParent(of: target.media)
+        defer { close(parent) }
+        var restored: SourceFileNode?
+        var moved = false
+        do {
+            try database.transaction {
+                let reusesIndex = try canReuseTrashIndex(target.media)
+                guard try directoryNode(parent) == target.parent else { throw SourceUndoError.changed }
+                guard try trashNode(at: undo.trash) == target.identity else { throw MediaTrashError.changedTrash }
+                let current = try SourceRename.openSourceParent(of: target.media)
+                defer { close(current) }
+                guard try directoryNode(current) == target.parent else { throw SourceUndoError.changed }
 
-    init(at url: URL) throws {
-        var value = stat()
-        // Check a known item directly. Listing the Trash directory requires broader macOS access.
-        guard lstat(url.path, &value) == 0,
-              value.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG),
-              value.st_flags & UInt32(UF_HIDDEN) == 0 else { throw MediaTrashError.changed }
-        guard value.st_ino != 0, value.st_birthtimespec.tv_sec != 0 else { throw MediaTrashError.unsupportedVolume }
-        device = value.st_dev
-        inode = value.st_ino
-        birthSeconds = value.st_birthtimespec.tv_sec
-        birthNanoseconds = value.st_birthtimespec.tv_nsec
+                try moveWithoutReplacing(from: AT_FDCWD, name: undo.trash.path, to: parent, name: target.media.name)
+                moved = true
+                restored = try fileNode(in: parent, name: target.media.name)
+                guard restored == target.identity,
+                      try trashNode(at: target.url) == target.identity else { throw MediaTrashError.changedTrash }
+                guard fsync(parent) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                if reusesIndex {
+                    try database.execute("UPDATE media SET available = 1 WHERE id = ?", [.integer(target.id)])
+                } else {
+                    try database.execute("INSERT INTO media (id, source_id, relative_path, kind) VALUES (?, ?, ?, ?)",
+                                         [.integer(target.id), .integer(target.media.source.id),
+                                          .text(target.media.relativePath), .text(target.media.kind.rawValue)])
+                }
+            }
+        } catch {
+            if moved {
+                do {
+                    guard let restored, try fileNode(in: parent, name: target.media.name) == restored else {
+                        throw MediaTrashError.changedTrash
+                    }
+                    try moveWithoutReplacing(from: parent, name: target.media.name, to: AT_FDCWD, name: undo.trash.path)
+                } catch {
+                    throw MediaTrashError.uncertain(target.url, undo.trash)
+                }
+            }
+            throw error
+        }
+    }
+}
+
+private func directoryNode(_ descriptor: Int32) throws -> SourceFileNode {
+    var value = stat()
+    guard fstat(descriptor, &value) == 0, value.st_ino != 0, value.st_birthtimespec.tv_sec != 0 else {
+        throw MediaTrashError.unsupportedVolume
+    }
+    return SourceFileNode(value)
+}
+
+private func fileNode(in parent: Int32, name: String) throws -> SourceFileNode {
+    var value = stat()
+    // Inspect the known item, without listing the Trash directory.
+    guard fstatat(parent, name, &value, AT_SYMLINK_NOFOLLOW) == 0,
+          value.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG),
+          value.st_flags & UInt32(UF_HIDDEN) == 0 else { throw MediaTrashError.changedTrash }
+    guard value.st_ino != 0, value.st_birthtimespec.tv_sec != 0 else { throw MediaTrashError.unsupportedVolume }
+    return SourceFileNode(value)
+}
+
+private func trashNode(at url: URL) throws -> SourceFileNode {
+    try fileNode(in: AT_FDCWD, name: url.path)
+}
+
+private func moveWithoutReplacing(from source: Int32, name item: String, to destination: Int32, name target: String) throws {
+    guard renameatx_np(source, item, destination, target, UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0 else {
+        if errno == EEXIST { throw SourceRenameError.diskCollision }
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 }
 
 private enum MediaTrashError: LocalizedError {
-    case changed, overlappingSources, unsupportedVolume
+    case changed, changedTrash, overlappingSources, unsupportedVolume
     case uncertain(URL, URL?)
 
     var errorDescription: String? {
         switch self {
         case .changed: "所选文件已变化，请核对当前位置后重试。"
+        case .changedTrash: "废纸篓中的原项目已移走、更名或无法核对。"
         case .overlappingSources: "所选文件也属于另一个已登记来源。"
         case .unsupportedVolume: "此磁盘无法安全核对回收文件的身份。"
         case .uncertain(let original, let destination):

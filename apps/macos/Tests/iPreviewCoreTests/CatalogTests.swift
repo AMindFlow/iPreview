@@ -63,6 +63,7 @@ struct CatalogChecks {
         try await checkCleanupAfterLastWorkPhoto()
         try await checkSearch()
         try await checkSourceRename()
+        try await checkSourceOperationUndo()
         try await checkReclaimingRenameDestination()
         try await checkReservedDirectoryName()
         try await checkStaleFolderAnchor()
@@ -1303,6 +1304,56 @@ struct CatalogChecks {
         let afterBytes = try paths.map { try Data(contentsOf: $0) }
         let afterTimes = try paths.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
         try verify(afterBytes == bytes && afterTimes == times)
+    }
+
+    static func checkSourceOperationUndo() async throws {
+        let fixtures = try Fixtures()
+        let selected = fixtures.directory("Undo")
+        try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: true)
+        let physical = try required(realpath(selected.path, nil))
+        defer { free(physical) }
+        let root = URL(fileURLWithPath: String(cString: physical), isDirectory: true)
+        // Two structurally valid MPEG-1 Layer III frame headers for the metadata reader.
+        let frame = Data([0xff, 0xfb, 0x90, 0x64]) + Data(repeating: 0, count: 413)
+        let original = frame + frame
+        let initialURL = root.appendingPathComponent("initial.mp3")
+        try original.write(to: initialURL)
+        let dataDirectory = root.deletingLastPathComponent().appendingPathComponent("Catalog", isDirectory: true)
+        let catalog = try Catalog(directory: dataDirectory)
+        let inspection = try SourceScanner.inspect(root, dataDirectory: dataDirectory)
+        try await catalog.importSource(root: root, candidate: try required(inspection.candidates.first))
+        let seed = try await catalog.snapshot()
+        let media = try required(seed.media.first)
+        let album = try await catalog.createAlbum(named: "原身份", mediaID: media.id)
+        _ = try await catalog.renameSourceItem(sourceID: media.source.id, path: media.relativePath, mediaID: media.id, to: "edited")
+        let renamed = try await catalog.snapshot()
+        let current = try required(renamed.media.first)
+        let first = try await catalog.editMp3Metadata(current)
+        _ = try await catalog.saveMp3Metadata(first, title: "First", artist: "One")
+        let second = try await catalog.editMp3Metadata(current)
+        _ = try await catalog.saveMp3Metadata(second, title: "Second", artist: "Two")
+
+        let url = try current.readableURL()
+        let held = fixtures.directory("Held.mp3")
+        try FileManager.default.moveItem(at: url, to: held)
+        try FileManager.default.copyItem(at: held, to: url)
+        try await expectAsyncError(SourceUndoError.self) { try await catalog.undoSourceOperation() }
+        try FileManager.default.moveItem(at: url, to: fixtures.directory("Replacement.mp3"))
+        try FileManager.default.moveItem(at: held, to: url)
+        _ = try await catalog.undoSourceOperation()
+        let firstAgain = try await catalog.editMp3Metadata(current)
+        try verify(firstAgain.title == "First" && firstAgain.artist == "One")
+        _ = try await catalog.undoSourceOperation()
+        let cleared = try await catalog.editMp3Metadata(current)
+        try verify(cleared.title.isEmpty && cleared.artist.isEmpty)
+        _ = try await catalog.undoSourceOperation()
+        let restored = try await catalog.snapshot()
+        try verify(restored.media.first?.id == media.id && restored.media.first?.name == "initial.mp3")
+        try verify(restored.albums.first { $0.id == album }?.mediaIDs == [media.id])
+        let restoredBytes = try Data(contentsOf: initialURL)
+        try verify(restoredBytes == original)
+        let empty = try await catalog.undoSourceOperation()
+        try verify(empty == nil)
     }
 
     static func checkReclaimingRenameDestination() async throws {

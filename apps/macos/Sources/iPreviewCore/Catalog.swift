@@ -28,6 +28,7 @@ public actor Catalog {
     ]
     let database: Database
     let directory: URL
+    var sourceUndoStack: [SourceOperationUndo] = []
     public nonisolated let renameRecoveryNotice: String?
 
     public static func catalogFile(in directory: URL) -> URL {
@@ -243,8 +244,10 @@ public actor Catalog {
 
     public func renameSourceItem(sourceID: Int64, path: String, mediaID: Int64?, to name: String,
                                  expectedFolderMemberID: Int64? = nil) throws -> String {
-        try SourceRename(database: database).rename(sourceID: sourceID, path: path, mediaID: mediaID, to: name,
-                                                    expectedFolderMemberID: expectedFolderMemberID)
+        let (path, undo) = try SourceRename(database: database).rename(sourceID: sourceID, path: path, mediaID: mediaID,
+                                                                       to: name, expectedFolderMemberID: expectedFolderMemberID)
+        if let undo { sourceUndoStack.append(.rename(undo)) }
+        return path
     }
 
     @discardableResult

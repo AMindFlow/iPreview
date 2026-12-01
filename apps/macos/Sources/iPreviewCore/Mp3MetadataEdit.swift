@@ -29,6 +29,7 @@ public struct Mp3MetadataEdit: Sendable {
     let media: Media
     let audioPayloadSHA256: String
     private let expected: Mp3FileFingerprint
+    var sourceVersion: Mp3SourceVersion { Mp3SourceVersion(node: expected.identity.node, sha256: Self.hex(expected.digest)) }
 
     init(media: Media) throws {
         let directory = try Mp3SourceDirectory(media)
@@ -81,7 +82,7 @@ public struct Mp3MetadataEdit: Sendable {
     }
 
     func save(title: String, artist: String, restores: UUID? = nil, in dataDirectory: URL,
-              commit: (() throws -> Void) throws -> Void) throws -> URL? {
+              commit: (() throws -> Void) throws -> Void) throws -> Mp3SourceWrite? {
         let title = restores == nil ? normalized(title) : title
         let artist = restores == nil ? normalized(artist) : artist
         let directory = try Mp3SourceDirectory(media)
@@ -174,7 +175,9 @@ public struct Mp3MetadataEdit: Sendable {
             }
             throw error
         }
-        return backup.url
+        let current = Mp3SourceVersion(node: stageIdentity.node, sha256: version.afterSHA256)
+        return Mp3SourceWrite(backup: backup.url, undo: Mp3SourceUndo(media: media, version: version,
+                                                                    previous: sourceVersion, current: current))
     }
 
     private func verifyCurrent(in directory: Mp3SourceDirectory) throws {
@@ -278,7 +281,7 @@ private final class Mp3OriginalBackup {
         guard fd >= 0 else { throw mp3FileError() }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let current = try Mp3FileIdentity(file)
-        guard let saved = owners[name], current.device == saved.device, current.inode == saved.inode else {
+        guard let saved = owners[name], current.node.device == saved.node.device, current.node.inode == saved.node.inode else {
             throw Mp3EditError.verification
         }
         return file
@@ -319,8 +322,7 @@ private final class Mp3OriginalBackup {
 }
 
 private struct Mp3FileIdentity: Equatable {
-    let device: dev_t
-    let inode: ino_t
+    let node: SourceFileNode
     let size: off_t
     let seconds: Int
     let nanoseconds: Int
@@ -331,8 +333,7 @@ private struct Mp3FileIdentity: Equatable {
               info.st_mode & UInt16(S_IFMT) == UInt16(S_IFREG), info.st_nlink == 1 else {
             throw Mp3EditError.unavailable
         }
-        device = info.st_dev
-        inode = info.st_ino
+        node = SourceFileNode(info)
         size = info.st_size
         seconds = info.st_mtimespec.tv_sec
         nanoseconds = info.st_mtimespec.tv_nsec
@@ -434,7 +435,7 @@ private func mp3FileError() -> CocoaError {
 private func discardOwnedMp3File(in descriptor: Int32, name: String, owner: Mp3FileIdentity) {
     var entry = stat()
     if fstatat(descriptor, name, &entry, AT_SYMLINK_NOFOLLOW) == 0,
-       entry.st_dev == owner.device, entry.st_ino == owner.inode {
+       entry.st_dev == owner.node.device, entry.st_ino == owner.node.inode {
         _ = unlinkat(descriptor, name, 0)
     }
 }

@@ -54,14 +54,22 @@ private struct RenameProjection {
     let staleDestinationID: Int64?
 }
 
+struct SourceRenameUndo: Sendable {
+    let source: Source
+    let before: String
+    let after: String
+    let mediaID: Int64?
+    let expectedFolderMemberID: Int64?
+    var identity: String
+}
+
 struct SourceRename {
     let database: Database
 
     private let pendingSQL = "SELECT source_id, old_path, new_path, is_directory, file_identity FROM pending_rename"
 
     func rename(sourceID: Int64, path: String, mediaID: Int64?, to name: String,
-                expectedFolderMemberID: Int64?) throws -> String {
-        let expectedID = mediaID ?? expectedFolderMemberID
+                expectedFolderMemberID: Int64?) throws -> (String, SourceRenameUndo?) {
         let newName = try validatedName(name)
         let oldParts = path.components(separatedBy: "/")
         guard oldParts.allSatisfy(isSafeComponent) else { throw SourceRenameError.unavailable }
@@ -71,7 +79,29 @@ struct SourceRename {
         let newLeaf = mediaID == nil ? newName : newName + "." + suffix
         let newPath = (oldParts.dropLast() + [newLeaf]).joined(separator: "/")
 
-        let prepared = try database.transaction { () -> (RenameIntent, RenameParent)? in
+        return (newPath, try move(sourceID: sourceID, from: path, to: newPath, mediaID: mediaID,
+                                  expectedFolderMemberID: expectedFolderMemberID))
+    }
+
+    func undo(_ operation: SourceRenameUndo) throws {
+        _ = try move(sourceID: operation.source.id, from: operation.after, to: operation.before,
+                     mediaID: operation.mediaID, expectedFolderMemberID: operation.expectedFolderMemberID,
+                     undoing: operation)
+    }
+
+    private func move(sourceID: Int64, from path: String, to newPath: String, mediaID: Int64?,
+                      expectedFolderMemberID: Int64?, undoing: SourceRenameUndo? = nil) throws -> SourceRenameUndo? {
+        let expectedID = mediaID ?? expectedFolderMemberID
+        let oldParts = path.components(separatedBy: "/")
+        let destination = newPath.components(separatedBy: "/")
+        guard oldParts.allSatisfy(isSafeComponent), destination.allSatisfy(isSafeComponent),
+              literalEqual(oldParts.dropLast().joined(separator: "/"), destination.dropLast().joined(separator: "/")) else {
+            throw SourceRenameError.unavailable
+        }
+        let oldName = oldParts.last!
+        let newLeaf = destination.last!
+
+        let prepared = try database.transaction { () -> (RenameIntent, RenameParent, Source)? in
             guard try pending() == nil else { throw SourceRenameError.pending }
             let source = try availableSource(id: sourceID)
             let albumDepth = switch source.layout {
@@ -84,6 +114,9 @@ struct SourceRename {
             let parent = try RenameParent(root: source.path, components: oldParts.dropLast())
             guard let identity = try parent.exactIdentity(of: oldName, directory: mediaID == nil) else {
                 throw SourceRenameError.unavailable
+            }
+            if let undoing, !literalEqual(source.path, undoing.source.path) || identity != undoing.identity {
+                throw SourceUndoError.changed
             }
             let intent = RenameIntent(sourceID: sourceID, oldPath: path, newPath: newPath,
                                       isDirectory: mediaID == nil, identity: identity)
@@ -98,15 +131,16 @@ struct SourceRename {
                 "INSERT INTO pending_rename VALUES (1, ?, ?, ?, ?, ?)",
                 [.integer(sourceID), .text(path), .text(newPath), .integer(intent.isDirectory ? 1 : 0), .text(identity)]
             )
-            return (intent, parent)
+            return (intent, parent, source)
         }
-        guard let (intent, parent) = prepared else { return path }
+        guard let (intent, parent, originalSource) = prepared else { return nil }
 
         var moved = false
         do {
             try database.transaction {
                 guard try pending() == intent else { throw SourceRenameError.pending }
                 let source = try availableSource(id: sourceID)
+                guard literalEqual(source.path, originalSource.path) else { throw SourceUndoError.changed }
                 try checkOverlaps(source: source, paths: [intent.oldPath, intent.newPath], isDirectory: intent.isDirectory)
                 try parent.verifyLocation(root: source.path, components: oldParts.dropLast())
                 try parent.checkDestination(old: intent.oldName, new: intent.newName,
@@ -137,7 +171,16 @@ struct SourceRename {
             }
             throw operationError
         }
-        return newPath
+        return SourceRenameUndo(source: originalSource, before: path, after: newPath, mediaID: mediaID,
+                                expectedFolderMemberID: expectedFolderMemberID, identity: intent.identity)
+    }
+
+    static func openSourceParent(of media: Media) throws -> Int32 {
+        let components = media.components
+        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else {
+            throw SourceRenameError.unavailable
+        }
+        return try RenameParent.openDirectory(root: media.source.path, components: components.dropLast())
     }
 
     func recover() throws {
@@ -242,10 +285,10 @@ struct SourceRename {
             throw SourceRenameError.unavailable
         }
         let affectedIDs = Set(affected.map(\.id))
-        let newKey = collisionKey(intent.newPath)
+        let newKey = Self.collisionKey(intent.newPath)
         var staleDestinationID: Int64?
         for row in rows where !affectedIDs.contains(row.id) {
-            let key = collisionKey(row.path)
+            let key = Self.collisionKey(row.path)
             guard key == newKey || key.hasPrefix(newKey + "/") else { continue }
             guard !intent.isDirectory, literalEqual(row.path, intent.newPath), !row.available,
                   try hasNoReferences(to: row.id) else { throw SourceRenameError.indexedCollision }
@@ -298,8 +341,8 @@ struct SourceRename {
     }
 
     private func sameOrInside(_ path: String, _ root: String) -> Bool {
-        let key = collisionKey(physicalPath(path))
-        let rootKey = collisionKey(physicalPath(root))
+        let key = Self.collisionKey(physicalPath(path))
+        let rootKey = Self.collisionKey(physicalPath(root))
         return key == rootKey || key.hasPrefix(rootKey == "/" ? "/" : rootKey + "/")
     }
 
@@ -309,7 +352,7 @@ struct SourceRename {
         return String(cString: resolved)
     }
 
-    private func collisionKey(_ text: String) -> String {
+    static func collisionKey(_ text: String) -> String {
         text.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
             .precomposedStringWithCanonicalMapping
     }
@@ -339,7 +382,7 @@ private final class RenameParent {
 
     deinit { close(descriptor) }
 
-    private static func openDirectory(root: String, components: ArraySlice<String>) throws -> Int32 {
+    fileprivate static func openDirectory(root: String, components: ArraySlice<String>) throws -> Int32 {
         guard let resolved = realpath(root, nil) else { throw SourceRenameError.unavailable }
         defer { free(resolved) }
         let realRoot = String(cString: resolved)

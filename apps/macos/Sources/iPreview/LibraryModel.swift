@@ -7,6 +7,7 @@ import iPreviewCore
 final class LibraryModel {
     private var catalog: Catalog?
     private(set) var isWorking = false
+    private(set) var canUndoSourceOperation = false
     private(set) var snapshot = LibrarySnapshot.empty
     private(set) var sourceAlbumKeys: Set<SourceAlbumKey> = []
     private(set) var sourceAlbumIndex = SourceAlbumIndex.empty
@@ -302,6 +303,21 @@ final class LibraryModel {
         }
     }
 
+    func trashMediaImmediately(_ media: Media) async {
+        await change { catalog in
+            let target = try await catalog.prepareMediaTrash(media)
+            _ = try await catalog.trashMedia(target)
+        }
+    }
+
+    func undoSourceOperation() async -> SourceUndoResult? {
+        var undone: SourceUndoResult?
+        await change { catalog in
+            undone = try await catalog.undoSourceOperation()
+        }
+        return undone
+    }
+
     @discardableResult
     func add(mediaIDs: [Int64], to albumID: Int64) async -> Bool {
         await change(rebuildSearch: false) { catalog in
@@ -375,7 +391,9 @@ final class LibraryModel {
         guard let catalog, !isWorking else { throw FileError.unavailable }
         beginProtectedWork()
         defer { endProtectedWork() }
-        return try await catalog.saveMp3Metadata(edit, title: title, artist: artist)
+        let path = try await catalog.saveMp3Metadata(edit, title: title, artist: artist)
+        canUndoSourceOperation = await catalog.canUndoSourceOperation
+        return path
     }
 
     func mp3MetadataHistory(_ media: Media) async throws -> [Mp3MetadataVersion] {
@@ -402,10 +420,13 @@ final class LibraryModel {
         guard let catalog, !isWorking else { throw FileError.unavailable }
         beginProtectedWork()
         defer { endProtectedWork() }
-        return try await catalog.rollbackMp3Metadata(plan)
+        let path = try await catalog.rollbackMp3Metadata(plan)
+        canUndoSourceOperation = await catalog.canUndoSourceOperation
+        return path
     }
 
     private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {
+        canUndoSourceOperation = await catalog.canUndoSourceOperation
         let loaded = try await catalog.snapshot()
         let albumIndex = try await catalog.sourceAlbumIndex()
         if rebuildSearch {
