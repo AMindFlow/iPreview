@@ -49,6 +49,7 @@ struct CatalogChecks {
         try await checkLegacyWorkAlbumOrganization()
         try await checkVideoFormats()
         try await checkAudioCatalogUpgrade()
+        try await checkMetadataWriteBack()
         try checkBackupIntervals()
         try checkCatalogCompatibilityBackup()
         try await checkPortableBackup()
@@ -103,6 +104,60 @@ struct CatalogChecks {
             try verify(winter == time(february))
             try verify(month.next(after: winter, monthlyAnchorDay: 31, calendar: calendar) == time(march))
         }
+    }
+
+    static func checkMetadataWriteBack() async throws {
+        // Mono PCM with four samples and an unrelated RIFF INFO comment.
+        let initial = Data([
+            82, 73, 70, 70, 64, 0, 0, 0, 87, 65, 86, 69,
+            102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+            64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0,
+            76, 73, 83, 84, 18, 0, 0, 0, 73, 78, 70, 79,
+            73, 67, 77, 84, 5, 0, 0, 0, 75, 101, 101, 112, 0, 0,
+            100, 97, 116, 97, 8, 0, 0, 0, 0, 0, 1, 0, 2, 0, 3, 0,
+        ])
+        let fixture = try Fixtures()
+        try fixture.file("Music/Track.wav")
+        let canonical = try required(realpath(fixture.directory("").path, nil))
+        defer { free(canonical) }
+        let root = URL(fileURLWithPath: String(cString: canonical), isDirectory: true)
+        let source = root.appending(path: "Music", directoryHint: .isDirectory)
+        let data = root.appending(path: "Data", directoryHint: .isDirectory)
+        let path = source.appendingPathComponent("Track.wav")
+        try initial.write(to: path)
+        let catalog = try Catalog(directory: data)
+        let inspection = try SourceScanner.inspect(source, dataDirectory: data)
+        let candidate = try required(inspection.candidates.first { $0.layout == .flat })
+        try await catalog.importSource(root: source, candidate: candidate)
+        let snapshot = try await catalog.snapshot()
+        let media = try required(snapshot.media.first)
+        let edit = try await catalog.editMp3Metadata(media)
+        let unchanged = try await catalog.saveMp3Metadata(edit, title: "", artist: "")
+        try verify(unchanged == nil && (try? Data(contentsOf: path)) == initial)
+
+        let archive = try await catalog.saveMp3Metadata(edit, title: "标题 Ω", artist: "艺人 🎵")
+        let original = try required(archive).appendingPathComponent("original.wav")
+        try verify((try? Data(contentsOf: original)) == initial)
+        let after = try await catalog.editMp3Metadata(media)
+        try verify(after.title == "标题 Ω" && after.artist == "艺人 🎵")
+        let saved = try Data(contentsOf: path)
+        try verify(saved.suffix(16) == initial.suffix(16))
+        try verify(saved.range(of: Data("ICMT".utf8)) != nil && saved.range(of: Data("Keep".utf8)) != nil)
+
+        do {
+            _ = try await catalog.saveMp3Metadata(edit, title: "stale", artist: "")
+            throw CheckFailure(location: "stale metadata edit was accepted")
+        } catch where !(error is CheckFailure) {
+            try verify((try? Data(contentsOf: path)) == saved)
+        }
+
+        let versions = try await catalog.mp3MetadataHistory(media)
+        let version = try required(versions.first)
+        let restore = try await catalog.previewMp3MetadataRollback(media, to: version)
+        _ = try await catalog.rollbackMp3Metadata(restore)
+        try verify((try? Data(contentsOf: path)) == initial)
+        let history = try await catalog.mp3MetadataHistory(media)
+        try verify(history.count == 2 && history.first?.restores == version.id)
     }
 
     private static func checkVideoSeek() throws {

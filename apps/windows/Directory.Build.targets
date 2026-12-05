@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <MetadataSource>$(MSBuildThisFileDirectory)..\..\shared\metadata</MetadataSource>
+    <MetadataBinary>$(BaseIntermediateOutputPath)$(Configuration)\native\IPreviewMetadataNative.dll</MetadataBinary>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
+    <None Include="$(MetadataBinary)" Link="IPreviewMetadataNative.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CompileMetadataNative" BeforeTargets="PrepareForBuild"
+          Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true'"
+          Inputs="$(MetadataSource)\Metadata.cpp;$(MetadataSource)\include\IPreviewMetadata.h;$(MSBuildThisFileDirectory)..\..\scripts\build-windows-metadata.cmd"
+          Outputs="$(MetadataBinary)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(MetadataBinary)'))" />
+    <Exec Command="&quot;$(MSBuildThisFileDirectory)..\..\scripts\build-windows-metadata.cmd&quot; &quot;$(MetadataSource)&quot; &quot;$(MetadataBinary)&quot;" />
+  </Target>
+</Project>

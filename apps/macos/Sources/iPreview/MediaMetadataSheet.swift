@@ -20,7 +20,7 @@ struct MediaMetadataSheet: View {
 
     private var supportsEditing: Bool {
         guard case .success = result else { return false }
-        return media.kind == .audio && (media.name as NSString).pathExtension.caseInsensitiveCompare("mp3") == .orderedSame
+        return Mp3MetadataEdit.supports(media)
     }
 
     private var panelTitle: String {
