@@ -4,13 +4,16 @@ import UniformTypeIdentifiers
 
 struct WorkspaceHost: View {
     @Binding var theme: LibraryTheme
+    @AppStorage("librarySidebarCollapse") private var sidebarCollapse = LibrarySidebarCollapse.hidden
     @State private var workspace = WorkspaceSession()
     @State private var settingsSheet = false
+    @State private var settingsPage = LibrarySettingsSheet.Page.general
 
     var body: some View {
         Group {
             if let model = workspace.model {
-                LibraryView(theme: $theme, settingsSheet: $settingsSheet, model: model)
+                LibraryView(theme: $theme, settingsSheet: $settingsSheet, settingsPage: $settingsPage,
+                            sidebarCollapse: sidebarCollapse, model: model)
                     .id(model.dataDirectory)
                     .frame(minWidth: 760, minHeight: 500)
             } else {
@@ -21,7 +24,8 @@ struct WorkspaceHost: View {
         .task { await workspace.start() }
         .sheet(isPresented: $settingsSheet) {
             if let model = workspace.model {
-                LibrarySettingsSheet(model: model, workspace: workspace)
+                LibrarySettingsSheet(model: model, workspace: workspace, page: $settingsPage,
+                                     sidebarCollapse: $sidebarCollapse)
             }
         }
     }

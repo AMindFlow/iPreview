@@ -35,11 +35,12 @@ enum LibraryBackupPicker {
 }
 
 struct LibrarySettingsSheet: View {
-    private enum Page { case backup, workspace }
+    enum Page { case general, backup, workspace }
     let model: LibraryModel
     let workspace: WorkspaceSession
+    @Binding var page: Page
+    @Binding var sidebarCollapse: LibrarySidebarCollapse
     @Environment(\.dismiss) private var dismiss
-    @State private var page = Page.backup
     @State private var restore: PortableLibraryBackup?
     @State private var feedback = ""
     @State private var failure = false
@@ -49,6 +50,7 @@ struct LibrarySettingsSheet: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("设置").font(.title2.bold())
                 VStack(alignment: .leading, spacing: 4) {
+                    pageButton(.general, title: "常规", symbol: "gearshape")
                     pageButton(.backup, title: "备份", symbol: "externaldrive")
                     if !workspace.isIsolated {
                         pageButton(.workspace, title: "工作区", symbol: "folder")
@@ -63,7 +65,9 @@ struct LibrarySettingsSheet: View {
 
             Divider()
             Group {
-                if page == .workspace {
+                if page == .general {
+                    general
+                } else if page == .workspace {
                     VStack(spacing: 0) {
                         WorkspaceSettingsPane(workspace: workspace)
                         HStack {
@@ -82,6 +86,26 @@ struct LibrarySettingsSheet: View {
             .frame(width: 560, height: 470, alignment: .topLeading)
         }
         .interactiveDismissDisabled(model.isWorking || workspace.operation != nil)
+    }
+
+    private var general: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("常规").font(.title2.bold())
+            Picker("侧边栏收起时", selection: $sidebarCollapse) {
+                ForEach(LibrarySidebarCollapse.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .fixedSize()
+            .accessibilityIdentifier("sidebar-collapse-mode")
+            Spacer()
+            HStack {
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(24)
     }
 
     private func pageButton(_ destination: Page, title: String, symbol: String) -> some View {

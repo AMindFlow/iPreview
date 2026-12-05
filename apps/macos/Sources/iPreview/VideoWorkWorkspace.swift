@@ -10,7 +10,7 @@ struct VideoWorkWorkspace: View {
     let revision: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var pane = Pane.video
+    @ViewState private var pane: Pane
     @ViewState private var selectedAlbum: Int
     @ViewState private var selectedPhoto: Int64?
     @ViewState private var sort = MediaSort()
@@ -23,13 +23,15 @@ struct VideoWorkWorkspace: View {
     private var canSeek: Bool { video.duration > 0 && video.message == nil }
 
     init(work: IndexedVideoWork, video: VideoPlayback, albums: [VideoWorkPreviewSession.Album],
-         initialAlbum: Int, initialPhotoID: Int64, revision: Int) {
+         initialAlbum: Int, initialPhotoID: Int64, initialSelection: VideoWorkPreviewSession.Collectible,
+         revision: Int) {
         self.work = work
         self.video = video
         self.albums = albums
         self.revision = revision
         _selectedAlbum = ViewState(initialValue: initialAlbum)
         _selectedPhoto = ViewState(initialValue: initialPhotoID)
+        _pane = ViewState(initialValue: initialSelection == .tape ? .video : .photos)
     }
 
     var body: some View {
@@ -56,7 +58,7 @@ struct VideoWorkWorkspace: View {
         }
         .task {
             await Task.yield()
-            if !Task.isCancelled { focus = .video }
+            if !Task.isCancelled { focus = pane == .video ? .video : .photos }
         }
         .accessibilityIdentifier("video-work-workspace")
     }

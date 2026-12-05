@@ -18,6 +18,7 @@ struct IPreviewApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             LibraryBrowseCommands()
+            LibraryWindowCommands()
             LibraryFileCommands()
             LibrarySearchCommands()
             MediaPreviewCommands()
@@ -31,6 +32,19 @@ private struct LibraryImportActionKey: FocusedValueKey {
 
 private struct LibraryBackupActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
+}
+
+private struct LibrarySettingsActionKey: FocusedValueKey {
+    typealias Value = @MainActor () -> Void
+}
+
+private struct LibrarySidebarCommandKey: FocusedValueKey {
+    typealias Value = LibrarySidebarCommand
+}
+
+struct LibrarySidebarCommand {
+    let collapsed: Bool
+    let toggle: @MainActor () -> Void
 }
 
 private struct LibraryMetadataActionKey: FocusedValueKey {
@@ -72,6 +86,16 @@ extension FocusedValues {
         set { self[LibraryBackupActionKey.self] = newValue }
     }
 
+    var librarySettingsAction: (@MainActor () -> Void)? {
+        get { self[LibrarySettingsActionKey.self] }
+        set { self[LibrarySettingsActionKey.self] = newValue }
+    }
+
+    var librarySidebarCommand: LibrarySidebarCommand? {
+        get { self[LibrarySidebarCommandKey.self] }
+        set { self[LibrarySidebarCommandKey.self] = newValue }
+    }
+
     var libraryMetadataAction: (@MainActor () -> Void)? {
         get { self[LibraryMetadataActionKey.self] }
         set { self[LibraryMetadataActionKey.self] = newValue }
@@ -95,6 +119,26 @@ extension FocusedValues {
     var previewPlayLabel: String? {
         get { self[PreviewPlayLabelKey.self] }
         set { self[PreviewPlayLabelKey.self] = newValue }
+    }
+}
+
+private struct LibraryWindowCommands: Commands {
+    @FocusedValue(\.librarySettingsAction) private var showSettings
+    @FocusedValue(\.librarySidebarCommand) private var sidebar
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("设置…") { showSettings?() }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(showSettings == nil)
+        }
+        CommandGroup(after: .sidebar) {
+            Button(sidebar?.collapsed == true ? "展开侧边栏" : "收起侧边栏") {
+                if NSApp.currentEvent?.isARepeat != true { sidebar?.toggle() }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(sidebar == nil)
+        }
     }
 }
 

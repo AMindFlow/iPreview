@@ -6,6 +6,10 @@
 
 见[已撤回的 PRE-002](../superseded/preview.md#pre-002-常规图片预览与旧版兼容)。
 
+## PRE-004 保留作品双区入口的焦点
+
+见 [PRE-004](../official/preview.md#pre-004-视频作品的沉浸模式)。
+
 ## PRE-005 音频专辑封面与 CD 机
 
 见[现行 PRE-005](../official/preview.md#pre-005-音频专辑封面与-cd-机)。

@@ -85,6 +85,7 @@ struct VideoWorkPreview: View {
                 if let workspaceID = session.workspaceID {
                     VideoWorkWorkspace(work: session.work, video: video, albums: session.albums,
                                        initialAlbum: session.selectedAlbum, initialPhotoID: session.currentPhoto.id,
+                                       initialSelection: session.selection,
                                        revision: revision)
                         .id(workspaceID)
                         .transition(.opacity)
@@ -164,6 +165,10 @@ struct VideoWorkPreview: View {
             }
             return true
         }
+        if !session.browsing, key == kVK_Space, modifiers.isEmpty {
+            if !event.isARepeat { open() }
+            return true
+        }
         return false
     }
 }
@@ -212,10 +217,6 @@ private struct VideoWorkOverview: View {
                     .focused($focused, equals: .tape)
                     .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow],
                                 phases: [.down, .repeat]) { _ in .handled }
-                    .onKeyPress(.space) {
-                        open()
-                        return .handled
-                    }
                     .accessibilityLabel(fileName)
                     .accessibilityHint("打开沉浸浏览并播放")
                     caption(fileName, selected: focused == .tape)

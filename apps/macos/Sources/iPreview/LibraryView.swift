@@ -6,6 +6,8 @@ import iPreviewCore
 struct LibraryView: View {
     @Binding var theme: LibraryTheme
     @Binding var settingsSheet: Bool
+    @Binding var settingsPage: LibrarySettingsSheet.Page
+    let sidebarCollapse: LibrarySidebarCollapse
     let model: LibraryModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var page = LibraryPage.library
@@ -97,6 +99,8 @@ struct LibraryView: View {
     }
 
     private var libraryOverlayShown: Bool { preview != nil || videoWorkPreview != nil || searchDomain != nil }
+    private var showsCompactSidebar: Bool { sidebarVisibility == .detailOnly && sidebarCollapse == .compact }
+    private var canToggleSidebar: Bool { !libraryOverlayShown && !settingsSheet }
 
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
@@ -298,9 +302,14 @@ struct LibraryView: View {
         } detail: {
             HStack(spacing: 0) {
                 if sidebarVisibility == .detailOnly {
-                    sidebarFooter
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .background(.bar)
+                    Group {
+                        if showsCompactSidebar {
+                            compactSidebar
+                        } else {
+                            sidebarFooter.frame(maxHeight: .infinity, alignment: .bottom)
+                        }
+                    }
+                    .background(.bar)
                     Divider()
                 }
                 VStack(alignment: .leading, spacing: 0) {
@@ -327,9 +336,19 @@ struct LibraryView: View {
         }
     }
 
+    private var libraryWithCommands: some View {
+        let backupAction: @MainActor () -> Void = { showSettings(.backup) }
+        let settingsAction: @MainActor () -> Void = { showSettings() }
+        let sidebarCommand = canToggleSidebar
+            ? LibrarySidebarCommand(collapsed: sidebarVisibility == .detailOnly, toggle: toggleSidebar) : nil
+        return libraryNavigation(model.contentScope(for: page))
+            .focusedSceneValue(\.libraryBackupAction, canChooseFolder ? backupAction : nil)
+            .focusedSceneValue(\.librarySettingsAction, canChooseFolder ? settingsAction : nil)
+            .focusedSceneValue(\.librarySidebarCommand, sidebarCommand)
+    }
+
     private var libraryContent: some View {
-        libraryNavigation(model.contentScope(for: page))
-        .focusedSceneValue(\.libraryBackupAction, canChooseFolder ? showSettings : nil)
+        libraryWithCommands
         .toolbarBackgroundVisibility(preview == nil ? .automatic : .hidden, for: .windowToolbar)
         .background {
             LibraryTitleBarControls(sidebarWidth: sidebarVisibility == .detailOnly ? nil : sidebarWidth,
@@ -421,8 +440,9 @@ struct LibraryView: View {
             .disabled(libraryOverlayShown)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .frame(height: LibraryTitleBarLayout.buttonSize)
-            .opacity(preview == nil ? 1 : 0)
-            .accessibilityHidden(libraryOverlayShown)
+            .opacity(preview == nil && !showsCompactSidebar ? 1 : 0)
+            .allowsHitTesting(!showsCompactSidebar)
+            .accessibilityHidden(libraryOverlayShown || showsCompactSidebar)
     }
 
     private var sidebarFooter: some View {
@@ -449,7 +469,7 @@ struct LibraryView: View {
 
     private var settingsButton: some View {
         let size = LibraryTitleBarLayout.buttonSize
-        return Button(action: showSettings) {
+        return Button { showSettings() } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: size, height: size)
@@ -457,7 +477,7 @@ struct LibraryView: View {
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel("设置")
         .accessibilityIdentifier("library-settings")
-        .help("设置")
+        .help("设置（⌘,）")
         .disabled(!canChooseFolder)
     }
 
@@ -465,11 +485,7 @@ struct LibraryView: View {
         let size = LibraryTitleBarLayout.buttonSize
         let collapsed = sidebarVisibility == .detailOnly
         let title: LocalizedStringKey = collapsed ? "展开侧边栏" : "收起侧边栏"
-        return Button {
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
-                sidebarVisibility = collapsed ? .all : .detailOnly
-            }
-        } label: {
+        return Button(action: toggleSidebar) {
             RoundedRectangle(cornerRadius: 2.5)
                 .strokeBorder(lineWidth: 1.25)
                 .frame(width: 16, height: 12)
@@ -484,8 +500,115 @@ struct LibraryView: View {
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel(title)
         .accessibilityIdentifier("sidebar-toggle")
-        .help(title)
+        .help(collapsed ? "展开侧边栏（⇧⌘S）" : "收起侧边栏（⇧⌘S）")
+        .disabled(!canToggleSidebar)
+    }
+
+    private func toggleSidebar() {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+            sidebarVisibility = sidebarVisibility == .detailOnly ? .all : .detailOnly
+        }
+    }
+
+    private var compactSidebar: some View {
+        VStack(spacing: 5) {
+            Button { navigate(.library) } label: {
+                compactSidebarIcon("photo.on.rectangle.angled", active: page == .library)
+            }
+            .buttonStyle(LibraryIconButtonStyle())
+            .accessibilityLabel("媒体库")
+            .accessibilityAddTraits(page == .library ? .isSelected : [])
+            .help("媒体库")
+            globalSearchButton
+            compactSourceMenu
+            compactAlbumMenu
+
+            Spacer(minLength: 5)
+            LibraryThemeButton(theme: $theme)
+            sidebarFooter
+        }
+        .padding(.top, 8)
         .disabled(libraryOverlayShown)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("简洁侧边栏")
+        .accessibilityIdentifier("compact-sidebar")
+    }
+
+    private var globalSearchButton: some View {
+        Button { showSearch(.global) } label: {
+            Image(systemName: "magnifyingglass")
+                .frame(width: 27, height: 27)
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .accessibilityLabel("全局搜索")
+        .accessibilityIdentifier("show-global-search")
+        .help("搜索所有媒体源（⇧⌘F）")
+    }
+
+    private var compactSourceMenu: some View {
+        Menu {
+            ForEach(model.snapshot.sources) { source in
+                Button { navigate(.source(source.id)) } label: {
+                    Label(source.name, systemImage: source.id == page.sourceID ? "checkmark" : source.layout.sidebarSymbol)
+                }
+            }
+            if let sourceID = page.sourceID {
+                let albums = model.sourceAlbumKeys.filter { $0.sourceID == sourceID && !$0.relativePath.isEmpty }.sorted {
+                    compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
+                }
+                if !albums.isEmpty {
+                    Section("当前来源的专辑") {
+                        ForEach(albums, id: \.self) { album in
+                            let title = model.sourceAlbumIndex.displayNames[album]
+                                ?? String(album.relativePath.split(separator: "/").last!)
+                            Button { navigate(.folder(sourceID, album.relativePath)) } label: {
+                                Label(title, systemImage: page == .folder(sourceID, album.relativePath)
+                                      ? "checkmark" : "photo.on.rectangle")
+                            }
+                        }
+                    }
+                }
+            }
+            if !model.snapshot.sources.isEmpty { Divider() }
+            Button("添加媒体源…", action: chooseFolder).disabled(!canChooseFolder)
+        } label: {
+            compactSidebarIcon("folder", active: page.sourceID != nil)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("源")
+        .help("选择媒体源或当前来源的专辑")
+    }
+
+    private var compactAlbumMenu: some View {
+        let active = if case .virtual = page { true } else { false }
+        return Menu {
+            if model.snapshot.albums.isEmpty {
+                Text("暂无合集")
+            }
+            ForEach(model.snapshot.albums) { album in
+                Button { navigate(.virtual(album.id)) } label: {
+                    Label(album.name, systemImage: page == .virtual(album.id) ? "checkmark" : "rectangle.stack")
+                }
+            }
+        } label: {
+            compactSidebarIcon("square.stack", active: active)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("合集")
+        .help("选择合集")
+    }
+
+    private func compactSidebarIcon(_ symbol: String, active: Bool) -> some View {
+        let size = LibraryTitleBarLayout.buttonSize
+        return Image(systemName: symbol)
+            .foregroundStyle(active ? Color.ipreviewAccent : Color.libraryInk)
+            .frame(width: size, height: size)
+            .background(Color.ipreviewAccent.opacity(active ? 0.16 : 0), in: .rect(cornerRadius: 7))
+            .contentShape(Rectangle())
     }
 
     private func sidebar(_ scope: ContentScope) -> some View {
@@ -504,14 +627,7 @@ struct LibraryView: View {
                     sidebarRow("媒体库", icon: "photo.on.rectangle.angled", active: page == .library) {
                         navigate(.library)
                     }
-                    Button { showSearch(.global) } label: {
-                        Image(systemName: "magnifyingglass")
-                            .frame(width: 27, height: 27)
-                    }
-                    .buttonStyle(LibraryIconButtonStyle())
-                    .accessibilityLabel("全局搜索")
-                    .accessibilityIdentifier("show-global-search")
-                    .help("搜索所有媒体源（⇧⌘F）")
+                    globalSearchButton
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
@@ -1368,7 +1484,8 @@ struct LibraryView: View {
         Array(repeating: GridItem(.flexible(minimum: 148), spacing: 15), count: max(1, Int((width - 33) / 230)))
     }
 
-    private func showSettings() {
+    private func showSettings(_ page: LibrarySettingsSheet.Page = .general) {
+        settingsPage = page
         settingsSheet = true
     }
 

@@ -2,6 +2,17 @@ import AppKit
 import SwiftUI
 import iPreviewCore
 
+enum LibrarySidebarCollapse: String, CaseIterable {
+    case hidden, compact
+
+    var title: String {
+        switch self {
+        case .hidden: "全部收起"
+        case .compact: "简洁模式"
+        }
+    }
+}
+
 enum LibraryTheme: String, CaseIterable {
     case system, light, dark
 
