@@ -25,6 +25,45 @@ internal static class WaveInfoChecks
             "unfinished INFO text is ignored");
     }
 
+    public static async Task RunWriteBack(string work)
+    {
+        var samples = Chunk("data", [0, 0, 1, 0, 2, 0, 3, 0]);
+        var comment = Chunk("ICMT", "Keep\0"u8.ToArray());
+        var initial = Riff([
+            .. Chunk("fmt ", [1, 0, 1, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0]),
+            .. Chunk("LIST", [.. "INFO"u8, .. comment]),
+            .. samples,
+        ]);
+        var source = Path.Combine(work, "metadata-source");
+        Directory.CreateDirectory(source);
+        var path = Path.Combine(source, "Track.wav");
+        File.WriteAllBytes(path, initial);
+        using var catalog = new Catalog(Path.Combine(work, "metadata-catalog"));
+        catalog.Import(source, Layout.Flat, MediaFiles.Scan(source, Layout.Flat));
+        var media = catalog.Read().Media.Single();
+        var edit = catalog.EditFileMetadata(media);
+        Require(catalog.SaveFileMetadata(edit, "", "") is null, "unchanged fields skip write-back");
+        var folder = catalog.SaveFileMetadata(edit, "标题 Ω", "艺人 🎵");
+        Require(folder is not null && File.ReadAllBytes(Path.Combine(folder, "original.wav")).SequenceEqual(initial),
+            "an exact original is archived");
+
+        var saved = File.ReadAllBytes(path);
+        Require(await Read(saved) == ("标题 Ω", "艺人 🎵"), "the independent INFO reader sees both saved fields");
+        Require(saved.AsSpan().EndsWith(samples) && saved.AsSpan().IndexOf(comment) >= 0, "samples and other metadata are retained");
+        try
+        {
+            catalog.SaveFileMetadata(edit, "stale", "");
+            throw new InvalidOperationException("Stale metadata edit was accepted.");
+        }
+        catch (IOException) { Require(File.ReadAllBytes(path).SequenceEqual(saved), "a stale edit leaves the file intact"); }
+
+        var version = catalog.ReadFileMetadataHistory(media).Single();
+        var restore = catalog.PreviewFileMetadataRollback(media, version);
+        catalog.RollbackFileMetadata(restore);
+        Require(File.ReadAllBytes(path).SequenceEqual(initial), "clear through restore retains the complete fixture");
+        Require(catalog.ReadFileMetadataHistory(media).Any(item => item.Restores == version.Id), "restore records a new history version");
+    }
+
     private static async Task<(string? Title, string? Artist)> Read(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes, writable: false);

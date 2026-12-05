@@ -13,10 +13,12 @@ internal static class FileMetadataHistory
 {
     internal const string Pending = "pending.json";
     internal const string Committed = "version.json";
+    internal const string Mp3OriginalsDirectory = "MP3 Originals";
+    internal const string MediaOriginalsDirectory = "Media Originals";
     private static readonly JsonSerializerOptions Format = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     internal static string Root(string directory, Media media) =>
-        Path.Combine(directory, Extension(media) == ".mp3" ? "MP3 Originals" : "Media Originals");
+        Path.Combine(directory, Extension(media) == ".mp3" ? Mp3OriginalsDirectory : MediaOriginalsDirectory);
 
     internal static string OriginalName(Media media) => "original" + Extension(media);
 

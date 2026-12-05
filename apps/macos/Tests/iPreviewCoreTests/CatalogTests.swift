@@ -110,7 +110,7 @@ struct CatalogChecks {
     static func checkMetadataWriteBack() async throws {
         // Mono PCM with four samples and an unrelated RIFF INFO comment.
         let initial = Data([
-            82, 73, 70, 70, 64, 0, 0, 0, 87, 65, 86, 69,
+            82, 73, 70, 70, 70, 0, 0, 0, 87, 65, 86, 69,
             102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
             64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0,
             76, 73, 83, 84, 18, 0, 0, 0, 73, 78, 70, 79,

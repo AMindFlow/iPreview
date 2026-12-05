@@ -32,8 +32,8 @@ internal sealed partial class Catalog
         var settings = new[] { BackupSettingsFile, LegacyBackupSettingsFile };
         foreach (var name in settings)
             WorkspaceStore.CopyOwnedEntry(Path.Combine(dataDirectory, name), Path.Combine(destination, name), directory: false, cancellation);
-        foreach (var source in new[] { Mp3MetadataHistory.Root(dataDirectory), Path.Combine(dataDirectory, "Media Originals") })
-            WorkspaceStore.CopyOwnedEntry(source, Path.Combine(destination, Path.GetFileName(source)), directory: true, cancellation);
+        foreach (var name in new[] { FileMetadataHistory.Mp3OriginalsDirectory, FileMetadataHistory.MediaOriginalsDirectory })
+            WorkspaceStore.CopyOwnedEntry(Path.Combine(dataDirectory, name), Path.Combine(destination, name), directory: true, cancellation);
 
         cancellation.ThrowIfCancellationRequested();
         SaveCompatibilityBackup(GetCatalogPath(dataDirectory), GetCatalogPath(destination));

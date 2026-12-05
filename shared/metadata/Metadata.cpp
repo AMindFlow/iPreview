@@ -386,7 +386,7 @@ std::string indexCode(uint32_t index) {
     return code(bytes.data());
 }
 
-void requireSelfContained(const Atom &track) {
+void requireSelfContained(const Atom &track, const std::vector<Slice> &slices) {
     auto find = [](const Bytes &bytes, std::string_view id) {
         auto children = atoms(bytes);
         auto *child = unique(children, id);
@@ -403,6 +403,24 @@ void requireSelfContained(const Atom &track) {
     for (const auto &entry : entries) {
         require((entry.kind == "url " || entry.kind == "alis") && entry.body.size() == 4 &&
             integer(entry.body.data()) == 1);
+    }
+    auto sampleTable = atoms(find(information, "stbl"));
+    auto *offsets = unique(sampleTable, "stco");
+    auto *wideOffsets = unique(sampleTable, "co64");
+    require((offsets == nullptr) != (wideOffsets == nullptr));
+    require(unique(sampleTable, "saio") == nullptr && unique(sampleTable, "senc") == nullptr);
+    const auto &table = (offsets ? offsets : wideOffsets)->body;
+    const size_t width = wideOffsets ? 8 : 4;
+    require(table.size() >= 8 && integer(table.data()) == 0);
+    const auto count = integer(table.data() + 4);
+    require((table.size() - 8) % width == 0 && count == (table.size() - 8) / width);
+    for (size_t offset = 8; offset < table.size(); offset += width) {
+        const auto value = width == 8
+            ? (static_cast<uint64_t>(integer(table.data() + offset)) << 32) | integer(table.data() + offset + 4)
+            : integer(table.data() + offset);
+        require(std::any_of(slices.begin(), slices.end(), [&](const Slice &slice) {
+            return slice.kind == "mdat" && value >= slice.body() && value < slice.offset + slice.length;
+        }));
     }
 }
 
@@ -437,19 +455,21 @@ struct Movie final : Format {
                 require(movie.empty());
                 movieOffset = offset;
                 movie = atoms(input.bytes(offset + header, length - header));
-                require(unique(movie, "mvhd") != nullptr && unique(movie, "mvex") == nullptr);
-                bool hasTrack = false;
-                for (const auto &child : movie) {
-                    if (child.kind != "trak") continue;
-                    requireSelfContained(child);
-                    hasTrack = true;
-                }
-                require(hasTrack);
             }
             slices.push_back({kind, offset, length, header});
             offset += length;
         }
         require(hasData && !movie.empty());
+        require(unique(movie, "mvhd") != nullptr);
+        bool hasTrack = false;
+        for (const auto &child : movie) {
+            // Reference and compressed movies can contain offsets into the original moov.
+            require(child.kind != "mvex" && child.kind != "rmra" && child.kind != "cmov" && child.kind != "meco");
+            if (child.kind != "trak") continue;
+            requireSelfContained(child, slices);
+            hasTrack = true;
+        }
+        require(hasTrack);
         update(movie, nullptr, false, &values, &seen);
     }
 
@@ -511,6 +531,7 @@ struct Movie final : Format {
                          Values *initial, std::array<bool, 2> *seen) {
         require(metadata.body.size() >= 4 && integer(metadata.body.data()) == 0);
         auto parts = atoms(metadata.body, 4);
+        require(unique(parts, "iloc") == nullptr && unique(parts, "ipro") == nullptr);
         auto *handler = unique(parts, "hdlr");
         require(handler && handler->body.size() >= 12);
         const auto kind = code(handler->body.data() + 8);

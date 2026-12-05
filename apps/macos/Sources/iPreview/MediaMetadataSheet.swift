@@ -120,6 +120,7 @@ struct MediaMetadataSheet: View {
                 field("时长", metadata.duration.map(videoTimeLabel))
                 field("标题", metadata.title)
                 field("作者", metadata.author)
+                if let artist = metadata.artist { field("艺人", artist.isEmpty ? nil : artist) }
             }
         }
     }
@@ -319,9 +320,16 @@ struct MediaMetadataSheet: View {
         } catch {
             return .failure(FileError.unavailable)
         }
+        let item = media
+        let fields = await Task.detached { try? Mp3MetadataEdit.readContainerFields(item) }.value
         do {
-            return .success(try await MediaMetadata.read(from: url, kind: media.kind))
+            let metadata = try await MediaMetadata.read(from: url, kind: media.kind)
+            return .success(fields.map { metadata.applying(title: $0.title, artist: $0.artist) } ?? metadata)
         } catch {
+            if let fields {
+                return .success(MediaMetadata(resolution: nil, duration: nil, title: nil, author: nil)
+                    .applying(title: fields.title, artist: fields.artist))
+            }
             return .failure(MediaMetadata.ReadError.unreadable(media.kind))
         }
     }

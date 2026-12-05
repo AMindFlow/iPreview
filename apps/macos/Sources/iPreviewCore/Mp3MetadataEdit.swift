@@ -51,6 +51,18 @@ public struct Mp3MetadataEdit: Sendable {
 
     public static func supports(_ media: Media) -> Bool { MetadataFileFormat(media) != nil }
 
+    public static func readContainerFields(_ media: Media) throws -> (title: String, artist: String)? {
+        guard let format = MetadataFileFormat(media), format != .mp3 else { return nil }
+        let url = try media.readableURL()
+        let handle = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard handle >= 0 else { throw FileError.unavailable }
+        let file = FileHandle(fileDescriptor: handle, closeOnDealloc: true)
+        let before = try Mp3FileIdentity(file)
+        let tags = try ContainerMetadataTags(file, format: format)
+        guard try Mp3FileIdentity(file) == before else { throw Mp3EditError.changed }
+        return (tags.title, tags.artist)
+    }
+
     static func historyPayload(for media: Media) throws -> String {
         guard let format = MetadataFileFormat(media) else { throw Mp3EditError.unavailable }
         let source = try Mp3SourceDirectory(media).openFile(media.name, writable: false)

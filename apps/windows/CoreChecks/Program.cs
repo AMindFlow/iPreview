@@ -77,6 +77,7 @@ try
 {
     CompatibilityBackupChecks.Run(work);
     WorkspaceChecks.Run(work);
+    await WaveInfoChecks.RunWriteBack(work);
     CheckMediaSort(work);
     CheckNativeVideoFormats(work);
     CheckAudioCatalogUpgrade(work);
