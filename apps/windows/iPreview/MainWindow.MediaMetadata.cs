@@ -56,10 +56,10 @@ public sealed partial class MainWindow
             switch (action)
             {
                 case MediaMetadataAction.Edit:
-                    await EditMp3Metadata(item);
+                    await EditFileMetadata(item);
                     break;
                 case MediaMetadataAction.History:
-                    await ShowMp3HistoryAsync(item);
+                    await ShowFileMetadataHistoryAsync(item);
                     break;
                 default:
                     return;
@@ -67,7 +67,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private HyperlinkButton Mp3BackupLink(Media item, Mp3MetadataVersion version, TextBlock status,
+    private HyperlinkButton FileMetadataBackupLink(Media item, FileMetadataVersion version, TextBlock status,
         Func<Task>? refresh = null)
     {
         var link = new HyperlinkButton { Content = "查看原件备份" };
@@ -80,7 +80,7 @@ public sealed partial class MainWindow
                 try
                 {
                     var catalog = Database;
-                    backup = await Task.Run(() => catalog.Mp3HistoryBackup(item, version));
+                    backup = await Task.Run(() => catalog.FileMetadataBackup(item, version));
                 }
                 catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
                 {
@@ -132,7 +132,7 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close,
         };
         var showingHistory = false;
-        var isMp3 = item.IsAudio && Path.GetExtension(item.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase);
+        var editable = FileMetadataEdit.EditableExtension(item) is not null;
         var historyStatus = HistoryText("");
         historyStatus.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(historyStatus, AutomationLiveSetting.Polite);
@@ -143,7 +143,7 @@ public sealed partial class MainWindow
             Visibility = Visibility.Collapsed,
         };
         var openHistory = new HyperlinkButton { Content = "历史" };
-        if (isMp3)
+        if (editable)
         {
             dialog.SecondaryButtonText = "编辑";
             dialog.IsSecondaryButtonEnabled = false;
@@ -169,11 +169,11 @@ public sealed partial class MainWindow
             try
             {
                 var catalog = Database;
-                var latest = await Task.Run(() => catalog.LatestUsableMp3HistoryVersion(item));
+                var latest = await Task.Run(() => catalog.LatestUsableFileMetadataVersion(item));
                 if (latest is null || token.IsCancellationRequested)
                     return;
                 historyActions.Children.Add(openHistory);
-                historyActions.Children.Add(Mp3BackupLink(item, latest, historyStatus, RefreshHistoryLinks));
+                historyActions.Children.Add(FileMetadataBackupLink(item, latest, historyStatus, RefreshHistoryLinks));
                 historyActions.Visibility = Visibility.Visible;
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
@@ -184,7 +184,7 @@ public sealed partial class MainWindow
 
         dialog.Opened += async (_, _) =>
         {
-            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested && isMp3)
+            if (await PopulateMediaMetadataAsync(item, values, token) && !token.IsCancellationRequested && editable)
             {
                 dialog.IsSecondaryButtonEnabled = true;
                 await RefreshHistoryLinks();
@@ -203,7 +203,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task EditMp3Metadata(Media item)
+    private async Task EditFileMetadata(Media item)
     {
         var status = new TextBlock { Text = "正在读取…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -222,7 +222,7 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close,
         };
 
-        Mp3MetadataEdit? edit = null;
+        FileMetadataEdit? edit = null;
         var saving = false;
         var closed = false;
         dialog.Opened += async (_, _) =>
@@ -230,7 +230,7 @@ public sealed partial class MainWindow
             try
             {
                 var catalog = Database;
-                var opened = await Task.Run(() => catalog.EditMp3Metadata(item));
+                var opened = await Task.Run(() => catalog.EditFileMetadata(item));
                 if (closed)
                     return;
                 edit = opened;
@@ -259,7 +259,7 @@ public sealed partial class MainWindow
             {
                 var catalog = Database;
                 if (edit is { } editing)
-                    await Task.Run(() => catalog.SaveMp3Metadata(editing, newTitle, newArtist));
+                    await Task.Run(() => catalog.SaveFileMetadata(editing, newTitle, newArtist));
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
             {
@@ -298,8 +298,20 @@ public sealed partial class MainWindow
             return false;
         }
 
+        (string Title, string Artist)? writable = null;
         try
         {
+            if (FileMetadataEdit.EditableExtension(item) is { } extension && extension != ".mp3")
+            {
+                try
+                {
+                    writable = await Task.Run(() => FileMetadataEdit.ReadContainerFields(item, extension), token);
+                }
+                catch (Exception error) when (MediaFailure(error))
+                {
+                    // The system reader also recognizes files with containers outside the write-back contract.
+                }
+            }
             var metadata = await MediaMetadata.ReadAsync(file, item.Kind, token);
             if (token.IsCancellationRequested)
                 return false;
@@ -307,7 +319,10 @@ public sealed partial class MainWindow
             const string missing = "未提供";
             var size = metadata.Width > 0 && metadata.Height > 0 ? $"{metadata.Width} × {metadata.Height}" : missing;
             var duration = metadata.Duration > TimeSpan.Zero ? FormatTime(metadata.Duration) : missing;
-            var details = $"时长  {duration}\n标题  {metadata.Title ?? missing}\n作者  {metadata.Author ?? missing}";
+            var title = writable is { } fields ? HistoryValue(fields.Title) : metadata.Title ?? missing;
+            var details = $"时长  {duration}\n标题  {title}\n作者  {metadata.Author ?? missing}";
+            if (writable is { } tags)
+                details += $"\n艺人  {HistoryValue(tags.Artist)}";
             values.Text = item.IsVideo ? $"分辨率（像素）  {size}\n{details}" : details;
             return true;
         }
@@ -317,7 +332,14 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is InvalidDataException || MediaFailure(error))
         {
             if (!token.IsCancellationRequested)
+            {
                 values.Text = item.IsAudio ? "无法识别音频元信息。" : "无法识别视频元信息。";
+                if (writable is { } tags)
+                {
+                    values.Text += $"\n标题  {HistoryValue(tags.Title)}\n艺人  {HistoryValue(tags.Artist)}";
+                    return true;
+                }
+            }
         }
         return false;
     }
