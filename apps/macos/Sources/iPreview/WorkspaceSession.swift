@@ -111,13 +111,23 @@ final class WorkspaceSession {
             try WorkspaceDirectory.requireSeparate(url, from: [registryDirectory])
             let roots = workspaceRoots
             let installation = installation
-            let catalog = try await Task.detached(priority: .userInitiated) {
-                let otherSources = Self.sourceRoots(of: roots, except: url)
-                return try WorkspaceDirectory.open(url, mode: mode, workspaceRoots: roots, sourceRoots: otherSources,
-                                                   installation: installation)
-            }.value
-            _ = try await catalog.snapshot()
+            let openDestination = {
+                let catalog = try await Task.detached(priority: .userInitiated) {
+                    let otherSources = Self.sourceRoots(of: roots, except: url)
+                    return try WorkspaceDirectory.open(url, mode: mode, workspaceRoots: roots, sourceRoots: otherSources,
+                                                       installation: installation)
+                }.value
+                _ = try await catalog.snapshot()
+                return catalog
+            }
+            let outgoing = model
+            let catalog = if let outgoing {
+                try await outgoing.performWorkspaceOperation { _ in try await openDestination() }
+            } else {
+                try await openDestination()
+            }
             try activate(catalog, at: url, existing: existing)
+            outgoing?.finishWorkspaceSwitch()
         }
     }
 
@@ -137,6 +147,7 @@ final class WorkspaceSession {
                                                        sourceRoots: otherSources, installation: installation)
                 }
                 try activate(migrated, at: destination, existing: true)
+                model.finishWorkspaceSwitch()
                 notice = "已迁移到新工作区，原目录仍可打开。"
             }
             migration = nil

@@ -28,7 +28,6 @@ public actor Catalog {
     ]
     let database: Database
     let directory: URL
-    private let workspaceLock: WorkspaceLock?
     var sourceUndoStack: [SourceOperationUndo] = []
     public nonisolated let renameRecoveryNotice: String?
 
@@ -38,7 +37,6 @@ public actor Catalog {
 
     public init(directory: URL, appBundle: Bundle = .main, workspaceLock: WorkspaceLock? = nil) throws {
         self.directory = directory
-        self.workspaceLock = workspaceLock
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = Self.catalogFile(in: directory)
         let exists = FileManager.default.fileExists(atPath: file.path)
@@ -52,7 +50,7 @@ public actor Catalog {
                     _ = try Self.catalogVersion(in: old, file: file, schema: schema)
                 }
             }
-            database = try Database(url: file)
+            database = try Database(url: file, workspaceLock: workspaceLock)
             // Rebuilding media must preserve existing dependent rows, including cascaded work roles.
             try database.script("PRAGMA foreign_keys = OFF")
             try database.transaction {

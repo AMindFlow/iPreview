@@ -264,7 +264,7 @@ final class LibraryModel {
     }
 
     private func rescanMonitored(_ source: Source, pending: PendingSourceScan, whenAllowed: () -> Bool) async {
-        guard let catalog else { return }
+        guard catalog != nil else { return }
         let generation = foregroundGeneration
         let echoes = sourceEchoes[source.id] ?? [:]
         let previousSnapshot = snapshot
@@ -290,7 +290,7 @@ final class LibraryModel {
         }.value
         guard !Task.isCancelled else { return }
         guard let current = snapshot.sources.first(where: { $0.id == source.id }), current.path == source.path else { return }
-        guard whenAllowed(), !isForegroundWorking, current == source, foregroundGeneration == generation else {
+        guard let catalog, whenAllowed(), !isForegroundWorking, current == source, foregroundGeneration == generation else {
             scheduleScan(source.id, pending)
             return
         }
@@ -677,6 +677,11 @@ final class LibraryModel {
 }
 
 extension LibraryModel {
+    func finishWorkspaceSwitch() {
+        precondition(!isForegroundWorking)
+        catalog = nil
+    }
+
     func performWorkspaceOperation<T: Sendable>(_ operation: (Catalog) async throws -> T) async throws -> T {
         let catalog = try backupCatalog()
         beginProtectedWork()
