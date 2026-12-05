@@ -22,6 +22,9 @@ private struct WorkspaceRegistry: Codable, Sendable {
             var registry = try read(in: directory)
             let path = url.path
             registry.directories.removeAll { $0 == path }
+            try WorkspaceDirectory.requireSeparate(url, from: registry.directories.map {
+                URL(fileURLWithPath: $0, isDirectory: true)
+            })
             registry.directories.insert(path, at: 0)
             registry.current = path
             try JSONEncoder().encode(registry).write(to: file(in: directory), options: .atomic)
@@ -65,8 +68,13 @@ final class WorkspaceSession {
     var currentDirectory: URL? { model?.dataDirectory }
     var isIsolated: Bool { isolatedDirectory != nil }
 
-    private var workspaceRoots: [URL] { isIsolated ? [] : recent + [defaultDirectory] }
-    private var protectedRoots: [URL] { workspaceRoots + [registryDirectory, installation] }
+    private func workspaceRoots() throws -> [URL] {
+        guard !isIsolated else { return [] }
+        let sharedRegistry = try WorkspaceRegistry.read(in: registryDirectory)
+        let defaultPath = WorkspaceDirectory.path(defaultDirectory)
+        let paths = [defaultPath] + sharedRegistry.directories.filter { $0 != defaultPath }
+        return paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
 
     func start() async {
         guard !started else { return }
@@ -99,7 +107,7 @@ final class WorkspaceSession {
     }
 
     private func open(_ url: URL, mode: WorkspaceDirectory.Opening) async {
-        guard operation == nil else { return }
+        guard operation == nil, migration == nil else { return }
         if currentDirectory.map(WorkspaceDirectory.path) == WorkspaceDirectory.path(url) {
             error = nil
             compatibility = nil
@@ -109,18 +117,19 @@ final class WorkspaceSession {
         let existing = FileManager.default.fileExists(atPath: Catalog.catalogFile(in: url).path)
         await run(.opening) {
             try WorkspaceDirectory.requireSeparate(url, from: [registryDirectory])
-            let roots = workspaceRoots
+            let outgoing = model
+            let roots = try workspaceRoots()
+            let currentSources = outgoing?.snapshot.sources.map(\.url) ?? []
             let installation = installation
             let openDestination = {
                 let catalog = try await Task.detached(priority: .userInitiated) {
-                    let otherSources = Self.sourceRoots(of: roots, except: url)
+                    let otherSources = currentSources + Self.sourceRoots(of: roots, except: url)
                     return try WorkspaceDirectory.open(url, mode: mode, workspaceRoots: roots, sourceRoots: otherSources,
                                                        installation: installation)
                 }.value
                 _ = try await catalog.snapshot()
                 return catalog
             }
-            let outgoing = model
             let catalog = if let outgoing {
                 try await outgoing.performWorkspaceOperation { _ in try await openDestination() }
             } else {
@@ -136,7 +145,7 @@ final class WorkspaceSession {
         migration = Task {
             await run(.migrating) {
                 try WorkspaceDirectory.requireSeparate(destination, from: [registryDirectory])
-                let roots = workspaceRoots
+                let roots = try workspaceRoots()
                 let installation = installation
                 let directory = model.dataDirectory
                 let otherSources = await Task.detached(priority: .utility) {
@@ -170,7 +179,8 @@ final class WorkspaceSession {
         let directory = URL(fileURLWithPath: WorkspaceDirectory.path(selected), isDirectory: true)
         if !isIsolated { registry = try WorkspaceRegistry.select(directory, in: registryDirectory) }
         model = LibraryModel(directory: directory, catalog: catalog, existing: existing, isolated: isIsolated) { [weak self] in
-            self?.protectedRoots ?? []
+            guard let self else { return [] }
+            return try self.workspaceRoots() + [self.registryDirectory, self.installation]
         }
     }
 

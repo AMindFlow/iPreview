@@ -38,11 +38,11 @@ final class LibraryModel {
     let dataDirectory: URL
     private let isolatedCatalog: Bool
     private let existingCatalog: Bool
-    private let protectedWorkspaceRoots: @MainActor () -> [URL]
+    private let protectedWorkspaceRoots: @MainActor () throws -> [URL]
     private var pendingCatalog: Catalog?
 
     init(directory: URL, catalog: Catalog, existing: Bool, isolated: Bool,
-         protectedWorkspaceRoots: @escaping @MainActor () -> [URL]) {
+         protectedWorkspaceRoots: @escaping @MainActor () throws -> [URL]) {
         dataDirectory = directory
         pendingCatalog = catalog
         existingCatalog = existing
@@ -747,7 +747,7 @@ extension LibraryModel {
 
     func previewRestore(_ backup: PortableLibraryBackup, mappings: [Int64: URL]) async throws -> LibraryRestorePreview {
         let directory = dataDirectory
-        let protected = protectedWorkspaceRoots()
+        let protected = try protectedWorkspaceRoots()
         let task = Task.detached(priority: .userInitiated) {
             for source in mappings.values { try WorkspaceDirectory.requireSeparate(source, from: protected) }
             return try backup.preview(mappings: mappings, dataDirectory: directory)
@@ -764,7 +764,7 @@ extension LibraryModel {
         beginProtectedWork()
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
-        let protected = protectedWorkspaceRoots()
+        let protected = try protectedWorkspaceRoots()
         for source in preview.sources.compactMap(\.folder) {
             try WorkspaceDirectory.requireSeparate(source, from: protected)
         }
@@ -851,7 +851,7 @@ extension LibraryModel {
     }
 
     private func protectedBackupFolders(_ catalog: Catalog) async throws -> [URL] {
-        [dataDirectory] + protectedWorkspaceRoots() + (try await catalog.backupSourceFolders())
+        [dataDirectory] + (try protectedWorkspaceRoots()) + (try await catalog.backupSourceFolders())
     }
 
     private func beginProtectedWork() {

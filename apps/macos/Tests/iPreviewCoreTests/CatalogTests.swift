@@ -1030,7 +1030,9 @@ struct CatalogChecks {
         }
 
         let workspaceA = try open(first)
-        try expectError(WorkspaceDirectoryError.self) { try open(first, mode: .existing) }
+        try withExtendedLifetime(workspaceA) {
+            try expectError(WorkspaceDirectoryError.self) { try open(first, mode: .existing) }
+        }
         let workspaceB = try open(second)
         try expectError(WorkspaceDirectoryError.self) { try open(source, sources: [source]) }
         try expectError(WorkspaceDirectoryError.self) { try open(installation) }
@@ -1077,7 +1079,9 @@ struct CatalogChecks {
             let duplicate = try Data(contentsOf: target.appending(path: file))
             try verify(duplicate == original)
         }
-        try expectError(WorkspaceDirectoryError.self) { try open(target, mode: .existing) }
+        try withExtendedLifetime(migrated) {
+            try expectError(WorkspaceDirectoryError.self) { try open(target, mode: .existing) }
+        }
     }
 
     static func checkPersistence() async throws {
