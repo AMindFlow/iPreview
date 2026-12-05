@@ -47,7 +47,7 @@ public sealed partial class MainWindow
     private FrameworkElement GeneralSettingsPage()
     {
         var panel = new StackPanel { Spacing = 12 };
-        var mode = new ComboBox { Header = "收起侧边栏时", ItemsSource = new[] { "完全隐藏", "紧凑图标栏" } };
+        var mode = new ComboBox { Header = "侧边栏收起时", ItemsSource = new[] { "全部收起", "简洁模式" } };
         mode.SelectedIndex = compactSidebarRail ? 1 : 0;
         var feedback = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Error, Title = "无法保存侧边栏设置" };
         panel.Children.Add(mode);
