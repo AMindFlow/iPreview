@@ -28,7 +28,14 @@ public sealed partial class MainWindow
             menu.Opening += (_, _) => metadata.IsEnabled = CanShowMediaMetadata;
             metadata.Click += async (_, _) => await ShowMediaMetadataAsync(tile.Media);
         }
-        if (tile.Media.Available)
+        if (current.Album is long album)
+        {
+            var remove = new MenuFlyoutItem { Text = "从合集移除" };
+            menu.Items.Add(remove);
+            menu.Opening += (_, _) => remove.IsEnabled = CanRemoveAlbumMember(album);
+            remove.Click += (_, _) => RemoveAlbumMember(album, tile.Media.Id);
+        }
+        else if (tile.Media.Available)
         {
             var trash = new MenuFlyoutItem { Text = "将原文件移到回收站…" };
             menu.Items.Add(trash);

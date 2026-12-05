@@ -8,7 +8,7 @@ public sealed partial class MainWindow
 {
     private async Task ConfirmMediaTrashAsync(Media item)
     {
-        if (busy || catalog is null || SelectingAlbumMembers)
+        if (busy || catalog is null || SelectingAlbumMembers || current.Album is not null)
             return;
 
         SetBusy(true);

@@ -788,6 +788,13 @@ public sealed partial class MainWindow : Window
                 args.Handled = true;
             return;
         }
+        if (args.Key == VirtualKey.Delete && current.Album is long album)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown && Selection is { } member)
+                RemoveAlbumMember(album, member.Media.Id);
+            return;
+        }
         if (args.Key == VirtualKey.Escape && VisibleSource is not null && current.Folder is not null)
         {
             args.Handled = true;

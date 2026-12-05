@@ -38,8 +38,16 @@ private struct LibraryMetadataActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
 
-private struct LibraryTrashActionKey: FocusedValueKey {
-    typealias Value = @MainActor (Bool) -> Void
+struct LibraryMediaRemovalCommand {
+    static let albumTitle = "从合集移除"
+    static let trashTitle = "将原文件移到废纸篓…"
+
+    let title: String
+    let perform: (@MainActor (Bool) -> Void)?
+}
+
+private struct LibraryMediaRemovalKey: FocusedValueKey {
+    typealias Value = LibraryMediaRemovalCommand
 }
 
 private struct LibraryUndoActionKey: FocusedValueKey {
@@ -70,9 +78,9 @@ extension FocusedValues {
         set { self[LibraryMetadataActionKey.self] = newValue }
     }
 
-    var libraryTrashAction: (@MainActor (Bool) -> Void)? {
-        get { self[LibraryTrashActionKey.self] }
-        set { self[LibraryTrashActionKey.self] = newValue }
+    var libraryMediaRemoval: LibraryMediaRemovalCommand? {
+        get { self[LibraryMediaRemovalKey.self] }
+        set { self[LibraryMediaRemovalKey.self] = newValue }
     }
 
     var libraryUndoAction: (@MainActor (Bool) -> Void)? {
@@ -111,7 +119,7 @@ private struct MediaPreviewCommands: Commands {
 private struct LibraryFileCommands: Commands {
     @FocusedValue(\.libraryImportAction) private var importFolder
     @FocusedValue(\.libraryBackupAction) private var manageBackups
-    @FocusedValue(\.libraryTrashAction) private var trashMedia
+    @FocusedValue(\.libraryMediaRemoval) private var mediaRemoval
     @FocusedValue(\.libraryUndoAction) private var undoMedia
 
     var body: some Commands {
@@ -123,14 +131,14 @@ private struct LibraryFileCommands: Commands {
                 .disabled(manageBackups == nil)
         }
         CommandGroup(after: .pasteboard) {
-            Button("将原文件移到废纸篓…") {
+            Button(mediaRemoval?.title ?? LibraryMediaRemovalCommand.trashTitle) {
                 let event = NSApp.currentEvent
                 let direct = event?.type == .keyDown && event?.keyCode == UInt16(kVK_Delete)
                     && event?.modifierFlags.contains(.command) == true
-                if !(direct && event?.isARepeat == true) { trashMedia?(direct) }
+                if !(direct && event?.isARepeat == true) { mediaRemoval?.perform?(direct) }
             }
             .keyboardShortcut(.delete, modifiers: .command)
-            .disabled(trashMedia == nil)
+            .disabled(mediaRemoval?.perform == nil)
         }
         if let undoMedia {
             CommandGroup(replacing: .undoRedo) {

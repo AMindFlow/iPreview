@@ -79,12 +79,41 @@ public sealed partial class MainWindow
             Database.RemoveFromAlbum(album, albumRemovalIds);
             var previous = selectionBeforeAlbumRemoval;
             ClearAlbumSelection();
-            Reload(previous);
-            if (tiles.Count == 0)
-                EmptyAlbumAddButton.Focus(FocusState.Programmatic);
-            else
-                FocusSelectedMedia();
+            ReloadAfterAlbumRemoval(previous);
         }
         catch (InvalidOperationException error) { ShowNotice("无法移除引用", error.Message); }
+    }
+
+    private bool CanRemoveAlbumMember(long album) =>
+        catalog is not null && !busy && !SelectingAlbumMembers && current.Album == album;
+
+    private void RemoveAlbumMember(long album, long mediaId)
+    {
+        if (!CanRemoveAlbumMember(album))
+            return;
+
+        var selected = Selection?.Media.Id;
+        if (selected == mediaId)
+        {
+            var index = ActiveMediaBrowser.SelectedIndex;
+            var neighbor = tiles.ElementAtOrDefault(index + 1) ?? tiles.ElementAtOrDefault(index - 1);
+            selected = neighbor?.Media.Id;
+        }
+
+        try
+        {
+            Database.RemoveFromAlbum(album, [mediaId]);
+            ReloadAfterAlbumRemoval(selected);
+        }
+        catch (InvalidOperationException error) { ShowNotice("无法移除引用", error.Message); }
+    }
+
+    private void ReloadAfterAlbumRemoval(long? selected)
+    {
+        Reload(selected);
+        if (tiles.Count == 0)
+            EmptyAlbumAddButton.Focus(FocusState.Programmatic);
+        else
+            FocusSelectedMedia();
     }
 }

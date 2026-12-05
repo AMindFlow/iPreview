@@ -21,8 +21,8 @@ struct LibraryView: View {
     @ViewState private var sourceDeletion: SourceDeletion?
     @State private var scanReportSource: Source?
     @ViewState private var mediaTrash: MediaTrashConfirmation?
-    @ViewState private var trashInFlight: MediaTrashSelection?
-    @ViewState private var clearedTrashID: Int64?
+    @ViewState private var removalInFlight: MediaRemovalSelection?
+    @ViewState private var clearedMediaID: Int64?
     @ViewState private var browserPresentation: BrowserPresentation?
     @ViewState private var pendingSourceShortcuts: [PendingSourceShortcut] = []
     @ViewState private var sourceActionRunning = false
@@ -65,7 +65,7 @@ struct LibraryView: View {
         var relativePath: String?
     }
 
-    private struct MediaTrashSelection {
+    private struct MediaRemovalSelection {
         let page: LibraryPage
         let targetID: Int64
         let orderedIDs: [Int64]
@@ -80,7 +80,7 @@ struct LibraryView: View {
 
     private struct MediaTrashConfirmation {
         let target: SourceMediaTrashTarget
-        let selection: MediaTrashSelection
+        let selection: MediaRemovalSelection
     }
 
     private struct BrowserPresentation: Equatable {
@@ -88,7 +88,7 @@ struct LibraryView: View {
         let items: [Media]
     }
 
-    private enum SourceShortcut { case trash, undo }
+    private enum SourceShortcut { case remove, undo }
 
     private struct PendingSourceShortcut {
         let kind: SourceShortcut
@@ -247,7 +247,7 @@ struct LibraryView: View {
             Button("取消", role: .cancel) {}
                 .keyboardShortcut(.defaultAction)
             Button("移到废纸篓", role: .destructive) {
-                runMediaTrash(confirmation.selection) { await model.trashMedia(confirmation.target) }
+                runMediaRemoval(confirmation.selection) { await model.trashMedia(confirmation.target) }
             }
         } message: { confirmation in
             Text("\(confirmation.target.media.name)\n将原文件移到废纸篓，合集引用保留。可撤销此次回收。")
@@ -319,7 +319,7 @@ struct LibraryView: View {
         .focusedSceneValue(\.librarySearchActions, searchActions)
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
-        .focusedSceneValue(\.libraryTrashAction, trashAction(in: scope))
+        .focusedSceneValue(\.libraryMediaRemoval, removalCommand(in: scope))
         .focusedSceneValue(\.libraryUndoAction, undoAction)
         .onChange(of: canReceiveSourceShortcuts) { _, allowed in
             if !allowed { pendingSourceShortcuts.removeAll() }
@@ -1158,9 +1158,9 @@ struct LibraryView: View {
                     }
                     .onChange(of: BrowserPresentation(page: page, items: items), initial: true) { _, updated in
                         browserPresentation = updated
-                        let selectionIsBeingTrashed = trashInFlight?.page == page && trashInFlight?.targetID == selected
-                        if !selectionIsBeingTrashed, !updated.items.contains(where: { $0.id == selected }) {
-                            selected = updated.items.first(where: { $0.id != clearedTrashID })?.id
+                        let selectionIsBeingRemoved = removalInFlight?.page == page && removalInFlight?.targetID == selected
+                        if !selectionIsBeingRemoved, !updated.items.contains(where: { $0.id == selected }) {
+                            selected = updated.items.first(where: { $0.id != clearedMediaID })?.id
                         }
                         runNextSourceShortcut()
                     }
@@ -1168,7 +1168,7 @@ struct LibraryView: View {
                         guard let reveal else { return }
                         await Task.yield()
                         guard !Task.isCancelled, mediaToReveal == reveal else { return }
-                        if selected == reveal.id, trashInFlight?.targetID != reveal.id {
+                        if selected == reveal.id, removalInFlight?.targetID != reveal.id {
                             reader.scrollTo(reveal.id, anchor: reveal.centered ? .center : nil)
                         }
                         mediaToReveal = nil
@@ -1238,7 +1238,7 @@ struct LibraryView: View {
             }
         case .gallery:
             VStack(spacing: 10) {
-                if let item = items.first(where: { $0.id == selected }) ?? items.first(where: { $0.id != clearedTrashID }) {
+                if let item = items.first(where: { $0.id == selected }) ?? items.first(where: { $0.id != clearedMediaID }) {
                     InlineGalleryImage(media: item, revision: model.revision) { id in
                         items.contains { $0.id == id && $0.isAvailable }
                     }
@@ -1292,17 +1292,17 @@ struct LibraryView: View {
                 if item.kind != .image, !adjusting {
                     Button("媒体元信息") { mediaMetadata = item }
                 }
-                if item.isAvailable, !adjusting {
-                    Button("将原文件移到废纸篓…", role: .destructive) {
+                if let album, !adjusting {
+                    Button(LibraryMediaRemovalCommand.albumTitle, role: .destructive) {
+                        guard canStartSourceMenuAction else { return }
+                        removeAlbumMember(mediaRemovalSelection(for: item, among: items), from: album.id)
+                    }
+                    .disabled(!canStartSourceMenuAction)
+                } else if item.isAvailable, !adjusting {
+                    Button(LibraryMediaRemovalCommand.trashTitle, role: .destructive) {
                         beginMediaTrash(item, among: items)
                     }
                     .disabled(!canStartSourceMenuAction)
-                }
-                if let album, removalSelection == nil {
-                    Button("从合集移除", role: .destructive) {
-                        Task { await model.remove(mediaID: item.id, from: album.id) }
-                    }
-                    .disabled(model.isWorking)
                 }
             }
             .help(item.directories.joined(separator: " / ") + " / " + item.name)
@@ -1431,7 +1431,7 @@ struct LibraryView: View {
         self.page = page
         removalSelection = nil
         selected = mediaID
-        clearedTrashID = nil
+        clearedMediaID = nil
         mediaToReveal = mediaID.map { MediaReveal(id: $0) }
         selectedFolder = folder
         focusBrowser()
@@ -1528,17 +1528,35 @@ struct LibraryView: View {
 
     private var sourceShortcutPending: Bool { sourceActionRunning || !pendingSourceShortcuts.isEmpty }
 
-    private func trashAction(in scope: ContentScope) -> (@MainActor (Bool) -> Void)? {
+    private func removalCommand(in scope: ContentScope) -> LibraryMediaRemovalCommand {
+        let albumID = currentAlbumID
+        let title = albumID == nil ? LibraryMediaRemovalCommand.trashTitle : LibraryMediaRemovalCommand.albumTitle
         guard canReceiveSourceShortcuts,
-              sourceShortcutPending || scope.items.contains(where: { $0.id == selected && $0.isAvailable }) else { return nil }
-        return { keyboard in
+              sourceShortcutPending || selectedRemovalTarget(in: scope.items) != nil else {
+            return LibraryMediaRemovalCommand(title: title, perform: nil)
+        }
+        return LibraryMediaRemovalCommand(title: title) { keyboard in
             if keyboard {
-                enqueueSourceShortcut(.trash)
+                enqueueSourceShortcut(.remove)
             } else if canStartSourceMenuAction, let browserPresentation, browserPresentation.page == page,
-                      let target = browserPresentation.items.first(where: { $0.id == selected && $0.isAvailable }) {
-                beginMediaTrash(target, among: browserPresentation.items)
+                      let target = selectedRemovalTarget(in: browserPresentation.items) {
+                if let albumID {
+                    removeAlbumMember(mediaRemovalSelection(for: target, among: browserPresentation.items), from: albumID)
+                } else {
+                    beginMediaTrash(target, among: browserPresentation.items)
+                }
             }
         }
+    }
+
+    private var currentAlbumID: Int64? {
+        guard case .virtual(let id) = page else { return nil }
+        return id
+    }
+
+    private func selectedRemovalTarget(in items: [Media]) -> Media? {
+        let allowsUnavailable = currentAlbumID != nil
+        return items.first { $0.id == selected && (allowsUnavailable || $0.isAvailable) }
     }
 
     private var undoAction: (@MainActor (Bool) -> Void)? {
@@ -1567,18 +1585,23 @@ struct LibraryView: View {
                 return
             }
             switch next.kind {
-            case .trash:
+            case .remove:
                 let visible = model.contentScope(for: page).items
-                guard let target = visible.first(where: { $0.id == selected && $0.isAvailable }) else {
+                let albumID = currentAlbumID
+                guard let target = selectedRemovalTarget(in: visible) else {
                     pendingSourceShortcuts.removeFirst()
                     continue
                 }
                 // Wait for the new rows to be displayed after the previous operation, including any active sort.
                 guard let browserPresentation, browserPresentation.page == page,
                       Set(browserPresentation.items) == Set(visible) else { return }
-                let selection = MediaTrashSelection(page: page, targetID: target.id, orderedIDs: browserPresentation.items.map(\.id))
+                let selection = mediaRemovalSelection(for: target, among: browserPresentation.items)
                 pendingSourceShortcuts.removeFirst()
-                runMediaTrash(selection) { await model.trashMediaImmediately(target) }
+                if let albumID {
+                    removeAlbumMember(selection, from: albumID)
+                } else {
+                    runMediaRemoval(selection) { await model.trashMediaImmediately(target) }
+                }
             case .undo:
                 pendingSourceShortcuts.removeFirst()
                 guard model.canUndoSourceOperation else { continue }
@@ -1588,9 +1611,18 @@ struct LibraryView: View {
         }
     }
 
+    private func mediaRemovalSelection(for item: Media, among items: [Media]) -> MediaRemovalSelection {
+        MediaRemovalSelection(page: page, targetID: item.id, orderedIDs: items.map(\.id))
+    }
+
+    private func removeAlbumMember(_ selection: MediaRemovalSelection, from albumID: Int64) {
+        guard page == .virtual(albumID) else { return }
+        runMediaRemoval(selection) { await model.remove(mediaIDs: [selection.targetID], from: albumID) }
+    }
+
     private func beginMediaTrash(_ item: Media, among items: [Media]) {
-        guard canStartSourceMenuAction else { return }
-        let selection = MediaTrashSelection(page: page, targetID: item.id, orderedIDs: items.map(\.id))
+        guard canStartSourceMenuAction, currentAlbumID == nil else { return }
+        let selection = mediaRemovalSelection(for: item, among: items)
         Task {
             if let target = await model.prepareMediaTrash(item), page == selection.page, canStartSourceMenuAction {
                 mediaTrash = MediaTrashConfirmation(target: target, selection: selection)
@@ -1598,16 +1630,16 @@ struct LibraryView: View {
         }
     }
 
-    private func runMediaTrash(_ selection: MediaTrashSelection, action: @escaping @MainActor () async -> Bool) {
+    private func runMediaRemoval(_ selection: MediaRemovalSelection, action: @escaping @MainActor () async -> Bool) {
         guard !sourceActionRunning, !model.isChangingSourceMedia else { return }
-        trashInFlight = selection
+        removalInFlight = selection
         runSourceAction {
-            defer { trashInFlight = nil }
+            defer { removalInFlight = nil }
             guard await action() else { return false }
             if page == selection.page, selected == selection.targetID {
                 let visible = model.contentScope(for: page).items
                 selected = selection.neighbor(in: visible)
-                clearedTrashID = selected == nil ? selection.targetID : nil
+                clearedMediaID = selected == nil ? selection.targetID : nil
             }
             return true
         }
@@ -1623,7 +1655,7 @@ struct LibraryView: View {
                 if page == startingPage, selected == startingSelection, canReceiveSourceShortcuts,
                    model.contentScope(for: page).items.contains(where: { $0.id == id }) {
                     selected = id
-                    clearedTrashID = nil
+                    clearedMediaID = nil
                     mediaToReveal = MediaReveal(id: id, centered: false, waitsForOrder: true)
                 }
             case .directory(let source, let from, let to):
