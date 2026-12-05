@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using System.Runtime.InteropServices;
-using Windows.Storage.Pickers;
+using Microsoft.Windows.Storage.Pickers;
 
 namespace IPreview;
 
@@ -87,13 +87,7 @@ public sealed partial class MainWindow
         row.ContextFlyout = menu;
     }
 
-    private async Task<string?> PickSourceDirectoryAsync()
-    {
-        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
-        picker.FileTypeFilter.Add("*");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        return (await picker.PickSingleFolderAsync())?.Path;
-    }
+    private Task<string?> PickSourceDirectoryAsync() => PickLocalFolderAsync(PickerLocationId.PicturesLibrary);
 
     private async Task RunSourceMaintenance(FrameworkElement row, string failure, Func<Source, CancellationToken, Task> run)
     {

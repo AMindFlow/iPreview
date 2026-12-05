@@ -233,7 +233,7 @@ public sealed partial class MainWindow
             recent.IsEnabled = useDefault.IsEnabled = choose.IsEnabled = open.IsEnabled = false;
             try
             {
-                path ??= await PickWorkspaceFolder();
+                path ??= await PickLocalFolderAsync();
                 if (path is null)
                     return;
                 progress.Visibility = Visibility.Visible;
@@ -335,7 +335,7 @@ public sealed partial class MainWindow
             try
             {
                 controls.IsEnabled = categories.IsEnabled = false;
-                path = await PickWorkspaceFolder();
+                path = await PickLocalFolderAsync();
             }
             catch (Exception error) when (WorkspaceFailure(error))
             {
@@ -436,8 +436,11 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<string?> PickWorkspaceFolder() =>
-        (await new Pickers.FolderPicker(AppWindow.Id).PickSingleFolderAsync())?.Path;
+    private async Task<string?> PickLocalFolderAsync(Pickers.PickerLocationId startLocation = Pickers.PickerLocationId.Unspecified)
+    {
+        var picker = new Pickers.FolderPicker(AppWindow.Id) { SuggestedStartLocation = startLocation };
+        return (await picker.PickSingleFolderAsync())?.Path;
+    }
 
     private static bool WorkspaceAvailable(string path) =>
         MediaFiles.IsLocalRootAvailable(path) && File.Exists(Catalog.GetCatalogPath(path));
