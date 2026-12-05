@@ -513,7 +513,7 @@ struct LibraryView: View {
     private var compactSidebar: some View {
         VStack(spacing: 5) {
             Button { navigate(.library) } label: {
-                compactSidebarIcon("photo.on.rectangle.angled", active: page == .library)
+                compactSidebarIcon("媒体库", symbol: "photo.on.rectangle.angled", active: page == .library)
             }
             .buttonStyle(LibraryIconButtonStyle())
             .accessibilityLabel("媒体库")
@@ -572,7 +572,7 @@ struct LibraryView: View {
             if !model.snapshot.sources.isEmpty { Divider() }
             Button("添加媒体源…", action: chooseFolder).disabled(!canChooseFolder)
         } label: {
-            compactSidebarIcon("folder", active: page.sourceID != nil)
+            compactSidebarIcon("源", symbol: "folder", active: page.sourceID != nil)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -593,7 +593,7 @@ struct LibraryView: View {
                 }
             }
         } label: {
-            compactSidebarIcon("square.stack", active: active)
+            compactSidebarIcon("合集", symbol: "square.stack", active: active)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -602,9 +602,11 @@ struct LibraryView: View {
         .help("选择合集")
     }
 
-    private func compactSidebarIcon(_ symbol: String, active: Bool) -> some View {
+    private func compactSidebarIcon(_ title: String, symbol: String, active: Bool) -> some View {
         let size = LibraryTitleBarLayout.buttonSize
-        return Image(systemName: symbol)
+        return Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .accessibilityLabel(title)
             .foregroundStyle(active ? Color.ipreviewAccent : Color.libraryInk)
             .frame(width: size, height: size)
             .background(Color.ipreviewAccent.opacity(active ? 0.16 : 0), in: .rect(cornerRadius: 7))
