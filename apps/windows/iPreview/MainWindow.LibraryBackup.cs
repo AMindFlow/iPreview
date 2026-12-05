@@ -250,15 +250,18 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 0, 16, 0)
         };
         AutomationProperties.SetName(categories, "设置分类");
+        var generalCategory = new ListViewItem { Content = "常规" };
+        categories.Items.Add(generalCategory);
         var backupCategory = new ListViewItem { Content = "备份" };
         categories.Items.Add(backupCategory);
         var workspaceCategory = new ListViewItem { Content = "工作区" };
         if (workspaceSession is not null)
             categories.Items.Add(workspaceCategory);
-        categories.SelectedItem = backupCategory;
+        categories.SelectedItem = generalCategory;
+        var general = GeneralSettingsPage();
         var details = new ScrollViewer
         {
-            Content = panel,
+            Content = general,
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -384,7 +387,11 @@ public sealed partial class MainWindow
 
         categories.SelectionChanged += (_, _) =>
         {
-            if (ReferenceEquals(categories.SelectedItem, workspaceCategory))
+            if (ReferenceEquals(categories.SelectedItem, generalCategory))
+            {
+                details.Content = general;
+            }
+            else if (ReferenceEquals(categories.SelectedItem, workspaceCategory))
             {
                 details.Content = WorkspaceSettingsPage(categories);
             }

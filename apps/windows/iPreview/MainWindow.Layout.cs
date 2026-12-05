@@ -12,7 +12,10 @@ namespace IPreview;
 public sealed partial class MainWindow
 {
     private bool sidebarCollapsed;
+    private bool compactSidebarRail;
     private Storyboard? sidebarAnimation;
+
+    private double SidebarTargetWidth => !sidebarCollapsed ? 200 : compactSidebarRail ? 48 : 52;
 
     private void InitializeTitleBar()
     {
@@ -65,6 +68,7 @@ public sealed partial class MainWindow
         sidebarAnimation = null;
         Sidebar.Width = width;
         sidebarCollapsed = !sidebarCollapsed;
+        SidebarRail.Visibility = SidebarRailThemeButton.Visibility = Visibility.Collapsed;
         UpdateSidebarFooterLayout();
         SidebarContent.Visibility = Visibility.Visible;
         SidebarContent.IsHitTestVisible = !sidebarCollapsed;
@@ -72,11 +76,10 @@ public sealed partial class MainWindow
         var label = sidebarCollapsed ? "展开侧边栏" : "收起侧边栏";
         AutomationProperties.SetName(SidebarToggleButton, label);
         ToolTipService.SetToolTip(SidebarToggleButton, label);
-        var targetWidth = sidebarCollapsed ? 52 : 200;
+        var targetWidth = SidebarTargetWidth;
         if (!new UISettings().AnimationsEnabled)
         {
-            Sidebar.Width = targetWidth;
-            SidebarContent.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            ApplyCollapsedSidebarLayout();
             return;
         }
 
@@ -95,13 +98,21 @@ public sealed partial class MainWindow
         {
             if (!ReferenceEquals(sidebarAnimation, animation))
                 return;
-            Sidebar.Width = targetWidth;
             animation.Stop();
-            SidebarContent.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
             sidebarAnimation = null;
+            ApplyCollapsedSidebarLayout();
         };
         sidebarAnimation = animation;
         animation.Begin();
+    }
+
+    private void ApplyCollapsedSidebarLayout()
+    {
+        Sidebar.Width = SidebarTargetWidth;
+        SidebarContent.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        var showRail = sidebarCollapsed && compactSidebarRail;
+        SidebarRail.Visibility = SidebarRailThemeButton.Visibility = showRail ? Visibility.Visible : Visibility.Collapsed;
+        SidebarFooter.Margin = showRail ? new Thickness(8, 4, 5, 12) : new Thickness(12, 4, 9, 12);
     }
 
     private void UpdateSidebarFooterLayout()

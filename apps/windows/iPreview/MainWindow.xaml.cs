@@ -73,6 +73,7 @@ public sealed partial class MainWindow : Window
         SystemBackdrop = new MicaBackdrop();
         InitializeTitleBar();
         RestoreTheme();
+        RestoreSidebarPreference();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
         Root.Loaded += OpenCatalog;
         backupTimer.Tick += (_, _) => CheckAutomaticBackup();
@@ -173,6 +174,7 @@ public sealed partial class MainWindow : Window
             ?? sourceRows.FirstOrDefault();
         AlbumNavigation.SelectedItem = AlbumNavigation.Items.OfType<Navigation>()
             .FirstOrDefault(item => item.Album == current.Album);
+        UpdateSidebarRailSelection();
     }
 
     private IEnumerable<Navigation> SourceSidebarRows(
@@ -829,7 +831,7 @@ public sealed partial class MainWindow : Window
         ShowPreview(selectedIndex, poster ?? thumbnail?.Image);
         if (!work && musicPreview is null)
             AnimatePreview(thumbnail, opening: true, complete: null);
-        if (!PreviewCanvas.Focus(FocusState.Programmatic))
+        if (!work && !PreviewCanvas.Focus(FocusState.Programmatic))
             DispatcherQueue.TryEnqueue(() => PreviewCanvas.Focus(FocusState.Programmatic));
     }
 
