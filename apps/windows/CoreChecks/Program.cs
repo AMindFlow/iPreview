@@ -76,6 +76,7 @@ var work = Directory.CreateTempSubdirectory("ipreview-check-").FullName;
 try
 {
     CompatibilityBackupChecks.Run(work);
+    WorkspaceChecks.Run(work);
     CheckMediaSort(work);
     CheckNativeVideoFormats(work);
     CheckAudioCatalogUpgrade(work);

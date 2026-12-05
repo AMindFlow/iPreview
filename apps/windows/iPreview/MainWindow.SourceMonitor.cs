@@ -9,7 +9,7 @@ public sealed partial class MainWindow
     private const int SourceChangeQuietMilliseconds = 650;
     private const int SourceAvailabilityCheckMilliseconds = 5000;
     private readonly DispatcherTimer sourceWatchTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
-    private readonly CancellationTokenSource sourceMonitorLifetime = new();
+    private CancellationTokenSource sourceMonitorLifetime = new();
     private readonly Dictionary<long, SourceWatch> sourceWatches = [];
     private readonly HashSet<long> pendingSourceScans = [];
     private long nextSourceAvailabilityCheck;
@@ -78,6 +78,9 @@ public sealed partial class MainWindow
         foreach (var watch in sourceWatches.Values)
             watch.Dispose();
         sourceWatches.Clear();
+        pendingSourceScans.Clear();
+        sourceMonitorReloadPending = sourceMonitorScanning = false;
+        nextSourceAvailabilityCheck = 0;
         sourceMonitorLifetime.Dispose();
     }
 
@@ -209,7 +212,8 @@ public sealed partial class MainWindow
         }
         finally
         {
-            sourceMonitorScanning = false;
+            if (!token.IsCancellationRequested)
+                sourceMonitorScanning = false;
         }
     }
 

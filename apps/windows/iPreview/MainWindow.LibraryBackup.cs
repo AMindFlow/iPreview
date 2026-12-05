@@ -192,7 +192,8 @@ public sealed partial class MainWindow
 
     private void StartLibraryBackupUpdates()
     {
-        backupTimer.Tick += (_, _) => CheckAutomaticBackup();
+        backupSettings = new();
+        automaticBackupError = null;
         try
         {
             backupSettings = Database.ReadBackupSettings();
@@ -251,6 +252,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(categories, "设置分类");
         var backupCategory = new ListViewItem { Content = "备份" };
         categories.Items.Add(backupCategory);
+        var workspaceCategory = new ListViewItem { Content = "工作区" };
+        if (workspaceSession is not null)
+            categories.Items.Add(workspaceCategory);
         categories.SelectedItem = backupCategory;
         var details = new ScrollViewer
         {
@@ -277,6 +281,7 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close
         };
         dialog.Resources["ContentDialogMaxWidth"] = 720d;
+        dialog.Closing += (_, args) => args.Cancel = workspaceChangePending;
         Func<Task>? manualAction = null;
         var export = new Button { Content = "导出资料库…" };
         var restore = new Button { Content = "恢复资料库…" };
@@ -374,6 +379,20 @@ public sealed partial class MainWindow
             {
                 frequency.SelectedItem = BackupInterval.ForCode(backupSettings.Frequency);
                 ShowBackupError(error.Message);
+            }
+        };
+
+        categories.SelectionChanged += (_, _) =>
+        {
+            if (ReferenceEquals(categories.SelectedItem, workspaceCategory))
+            {
+                details.Content = WorkspaceSettingsPage(categories);
+            }
+            else
+            {
+                frequency.SelectedItem = BackupInterval.ForCode(backupSettings.Frequency);
+                RenderBackupSettings();
+                details.Content = panel;
             }
         };
 

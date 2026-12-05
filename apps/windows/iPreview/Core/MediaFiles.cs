@@ -301,7 +301,7 @@ internal static class MediaFiles
         _ => throw new InvalidDataException("媒体类型无效。")
     };
 
-    private static void EnsureReadableLocalRoot(string path)
+    internal static void EnsureReadableLocalRoot(string path)
     {
         var volume = Path.GetPathRoot(path);
         if (volume is null || volume.StartsWith(@"\\", StringComparison.Ordinal) ||

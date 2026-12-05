@@ -27,9 +27,11 @@ internal sealed partial class Catalog : IDisposable
     ];
     private readonly Sqlite database;
     private readonly string dataDirectory;
+    private readonly WorkspaceStore? workspaces;
 
-    public Catalog(string dataDirectory)
+    public Catalog(string dataDirectory, WorkspaceStore? workspaces = null)
     {
+        this.workspaces = workspaces;
         this.dataDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
         Directory.CreateDirectory(this.dataDirectory);
         var file = GetCatalogPath(this.dataDirectory);
@@ -139,9 +141,10 @@ internal sealed partial class Catalog : IDisposable
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         if (Contains(path, dataDirectory) || Contains(dataDirectory, path))
             throw new IOException("请选取媒体文件夹。应用数据目录及其父子目录不可导入。");
+        workspaces?.CheckSourcePath(path);
     }
 
-    private static bool Contains(string parent, string child)
+    internal static bool Contains(string parent, string child)
     {
         var relative = Path.GetRelativePath(parent, child);
         return !Path.IsPathRooted(relative)
