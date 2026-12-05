@@ -54,6 +54,7 @@ struct CatalogChecks {
         try checkCatalogCompatibilityBackup()
         try await checkPortableBackup()
         try await checkPersistence()
+        try await checkWorkspaceMigration()
         try await checkSourceAlbumOrganization()
         try await checkOrderingAndBatchReferenceRemoval()
         try await checkAlbumDeletion()
@@ -1004,6 +1005,79 @@ struct CatalogChecks {
             .appendingPathComponent("../../../../shared/fixtures/picosmic-backup-v1.json").standardizedFileURL
         let legacy = try PortableLibraryBackup.load(fixture)
         try verify(!legacy.sources.isEmpty && legacy.sources[0].displayName != nil)
+    }
+
+    static func checkWorkspaceMigration() async throws {
+        let fixtures = try Fixtures()
+        let files = FileManager.default
+        let first = fixtures.databaseDirectory
+        let second = fixtures.directory("Second workspace")
+        let target = fixtures.directory("Migrated workspace")
+        let installation = fixtures.directory("iPreview.app")
+        let source = fixtures.directory("Media")
+        let sourceFile = fixtures.directory("Media/album/sample.png")
+        let foreign = fixtures.directory("Foreign")
+        try fixtures.file("Media/album/sample.png")
+        try fixtures.file("Foreign/sentinel.txt")
+        for folder in [first, second, target, installation] {
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+
+        func open(_ folder: URL, mode: WorkspaceDirectory.Opening = .selected,
+                  sources: [URL] = []) throws -> Catalog {
+            try WorkspaceDirectory.open(folder, mode: mode, workspaceRoots: [first, second], sourceRoots: sources,
+                                        installation: installation)
+        }
+
+        let workspaceA = try open(first)
+        try expectError(WorkspaceDirectoryError.self) { try open(first, mode: .existing) }
+        let workspaceB = try open(second)
+        try expectError(WorkspaceDirectoryError.self) { try open(source, sources: [source]) }
+        try expectError(WorkspaceDirectoryError.self) { try open(installation) }
+        try expectError(WorkspaceDirectoryError.self) { try open(foreign) }
+        let foreignItems = try files.contentsOfDirectory(atPath: foreign.path)
+        try verify(foreignItems == ["sentinel.txt"])
+
+        for (catalog, folder, albumName) in [(workspaceA, first, "Only A"), (workspaceB, second, "Only B")] {
+            let inspection = try SourceScanner.inspect(source, dataDirectory: folder)
+            try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+            let snapshot = try await catalog.snapshot()
+            let album = try await catalog.createAlbum(named: albumName)
+            try await catalog.append(mediaIDs: snapshot.media.map(\.id), to: album)
+        }
+        let before = try Data(contentsOf: sourceFile)
+        let originalA = try await workspaceA.snapshot()
+        let originalB = try await workspaceB.snapshot()
+        try verify(originalA.albums.map(\.name) == ["Only A"])
+        try verify(originalB.albums.map(\.name) == ["Only B"])
+        for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
+                     WorkspaceDirectory.backupSettingsName] {
+            try fixtures.file("Data/\(file)")
+        }
+        try fixtures.sql("PRAGMA journal_mode = WAL;")
+        _ = try await workspaceA.createAlbum(named: "Committed to WAL")
+
+        try await expectAsyncError(WorkspaceDirectoryError.self) {
+            try await workspaceA.migrateWorkspace(to: foreign, workspaceRoots: [first, second],
+                                                  sourceRoots: [source], installation: installation)
+        }
+        let migrated = try await workspaceA.migrateWorkspace(to: target, workspaceRoots: [first, second],
+                                                             sourceRoots: [source], installation: installation)
+        let copied = try await migrated.snapshot()
+        let kept = try await workspaceA.snapshot()
+        try verify(copied.albums == kept.albums)
+        try verify(copied.albums.map(\.name) == ["Only A", "Committed to WAL"])
+        try verify(copied.sources == kept.sources)
+        try verify(copied.media == kept.media)
+        let after = try Data(contentsOf: sourceFile)
+        try verify(after == before)
+        for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
+                     WorkspaceDirectory.backupSettingsName] {
+            let original = try Data(contentsOf: first.appending(path: file))
+            let duplicate = try Data(contentsOf: target.appending(path: file))
+            try verify(duplicate == original)
+        }
+        try expectError(WorkspaceDirectoryError.self) { try open(target, mode: .existing) }
     }
 
     static func checkPersistence() async throws {

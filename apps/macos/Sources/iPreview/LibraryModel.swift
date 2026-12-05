@@ -35,17 +35,19 @@ final class LibraryModel {
     private let monitorClock = ContinuousClock()
 
     private var isForegroundWorking: Bool { isWorking || isChangingSourceMedia }
-    private let dataDirectory: URL
+    let dataDirectory: URL
     private let isolatedCatalog: Bool
+    private let existingCatalog: Bool
+    private let protectedWorkspaceRoots: @MainActor () -> [URL]
+    private var pendingCatalog: Catalog?
 
-    init() {
-        if let testPath = ProcessInfo.processInfo.environment["IPREVIEW_DATA_DIR"], !testPath.isEmpty {
-            dataDirectory = URL(fileURLWithPath: testPath, isDirectory: true)
-            isolatedCatalog = true
-        } else {
-            isolatedCatalog = false
-            dataDirectory = URL.applicationSupportDirectory.appendingPathComponent("iPreview", isDirectory: true)
-        }
+    init(directory: URL, catalog: Catalog, existing: Bool, isolated: Bool,
+         protectedWorkspaceRoots: @escaping @MainActor () -> [URL]) {
+        dataDirectory = directory
+        pendingCatalog = catalog
+        existingCatalog = existing
+        isolatedCatalog = isolated
+        self.protectedWorkspaceRoots = protectedWorkspaceRoots
     }
 
     func contentScope(for page: LibraryPage) -> ContentScope {
@@ -59,16 +61,12 @@ final class LibraryModel {
     }
 
     func start() async {
-        guard catalog == nil, !isForegroundWorking else { return }
+        guard let opened = pendingCatalog, catalog == nil, !isForegroundWorking else { return }
+        pendingCatalog = nil
         beginProtectedWork()
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         do {
-            let directory = dataDirectory
-            let existing = FileManager.default.fileExists(atPath: Catalog.catalogFile(in: directory).path)
-            let opened = try await Task.detached(priority: .userInitiated) {
-                try Catalog(directory: directory)
-            }.value
             catalog = opened
             for source in try await opened.snapshot().sources where source.isAvailable {
                 let available = await Task.detached { SourceScanner.isRootAvailable(source) }.value
@@ -80,12 +78,12 @@ final class LibraryModel {
             if let notice = opened.renameRecoveryNotice {
                 error = notice
             }
-            if !isolatedCatalog, !existing, snapshot.sources.isEmpty, snapshot.albums.isEmpty,
+            if !isolatedCatalog, !existingCatalog, snapshot.sources.isEmpty, snapshot.albums.isEmpty,
                let legacy = PicosmicBackup.defaultDatabase(in: .applicationSupportDirectory) {
                 compatibilityNotice = CatalogCompatibilityError(file: legacy, reason: "发现旧版 picosmic 媒体库。")
             }
             do {
-                backupSettings = try LibraryBackupSettings.read(in: directory)
+                backupSettings = try LibraryBackupSettings.read(in: dataDirectory)
                 try await adoptPreviousBackupDate(opened)
                 await updateAutomaticBackup(opened)
             } catch {
@@ -107,6 +105,7 @@ final class LibraryModel {
         if let sourceScanCommit { await sourceScanCommit.value }
         do {
             let dataDirectory = dataDirectory
+            try WorkspaceDirectory.requireSeparate(directory, from: protectedWorkspaceRoots())
             let version = try await catalog.scanVersion()
             let inspected = try await Task.detached(priority: .userInitiated) {
                 try SourceScanner.inspect(directory, dataDirectory: dataDirectory)
@@ -124,6 +123,7 @@ final class LibraryModel {
         inspectionVersion = nil
         let summary = inspection.summary(for: candidate)
         let registered = await change { catalog in
+            try WorkspaceDirectory.requireSeparate(inspection.root, from: self.protectedWorkspaceRoots())
             try await catalog.importSource(root: inspection.root, candidate: candidate,
                                            expectedVersion: version, displayName: displayName, issues: summary.issues)
         }
@@ -336,6 +336,7 @@ final class LibraryModel {
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         do {
+            try WorkspaceDirectory.requireSeparate(directory, from: protectedWorkspaceRoots())
             return try await catalog.previewReconnect(source, to: directory)
         } catch {
             self.error = error.localizedDescription
@@ -345,6 +346,7 @@ final class LibraryModel {
 
     func reconnect(_ plan: SourceReconnectPlan) async {
         await change { catalog in
+            try WorkspaceDirectory.requireSeparate(plan.directory, from: self.protectedWorkspaceRoots())
             scanSummaries[plan.id] = try await catalog.reconnect(plan)
         }
     }
@@ -675,6 +677,14 @@ final class LibraryModel {
 }
 
 extension LibraryModel {
+    func performWorkspaceOperation<T: Sendable>(_ operation: (Catalog) async throws -> T) async throws -> T {
+        let catalog = try backupCatalog()
+        beginProtectedWork()
+        defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
+        return try await operation(catalog)
+    }
+
     func exportBackup(to url: URL) async throws {
         let catalog = try backupCatalog()
         beginProtectedWork()
@@ -732,8 +742,10 @@ extension LibraryModel {
 
     func previewRestore(_ backup: PortableLibraryBackup, mappings: [Int64: URL]) async throws -> LibraryRestorePreview {
         let directory = dataDirectory
+        let protected = protectedWorkspaceRoots()
         let task = Task.detached(priority: .userInitiated) {
-            try backup.preview(mappings: mappings, dataDirectory: directory)
+            for source in mappings.values { try WorkspaceDirectory.requireSeparate(source, from: protected) }
+            return try backup.preview(mappings: mappings, dataDirectory: directory)
         }
         return try await withTaskCancellationHandler {
             try await task.value
@@ -747,6 +759,10 @@ extension LibraryModel {
         beginProtectedWork()
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
+        let protected = protectedWorkspaceRoots()
+        for source in preview.sources.compactMap(\.folder) {
+            try WorkspaceDirectory.requireSeparate(source, from: protected)
+        }
         try await catalog.restorePortableBackup(backup, preview: preview, dataDirectory: dataDirectory)
         try await refresh(catalog, rebuildSearch: true)
     }
@@ -830,7 +846,7 @@ extension LibraryModel {
     }
 
     private func protectedBackupFolders(_ catalog: Catalog) async throws -> [URL] {
-        [dataDirectory] + (try await catalog.backupSourceFolders())
+        [dataDirectory] + protectedWorkspaceRoots() + (try await catalog.backupSourceFolders())
     }
 
     private func beginProtectedWork() {

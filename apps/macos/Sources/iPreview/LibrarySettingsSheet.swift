@@ -12,6 +12,7 @@ enum LibraryBackupPicker {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
         return panel.runModal() == .OK ? panel.url : nil
     }
 
@@ -34,8 +35,11 @@ enum LibraryBackupPicker {
 }
 
 struct LibrarySettingsSheet: View {
+    private enum Page { case backup, workspace }
     let model: LibraryModel
+    let workspace: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
+    @State private var page = Page.backup
     @State private var restore: PortableLibraryBackup?
     @State private var feedback = ""
     @State private var failure = false
@@ -44,18 +48,13 @@ struct LibrarySettingsSheet: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("设置").font(.title2.bold())
-                Button {
-                    restore = nil
-                } label: {
-                    Label("备份", systemImage: "externaldrive")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color.accentColor.opacity(0.16), in: .rect(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 4) {
+                    pageButton(.backup, title: "备份", symbol: "externaldrive")
+                    if !workspace.isIsolated {
+                        pageButton(.workspace, title: "工作区", symbol: "folder")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(.isSelected)
-                .disabled(model.isWorking)
+                .disabled(model.isWorking || workspace.operation != nil)
                 Spacer(minLength: 0)
             }
             .padding(16)
@@ -64,7 +63,17 @@ struct LibrarySettingsSheet: View {
 
             Divider()
             Group {
-                if let restore {
+                if page == .workspace {
+                    VStack(spacing: 0) {
+                        WorkspaceSettingsPane(workspace: workspace)
+                        HStack {
+                            Spacer()
+                            Button("关闭") { dismiss() }
+                                .disabled(model.isWorking || workspace.operation != nil)
+                        }
+                        .padding([.horizontal, .bottom], 24)
+                    }
+                } else if let restore {
                     LibraryRestorePanel(backup: restore, model: model, back: { self.restore = nil }, close: { dismiss() })
                 } else {
                     menu
@@ -72,7 +81,22 @@ struct LibrarySettingsSheet: View {
             }
             .frame(width: 560, height: 470, alignment: .topLeading)
         }
-        .interactiveDismissDisabled(model.isWorking)
+        .interactiveDismissDisabled(model.isWorking || workspace.operation != nil)
+    }
+
+    private func pageButton(_ destination: Page, title: String, symbol: String) -> some View {
+        Button {
+            restore = nil
+            page = destination
+        } label: {
+            Label(title, systemImage: symbol)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(page == destination ? 0.16 : 0), in: .rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(page == destination ? .isSelected : [])
     }
 
     private var menu: some View {

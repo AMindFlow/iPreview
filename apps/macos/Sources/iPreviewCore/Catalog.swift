@@ -28,6 +28,7 @@ public actor Catalog {
     ]
     let database: Database
     let directory: URL
+    private let workspaceLock: WorkspaceLock?
     var sourceUndoStack: [SourceOperationUndo] = []
     public nonisolated let renameRecoveryNotice: String?
 
@@ -35,8 +36,9 @@ public actor Catalog {
         directory.appendingPathComponent("catalog.sqlite3")
     }
 
-    public init(directory: URL, appBundle: Bundle = .main) throws {
+    public init(directory: URL, appBundle: Bundle = .main, workspaceLock: WorkspaceLock? = nil) throws {
         self.directory = directory
+        self.workspaceLock = workspaceLock
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = Self.catalogFile(in: directory)
         let exists = FileManager.default.fileExists(atPath: file.path)
@@ -81,7 +83,7 @@ public actor Catalog {
         }
     }
 
-    private static func catalogVersion(in database: Database, file: URL, schema: String) throws -> Int {
+    static func catalogVersion(in database: Database, file: URL, schema: String) throws -> Int {
         let version = Int(try database.select("PRAGMA user_version") { sqlite3_column_int($0, 0) }.first!)
         guard (0...migrations.count).contains(version) else {
             throw CatalogCompatibilityError(file: file, reason: "当前版本无法读取数据库版本 \(version)。")
@@ -125,7 +127,7 @@ public actor Catalog {
         }
     }
 
-    private static func migrationURL(named name: String, in appBundle: Bundle) throws -> URL {
+    static func migrationURL(named name: String, in appBundle: Bundle) throws -> URL {
         let resources: Bundle
         if appBundle.bundleURL.pathExtension.lowercased() == "app" {
             // The release script installs SwiftPM's resource bundle in Contents/Resources.

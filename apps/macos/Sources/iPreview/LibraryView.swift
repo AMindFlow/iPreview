@@ -5,8 +5,9 @@ import iPreviewCore
 
 struct LibraryView: View {
     @Binding var theme: LibraryTheme
+    @Binding var settingsSheet: Bool
+    let model: LibraryModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var model = LibraryModel()
     @ViewState private var page = LibraryPage.library
     @ViewState private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @ViewState private var sidebarWidth: CGFloat = 200
@@ -36,7 +37,6 @@ struct LibraryView: View {
     @ViewState private var titleSelection: TextSelection?
     @ViewState private var addAlbumMedia: VirtualAlbum?
     @ViewState private var mediaMetadata: Media?
-    @ViewState private var settingsSheet = false
     @ViewState private var backupSaved = false
     @ViewState private var removalSelection: Set<Int64>?
     @ViewState private var albumOrder = AlbumOrderDrag()
@@ -133,6 +133,10 @@ struct LibraryView: View {
     var body: some View {
         @Bindable var model = model
         backupLibraryContent
+        .onChange(of: settingsSheet) { _, open in
+            if !open { focusBrowser() }
+        }
+        .onDisappear { audio.stopTrack() }
         .task {
             await model.start()
             await model.monitorAutomaticBackups()
@@ -264,9 +268,6 @@ struct LibraryView: View {
 
     private var backupLibraryContent: some View {
         libraryContent
-            .sheet(isPresented: $settingsSheet, onDismiss: focusBrowser) {
-                LibrarySettingsSheet(model: model)
-            }
             .alert("旧版资料库", isPresented: Binding(
                 get: { model.compatibilityNotice != nil },
                 set: { if !$0 { model.compatibilityNotice = nil } }

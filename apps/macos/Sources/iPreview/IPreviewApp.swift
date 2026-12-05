@@ -9,8 +9,7 @@ struct IPreviewApp: App {
 
     var body: some Scene {
         Window("iPreview", id: "library") {
-            LibraryView(theme: $theme)
-                .frame(minWidth: 760, minHeight: 500)
+            WorkspaceHost(theme: $theme)
                 .onChange(of: theme, initial: true) { _, theme in
                     NSApp.appearance = theme.appearance
                 }

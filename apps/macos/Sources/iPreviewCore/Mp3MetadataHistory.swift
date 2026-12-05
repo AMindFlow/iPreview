@@ -27,11 +27,12 @@ public struct Mp3MetadataRollback: Sendable {
 }
 
 enum Mp3MetadataHistory {
+    static let directoryName = "MP3 Originals"
     static let pending = "pending.json"
     static let committed = "version.json"
 
     static func root(in directory: URL, media: Media) -> URL {
-        directory.appendingPathComponent(MetadataFileFormat(media) == .mp3 ? "MP3 Originals" : "Media Originals",
+        directory.appendingPathComponent(MetadataFileFormat(media) == .mp3 ? directoryName : WorkspaceDirectory.mediaOriginalsName,
                                          isDirectory: true)
     }
 
