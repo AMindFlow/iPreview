@@ -28,7 +28,7 @@ public actor Catalog {
     ]
     let database: Database
     let directory: URL
-    var sourceUndoStack: [SourceOperationUndo] = []
+    var operationHistory = WorkspaceOperationHistory()
     public nonisolated let renameRecoveryNotice: String?
 
     public static func catalogFile(in directory: URL) -> URL {
@@ -246,13 +246,13 @@ public actor Catalog {
                                  expectedFolderMemberID: Int64? = nil) throws -> String {
         let (path, undo) = try SourceRename(database: database).rename(sourceID: sourceID, path: path, mediaID: mediaID,
                                                                        to: name, expectedFolderMemberID: expectedFolderMemberID)
-        if let undo { sourceUndoStack.append(.rename(undo)) }
+        if let undo { recordHistory(.rename(undo)) }
         return path
     }
 
     @discardableResult
     public func createAlbum(named name: String, mediaID: Int64? = nil) throws -> Int64 {
-        try database.transaction {
+        let (id, receipt) = try database.transaction {
             try database.execute("INSERT INTO albums (name) VALUES (?)", [.text(try validatedAlbumName(name))])
             let id = database.insertedID
             if let mediaID {
@@ -261,19 +261,24 @@ public actor Catalog {
                     [.integer(id), .integer(mediaID)]
                 )
             }
-            return id
+            return (id, AlbumHistoryChange(albumID: id, expected: try albumHistoryState(id), restored: nil,
+                                           dataVersion: try scanVersion()))
         }
+        recordHistory(.album(receipt))
+        return id
     }
 
     public func rename(albumID: Int64, to name: String) throws {
-        try database.execute(
-            "UPDATE albums SET name = ? WHERE id = ?",
-            [.text(try validatedAlbumName(name)), .integer(albumID)]
-        )
+        try changeAlbum(albumID) {
+            try database.execute(
+                "UPDATE albums SET name = ? WHERE id = ?",
+                [.text(try validatedAlbumName(name)), .integer(albumID)]
+            )
+        }
     }
 
     public func delete(albumID: Int64, expectedDataVersion: Int64) throws {
-        try database.transaction {
+        try changeAlbum(albumID) {
             // A deleted SQLite row ID can be reused by a new album in another process.
             guard try scanVersion() == expectedDataVersion else { throw AlbumDeletionError.changed }
             try database.execute("DELETE FROM albums WHERE id = ?", [.integer(albumID)])
@@ -281,7 +286,7 @@ public actor Catalog {
     }
 
     public func append(mediaIDs: [Int64], to albumID: Int64) throws {
-        try database.transaction {
+        try changeAlbum(albumID) {
             let album = SQLiteValue.integer(albumID)
             let first = try database.select(
                 "SELECT COALESCE(MAX(position) + 1, 0) FROM album_media WHERE album_id = ?", [album]
@@ -294,7 +299,7 @@ public actor Catalog {
     }
 
     public func remove(mediaIDs: [Int64], from albumID: Int64) throws {
-        try database.transaction {
+        try changeAlbum(albumID) {
             try database.repeated(
                 "DELETE FROM album_media WHERE album_id = ? AND media_id = ?",
                 bindings: mediaIDs.map { [.integer(albumID), .integer($0)] }
@@ -321,11 +326,9 @@ public actor Catalog {
     }
 
     private func updateOrder(in albumID: Int64, change: (inout [Int64]) throws -> Void) throws {
-        try database.transaction {
+        try changeAlbum(albumID) {
             let album = SQLiteValue.integer(albumID)
-            let original = try database.select(
-                "SELECT media_id FROM album_media WHERE album_id = ? ORDER BY position, media_id", [album]
-            ) { sqlite3_column_int64($0, 0) }
+            let original = try albumHistoryMembers(albumID).map(\.id)
             var ids = original
             try change(&ids)
             guard ids != original else { return }

@@ -14,7 +14,7 @@ extension Catalog {
                 try replace()
             }
         }
-        if let written { sourceUndoStack.append(.mp3(written.undo)) }
+        if let written { recordHistory(.mp3(written.undo)) }
         return written?.backup
     }
 
@@ -40,15 +40,15 @@ extension Catalog {
 
     public func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) throws -> URL? {
         let written = try writeMp3Rollback(plan)
-        if let written { sourceUndoStack.append(.mp3(written.undo)) }
+        if let written { recordHistory(.mp3(written.undo)) }
         return written?.backup
     }
 
-    func undoMp3SourceEdit(_ undo: Mp3SourceUndo) throws -> Mp3SourceVersion {
+    func undoMp3SourceEdit(_ undo: Mp3SourceUndo) throws -> Mp3SourceWrite {
         let plan = try previewMp3MetadataRollback(undo.media, to: undo.version)
         guard plan.edit.sourceVersion == undo.current else { throw SourceUndoError.changed }
         guard let written = try writeMp3Rollback(plan) else { throw SourceUndoError.changed }
-        return written.undo.current
+        return written
     }
 
     private func writeMp3Rollback(_ plan: Mp3MetadataRollback) throws -> Mp3SourceWrite? {

@@ -32,84 +32,175 @@ struct Mp3SourceUndo: Sendable {
 struct Mp3SourceWrite: Sendable {
     let backup: URL
     let undo: Mp3SourceUndo
+    let stamp: SourceFileStamp
 }
 
 enum SourceOperationUndo: Sendable {
+    case album(AlbumHistoryChange)
     case rename(SourceRenameUndo)
     case trash(SourceTrashUndo)
+    case restore(SourceTrashRedo)
     case mp3(Mp3SourceUndo)
+}
+
+struct WorkspaceOperationHistory: Sendable {
+    var undo: [SourceOperationUndo] = []
+    var redo: [SourceOperationUndo] = []
+}
+
+public struct SuspendedWorkspaceHistory: Sendable {
+    fileprivate let operations: WorkspaceOperationHistory
+    fileprivate let stamp: WorkspaceHistoryStamp?
+    fileprivate let dataVersion: Int64?
+}
+
+private struct WorkspaceHistoryStamp: Equatable, Sendable {
+    let catalog: SourceFileStamp
+    let wal: SourceFileStamp
+}
+
+public enum HistoryDirection: Sendable {
+    case undo, redo
 }
 
 public enum SourceUndoResult: Sendable {
     case media(Int64)
     case directory(sourceID: Int64, from: String, to: String)
+    case album(Int64, exists: Bool, addedMediaID: Int64?)
 }
 
 public enum SourceUndoError: LocalizedError {
-    case changed
+    case changed, changedAlbum
 
     public var errorDescription: String? {
-        "文件或媒体源与操作完成时的状态不同，无法安全撤销。"
+        switch self {
+        case .changed: "文件或媒体源与操作完成时的状态不同。"
+        case .changedAlbum: "合集或其成员与操作完成时的状态不同。"
+        }
     }
 }
 
 public extension Catalog {
-    var canUndoSourceOperation: Bool { !sourceUndoStack.isEmpty }
+    var canUndoSourceOperation: Bool { !operationHistory.undo.isEmpty }
+    var canRedoSourceOperation: Bool { !operationHistory.redo.isEmpty }
 
     func undoSourceOperation() throws -> SourceUndoResult? {
-        try undoSourceOperationWithRestoredFile().result
+        try replayHistory(.undo).result
     }
 
-    func undoSourceOperationWithRestoredFile() throws -> (
+    func replayHistory(_ direction: HistoryDirection) throws -> (
         result: SourceUndoResult?, file: (media: Media, url: URL, stamp: SourceFileStamp)?
     ) {
-        guard let operation = sourceUndoStack.last else { return (nil, nil) }
+        let entry = direction == .undo ? operationHistory.undo.last : operationHistory.redo.last
+        guard let entry else { return (nil, nil) }
         let result: SourceUndoResult
-        var restoredFile: (media: Media, url: URL, stamp: SourceFileStamp)?
-        switch operation {
-        case .rename(let undo):
-            try SourceRename(database: database).undo(undo)
-            if let id = undo.mediaID {
+        let inverse: SourceOperationUndo
+        var changedFile: (media: Media, url: URL, stamp: SourceFileStamp)?
+        var replacement: Mp3SourceWrite?
+        switch entry {
+        case .album(let receipt):
+            result = try applyAlbumHistory(receipt)
+            inverse = .album(receipt.inverse)
+        case .rename(let receipt):
+            let reversed = try SourceRename(database: database).undo(receipt)
+            inverse = .rename(reversed)
+            if let id = receipt.mediaID {
                 result = .media(id)
             } else {
-                result = .directory(sourceID: undo.source.id, from: undo.after, to: undo.before)
+                result = .directory(sourceID: receipt.source.id, from: receipt.after, to: receipt.before)
             }
-        case .trash(let undo):
-            let stamp = try undoTrash(undo)
-            restoredFile = (undo.target.media, undo.target.url, stamp)
-            result = .media(undo.target.id)
-        case .mp3(let undo):
-            let restored = try undoMp3SourceEdit(undo)
-            // An undo creates a verified replacement inode. Only older receipts that match
-            // the original pre-edit state of this media can follow that replacement.
-            rebaseUndoAfterMp3Write(undo, restored: restored)
-            result = .media(undo.media.id)
+        case .trash(let receipt):
+            let stamp = try undoTrash(receipt)
+            inverse = .restore(SourceTrashRedo(target: receipt.target, stamp: stamp))
+            changedFile = (receipt.target.media, receipt.target.url, stamp)
+            result = .media(receipt.target.id)
+        case .restore(let receipt):
+            let reversed = try redoTrash(receipt)
+            inverse = .trash(reversed)
+            changedFile = (receipt.target.media, receipt.target.url, .missing)
+            result = .media(receipt.target.id)
+        case .mp3(let receipt):
+            let reversed = try undoMp3SourceEdit(receipt)
+            inverse = .mp3(reversed.undo)
+            replacement = reversed
+            result = .media(receipt.media.id)
         }
-        sourceUndoStack.removeLast()
-        return (result, restoredFile)
+
+        if direction == .undo {
+            operationHistory.undo.removeLast()
+        } else {
+            operationHistory.redo.removeLast()
+        }
+        if case .mp3(let receipt) = entry, let replacement {
+            rebaseHistoryAfterMetadata(receipt, replacement: replacement)
+        }
+        if direction == .undo {
+            operationHistory.redo.append(inverse)
+        } else {
+            operationHistory.undo.append(inverse)
+        }
+        return (result, changedFile)
+    }
+
+    func suspendHistory() -> SuspendedWorkspaceHistory {
+        SuspendedWorkspaceHistory(operations: operationHistory, stamp: historyStamp(), dataVersion: try? scanVersion())
+    }
+
+    func resumeHistory(_ suspended: SuspendedWorkspaceHistory) {
+        let newVersion = suspended.stamp != nil && suspended.stamp == historyStamp() ? try? scanVersion() : nil
+        func rebind(_ entry: SourceOperationUndo) -> SourceOperationUndo {
+            guard case .album(var receipt) = entry else { return entry }
+            receipt.dataVersion = receipt.dataVersion == suspended.dataVersion ? newVersion : nil
+            return .album(receipt)
+        }
+        operationHistory = WorkspaceOperationHistory(undo: suspended.operations.undo.map(rebind),
+                                                     redo: suspended.operations.redo.map(rebind))
     }
 }
 
 extension Catalog {
-    private func rebaseUndoAfterMp3Write(_ undone: Mp3SourceUndo, restored: Mp3SourceVersion) {
-        for index in sourceUndoStack.indices.dropLast() {
-            switch sourceUndoStack[index] {
-            case .rename(var rename) where rename.source.id == undone.media.source.id && rename.mediaID == undone.media.id
-                && rename.source.path.utf8.elementsEqual(undone.media.source.path.utf8):
-                let suffix = undone.previous.node.renameIdentitySuffix
+    func recordHistory(_ action: SourceOperationUndo) {
+        operationHistory.undo.append(action)
+        operationHistory.redo.removeAll()
+    }
+
+    private func historyStamp() -> WorkspaceHistoryStamp? {
+        let file = Self.catalogFile(in: directory).path
+        guard let catalog = SourceFileStamp(at: file), case .file = catalog,
+              let wal = SourceFileStamp(at: file + "-wal") else { return nil }
+        return WorkspaceHistoryStamp(catalog: catalog, wal: wal)
+    }
+
+    private func rebaseHistoryAfterMetadata(_ previous: Mp3SourceUndo, replacement: Mp3SourceWrite) {
+        let restored = replacement.undo.current
+        // Only receipts tied to the logical version just recreated may follow its new inode.
+        func matches(_ media: Media) -> Bool {
+            media.source.id == previous.media.source.id && media.id == previous.media.id
+                && media.source.path.utf8.elementsEqual(previous.media.source.path.utf8)
+        }
+        func rebase(_ entry: SourceOperationUndo) -> SourceOperationUndo {
+            switch entry {
+            case .rename(var rename) where rename.mediaID == previous.media.id && rename.source.id == previous.media.source.id
+                && rename.source.path.utf8.elementsEqual(previous.media.source.path.utf8):
+                let suffix = previous.previous.node.renameIdentitySuffix
                 if rename.identity.hasSuffix(suffix) {
                     rename.identity = String(rename.identity.dropLast(suffix.count)) + restored.node.renameIdentitySuffix
-                    sourceUndoStack[index] = .rename(rename)
+                    return .rename(rename)
                 }
-            case .mp3(var edit) where edit.media.source.id == undone.media.source.id && edit.media.id == undone.media.id
-                && edit.media.source.path.utf8.elementsEqual(undone.media.source.path.utf8):
-                if edit.current == undone.previous {
+            case .mp3(var edit) where matches(edit.media):
+                if edit.current == previous.previous {
                     edit.current = restored
-                    sourceUndoStack[index] = .mp3(edit)
+                    return .mp3(edit)
                 }
+            case .restore(var redo) where matches(redo.target.media):
+                redo.rebase(from: previous.previous.node, to: restored.node, stamp: replacement.stamp)
+                return .restore(redo)
             default:
                 break
             }
+            return entry
         }
+        operationHistory.undo = operationHistory.undo.map(rebase)
+        operationHistory.redo = operationHistory.redo.map(rebase)
     }
 }

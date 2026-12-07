@@ -152,6 +152,7 @@ public struct Mp3MetadataEdit: Sendable {
         try backup.prepare(version)
 
         try verifyCurrent(in: directory)
+        var publishedStamp: SourceFileStamp?
         do {
             try commit {
                 try directory.verifyLocation(for: media)
@@ -168,6 +169,9 @@ public struct Mp3MetadataEdit: Sendable {
                 }
                 try staged.seek(toOffset: 0)
                 guard try Self.hex(Self.digest(staged)) == version.afterSHA256 else { throw Mp3EditError.changed }
+                var status = stat()
+                guard fstat(staged.fileDescriptor, &status) == 0 else { throw mp3FileError() }
+                publishedStamp = SourceFileStamp(status)
                 try directory.sync()
                 try backup.publish()
             }
@@ -190,7 +194,8 @@ public struct Mp3MetadataEdit: Sendable {
         }
         let current = Mp3SourceVersion(node: stageIdentity.node, sha256: version.afterSHA256)
         return Mp3SourceWrite(backup: backup.url, undo: Mp3SourceUndo(media: media, version: version,
-                                                                    previous: sourceVersion, current: current))
+                                                                    previous: sourceVersion, current: current),
+                              stamp: publishedStamp!)
     }
 
     private func verifyCurrent(in directory: Mp3SourceDirectory) throws {

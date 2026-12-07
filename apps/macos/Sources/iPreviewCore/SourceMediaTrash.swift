@@ -7,6 +7,7 @@ public struct SourceMediaTrashTarget: Identifiable, Sendable {
     public let url: URL
     fileprivate let identity: SourceFileNode
     fileprivate let parent: SourceFileNode
+    fileprivate let stamp: SourceFileStamp
 
     public var id: Int64 { media.id }
 }
@@ -26,16 +27,35 @@ public enum SourceFileStamp: Equatable, Sendable {
         self.init(status)
     }
 
-    fileprivate init(_ status: stat) {
+    init(_ status: stat) {
         self = .file(device: status.st_dev, inode: status.st_ino, size: status.st_size,
                      modifiedSeconds: status.st_mtimespec.tv_sec, modifiedNanoseconds: status.st_mtimespec.tv_nsec,
                      changedSeconds: status.st_ctimespec.tv_sec, changedNanoseconds: status.st_ctimespec.tv_nsec)
+    }
+
+    fileprivate func matchesRestoredContent(_ other: SourceFileStamp) -> Bool {
+        guard case let .file(device, inode, size, seconds, nanos, _, _) = self,
+              case let .file(otherDevice, otherInode, otherSize, otherSeconds, otherNanos, _, _) = other else { return false }
+        // A verified rename can change ctime without changing a file's contents.
+        return device == otherDevice && inode == otherInode && size == otherSize && seconds == otherSeconds && nanos == otherNanos
     }
 }
 
 struct SourceTrashUndo: Sendable {
     let target: SourceMediaTrashTarget
     let trash: URL
+}
+
+struct SourceTrashRedo: Sendable {
+    var target: SourceMediaTrashTarget
+    var stamp: SourceFileStamp
+
+    mutating func rebase(from node: SourceFileNode, to replacement: SourceFileNode, stamp: SourceFileStamp) {
+        guard target.identity == node else { return }
+        target = SourceMediaTrashTarget(media: target.media, url: target.url, identity: replacement,
+                                        parent: target.parent, stamp: stamp)
+        self.stamp = stamp
+    }
 }
 
 public extension Catalog {
@@ -45,11 +65,24 @@ public extension Catalog {
 
     @discardableResult
     func trashMedia(_ target: SourceMediaTrashTarget) throws -> URL {
+        let receipt = try moveToTrash(target)
+        recordHistory(.trash(receipt))
+        return receipt.trash
+    }
+}
+
+extension Catalog {
+    func redoTrash(_ redo: SourceTrashRedo) throws -> SourceTrashUndo {
+        try moveToTrash(redo.target, requiring: redo.stamp)
+    }
+
+    private func moveToTrash(_ target: SourceMediaTrashTarget, requiring stamp: SourceFileStamp? = nil) throws -> SourceTrashUndo {
         var movedTo: NSURL?
         do {
             let trashed = try database.transaction {
                 let current = try checkedTrashTarget(target.media)
                 guard current.identity == target.identity, current.parent == target.parent else { throw MediaTrashError.changed }
+                if let stamp, !current.stamp.matchesRestoredContent(stamp) { throw SourceUndoError.changed }
                 try FileManager.default.trashItem(at: current.url, resultingItemURL: &movedTo)
                 guard let result = movedTo as URL?, try trashNode(at: result) == target.identity else {
                     throw MediaTrashError.uncertain(target.url, movedTo as URL?)
@@ -57,8 +90,7 @@ public extension Catalog {
                 try database.execute("UPDATE media SET available = 0 WHERE id = ?", [.integer(target.id)])
                 return result
             }
-            sourceUndoStack.append(.trash(SourceTrashUndo(target: target, trash: trashed)))
-            return trashed
+            return SourceTrashUndo(target: target, trash: trashed)
         } catch {
             if let movedTo { throw MediaTrashError.uncertain(target.url, movedTo as URL) }
             throw error
@@ -73,8 +105,9 @@ public extension Catalog {
         }
         let parent = try SourceRename.openSourceParent(of: media)
         defer { close(parent) }
-        return SourceMediaTrashTarget(media: media, url: url, identity: try fileNode(in: parent, name: media.name),
-                                      parent: try directoryNode(parent))
+        let status = try regularFileStatus(in: parent, name: media.name)
+        return SourceMediaTrashTarget(media: media, url: url, identity: SourceFileNode(status),
+                                      parent: try directoryNode(parent), stamp: SourceFileStamp(status))
     }
 
     private func requireTrashSource(_ media: Media) throws {

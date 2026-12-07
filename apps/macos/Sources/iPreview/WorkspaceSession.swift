@@ -58,6 +58,7 @@ final class WorkspaceSession {
     private var registry = WorkspaceRegistry()
     private var started = false
     @ObservationIgnored private var migration: Task<Void, Never>?
+    @ObservationIgnored private var suspendedHistory: [URL: SuspendedWorkspaceHistory] = [:]
     private(set) var model: LibraryModel?
     private(set) var operation: Operation?
     private(set) var error: String?
@@ -135,8 +136,7 @@ final class WorkspaceSession {
             } else {
                 try await openDestination()
             }
-            try activate(catalog, at: url, existing: existing)
-            outgoing?.finishWorkspaceSwitch()
+            try await activate(catalog, at: url, existing: existing)
         }
     }
 
@@ -155,8 +155,7 @@ final class WorkspaceSession {
                     try await catalog.migrateWorkspace(to: destination, workspaceRoots: roots,
                                                        sourceRoots: otherSources, installation: installation)
                 }
-                try activate(migrated, at: destination, existing: true)
-                model.finishWorkspaceSwitch()
+                try await activate(migrated, at: destination, existing: true)
                 notice = "已迁移到新工作区，原目录仍可打开。"
             }
             migration = nil
@@ -175,9 +174,15 @@ final class WorkspaceSession {
         }
     }
 
-    private func activate(_ catalog: Catalog, at selected: URL, existing: Bool) throws {
+    private func activate(_ catalog: Catalog, at selected: URL, existing: Bool) async throws {
         let directory = URL(fileURLWithPath: WorkspaceDirectory.path(selected), isDirectory: true)
         if !isIsolated { registry = try WorkspaceRegistry.select(directory, in: registryDirectory) }
+        if let previous = model {
+            suspendedHistory[previous.dataDirectory] = await previous.finishWorkspaceSwitch()
+        }
+        if let history = suspendedHistory.removeValue(forKey: directory) {
+            await catalog.resumeHistory(history)
+        }
         model = LibraryModel(directory: directory, catalog: catalog, existing: existing, isolated: isIsolated) { [weak self] in
             guard let self else { return [] }
             return try self.workspaceRoots() + [self.registryDirectory, self.installation]

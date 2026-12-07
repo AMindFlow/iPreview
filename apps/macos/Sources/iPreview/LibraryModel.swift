@@ -9,6 +9,7 @@ final class LibraryModel {
     private(set) var isWorking = false
     private(set) var isChangingSourceMedia = false
     private(set) var canUndoSourceOperation = false
+    private(set) var canRedoSourceOperation = false
     private(set) var snapshot = LibrarySnapshot.empty
     private(set) var sourceAlbumKeys: Set<SourceAlbumKey> = []
     private(set) var sourceAlbumIndex = SourceAlbumIndex.empty
@@ -447,23 +448,25 @@ final class LibraryModel {
     private func commitTrash(_ target: SourceMediaTrashTarget, catalog: Catalog) async throws -> Bool {
         _ = try await catalog.trashMedia(target)
         recordSourceEcho(target.media, at: target.url, file: .missing)
-        canUndoSourceOperation = true
+        await updateHistoryAvailability(catalog)
         try await publishTrashSnapshot(target.media, at: target.url, catalog: catalog)
         return true
     }
 
-    func undoSourceOperation() async -> SourceUndoResult? {
-        await performSourceMediaChange { catalog -> SourceUndoResult? in
-            let receipt = try await catalog.undoSourceOperationWithRestoredFile()
-            canUndoSourceOperation = await catalog.canUndoSourceOperation
+    func replayHistory(_ direction: HistoryDirection) async -> SourceUndoResult? {
+        await performSourceMediaChange(failure: direction == .undo ? "无法撤销" : "无法重做") { catalog -> SourceUndoResult? in
+            let receipt = try await catalog.replayHistory(direction)
+            await updateHistoryAvailability(catalog)
             guard let undone = receipt.result else { return nil }
             if let file = receipt.file {
                 recordSourceEcho(file.media, at: file.url, file: file.stamp)
                 try await publishTrashSnapshot(file.media, at: file.url, catalog: catalog)
-            } else if case .directory = undone {
-                try await refresh(catalog, rebuildSearch: true)
             } else {
-                try await publishIncrementalSnapshot(catalog, invalidateArtwork: true)
+                switch undone {
+                case .directory: try await refresh(catalog, rebuildSearch: true)
+                case .album: try await publishIncrementalSnapshot(catalog)
+                case .media: try await publishIncrementalSnapshot(catalog, invalidateArtwork: true)
+                }
             }
             return undone
         } ?? nil
@@ -500,7 +503,8 @@ final class LibraryModel {
         }
     }
 
-    private func performSourceMediaChange<Result>(_ action: (Catalog) async throws -> Result) async -> Result? {
+    private func performSourceMediaChange<Result>(failure: String? = nil,
+                                                   _ action: (Catalog) async throws -> Result) async -> Result? {
         guard let catalog, !isForegroundWorking else { return nil }
         isChangingSourceMedia = true
         foregroundGeneration += 1
@@ -513,7 +517,7 @@ final class LibraryModel {
         do {
             return try await action(catalog)
         } catch {
-            self.error = error.localizedDescription
+            self.error = failure.map { "\($0)。\(error.localizedDescription)" } ?? error.localizedDescription
             return nil
         }
     }
@@ -591,7 +595,7 @@ final class LibraryModel {
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.saveMp3Metadata(edit, title: title, artist: artist)
-        canUndoSourceOperation = await catalog.canUndoSourceOperation
+        await updateHistoryAvailability(catalog)
         return path
     }
 
@@ -621,12 +625,17 @@ final class LibraryModel {
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.rollbackMp3Metadata(plan)
-        canUndoSourceOperation = await catalog.canUndoSourceOperation
+        await updateHistoryAvailability(catalog)
         return path
     }
 
-    private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {
+    private func updateHistoryAvailability(_ catalog: Catalog) async {
         canUndoSourceOperation = await catalog.canUndoSourceOperation
+        canRedoSourceOperation = await catalog.canRedoSourceOperation
+    }
+
+    private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {
+        await updateHistoryAvailability(catalog)
         let loaded = try await catalog.snapshot()
         let albumIndex = try await catalog.sourceAlbumIndex()
         if rebuildSearch { revision += 1 }
@@ -677,9 +686,13 @@ final class LibraryModel {
 }
 
 extension LibraryModel {
-    func finishWorkspaceSwitch() {
+    func finishWorkspaceSwitch() async -> SuspendedWorkspaceHistory? {
         precondition(!isForegroundWorking)
+        let closing = catalog ?? pendingCatalog
         catalog = nil
+        pendingCatalog = nil
+        if let sourceScanCommit { await sourceScanCommit.value }
+        return await closing?.suspendHistory()
     }
 
     func performWorkspaceOperation<T: Sendable>(_ operation: (Catalog) async throws -> T) async throws -> T {

@@ -90,7 +90,7 @@ struct LibraryView: View {
         let items: [Media]
     }
 
-    private enum SourceShortcut { case remove, undo }
+    private enum SourceShortcut { case remove, history(HistoryDirection) }
 
     private struct PendingSourceShortcut {
         let kind: SourceShortcut
@@ -330,7 +330,7 @@ struct LibraryView: View {
         .focusedSceneValue(\.libraryImportAction, canChooseFolder ? chooseFolder : nil)
         .focusedSceneValue(\.libraryMetadataAction, metadataAction(in: scope))
         .focusedSceneValue(\.libraryMediaRemoval, removalCommand(in: scope))
-        .focusedSceneValue(\.libraryUndoAction, undoAction)
+        .focusedSceneValue(\.libraryUndoAction, historyCommands)
         .onChange(of: canReceiveSourceShortcuts) { _, allowed in
             if !allowed { pendingSourceShortcuts.removeAll() }
         }
@@ -1679,13 +1679,25 @@ struct LibraryView: View {
         return items.first { $0.id == selected && (allowsUnavailable || $0.isAvailable) }
     }
 
-    private var undoAction: (@MainActor (Bool) -> Void)? {
-        guard canReceiveSourceShortcuts, sourceShortcutPending || model.canUndoSourceOperation else { return nil }
+    private var historyCommands: LibraryHistoryCommands? {
+        guard canReceiveSourceShortcuts else { return nil }
+        let undo = historyAction(.undo)
+        let redo = historyAction(.redo)
+        guard undo != nil || redo != nil else { return nil }
+        return LibraryHistoryCommands(undo: undo, redo: redo)
+    }
+
+    private func historyAvailable(_ direction: HistoryDirection) -> Bool {
+        direction == .undo ? model.canUndoSourceOperation : model.canRedoSourceOperation
+    }
+
+    private func historyAction(_ direction: HistoryDirection) -> (@MainActor (Bool) -> Void)? {
+        guard sourceShortcutPending || historyAvailable(direction) else { return nil }
         return { keyboard in
             if keyboard {
-                enqueueSourceShortcut(.undo)
+                enqueueSourceShortcut(.history(direction))
             } else if canStartSourceMenuAction {
-                runSourceUndo()
+                runLibraryHistory(direction)
             }
         }
     }
@@ -1722,10 +1734,10 @@ struct LibraryView: View {
                 } else {
                     runMediaRemoval(selection) { await model.trashMediaImmediately(target) }
                 }
-            case .undo:
+            case .history(let direction):
                 pendingSourceShortcuts.removeFirst()
-                guard model.canUndoSourceOperation else { continue }
-                runSourceUndo()
+                guard historyAvailable(direction) else { continue }
+                runLibraryHistory(direction)
             }
             return
         }
@@ -1765,11 +1777,11 @@ struct LibraryView: View {
         }
     }
 
-    private func runSourceUndo() {
+    private func runLibraryHistory(_ direction: HistoryDirection) {
         let startingPage = page
         let startingSelection = selected
         runSourceAction {
-            guard let undone = await model.undoSourceOperation() else { return false }
+            guard let undone = await model.replayHistory(direction) else { return false }
             switch undone {
             case .media(let id):
                 if page == startingPage, selected == startingSelection, canReceiveSourceShortcuts,
@@ -1787,6 +1799,16 @@ struct LibraryView: View {
                     page = updatedPage
                 }
                 selectedFolder = selectedFolder?.renamedDirectory(source: source, from: from, to: to) ?? selectedFolder
+            case .album(let id, let exists, let addedMediaID):
+                if page == .virtual(id) {
+                    if !exists {
+                        navigate(.library)
+                    } else if let addedMediaID, selected == startingSelection {
+                        selected = addedMediaID
+                        clearedMediaID = nil
+                        mediaToReveal = MediaReveal(id: addedMediaID, centered: false, waitsForOrder: true)
+                    }
+                }
             }
             return true
         }
