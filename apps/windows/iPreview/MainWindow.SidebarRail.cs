@@ -1,14 +1,83 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 
 namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private void ShowSidebarRailTheme(object sender, RoutedEventArgs args) =>
-        ThemeButton.Flyout.ShowAt((FrameworkElement)sender, new FlyoutShowOptions { Placement = FlyoutPlacementMode.RightEdgeAlignedTop });
+    private readonly DispatcherTimer sidebarMenuTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private FrameworkElement? pendingSidebarMenu;
+    private HoverFlyout? activeSidebarMenu;
+    private HoverFlyout? sidebarSourcesHover;
+    private HoverFlyout? sidebarAlbumsHover;
+    private HoverFlyout? sidebarThemeHover;
+
+    private void QueueSidebarRailMenu(object sender, PointerRoutedEventArgs args)
+    {
+        var anchor = (FrameworkElement)sender;
+        if (sidebarWindowActive && !busy && args.GetCurrentPoint(anchor).PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            pendingSidebarMenu = anchor;
+            sidebarMenuTimer.Stop();
+            sidebarMenuTimer.Start();
+        }
+    }
+
+    private void CancelSidebarRailMenu(object sender, PointerRoutedEventArgs args)
+    {
+        if (ReferenceEquals(pendingSidebarMenu, sender))
+        {
+            pendingSidebarMenu = null;
+            sidebarMenuTimer.Stop();
+        }
+    }
+
+    private void CompleteSidebarMenuDwell(object? sender, object args)
+    {
+        sidebarMenuTimer.Stop();
+        var anchor = pendingSidebarMenu;
+        pendingSidebarMenu = null;
+        if (anchor is not null && sidebarWindowActive && !busy && !LibraryOverlayVisible &&
+            SidebarRail.Visibility == Visibility.Visible)
+            SidebarRailMenu(anchor).Peek();
+    }
+
+    private void OpenSidebarRailMenu(object sender, RoutedEventArgs args)
+    {
+        pendingSidebarMenu = null;
+        sidebarMenuTimer.Stop();
+        if (!busy)
+            SidebarRailMenu((FrameworkElement)sender).Toggle();
+    }
+
+    private HoverFlyout SidebarRailMenu(FrameworkElement anchor)
+    {
+        const FlyoutPlacementMode placement = FlyoutPlacementMode.RightEdgeAlignedTop;
+        var menu = ReferenceEquals(anchor, SidebarRailSourcesButton) ?
+            sidebarSourcesHover ??= new(SidebarRailSourcesButton, SidebarRailSourcesMenu, placement) :
+            ReferenceEquals(anchor, SidebarRailAlbumsButton) ?
+                sidebarAlbumsHover ??= new(SidebarRailAlbumsButton, SidebarRailAlbumsMenu, placement) :
+                sidebarThemeHover ??= new(SidebarRailThemeButton, ThemeButton.Flyout, placement);
+
+        if (!ReferenceEquals(activeSidebarMenu, menu))
+        {
+            activeSidebarMenu?.Hide();
+            activeSidebarMenu = menu;
+        }
+        return menu;
+    }
+
+    private void CloseSidebarRailMenus()
+    {
+        pendingSidebarMenu = null;
+        sidebarMenuTimer.Stop();
+        activeSidebarMenu?.Hide();
+        activeSidebarMenu = null;
+    }
 
     private void PopulateSidebarRailSources(object sender, object args)
     {

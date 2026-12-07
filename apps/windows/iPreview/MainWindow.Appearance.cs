@@ -61,8 +61,8 @@ public sealed partial class MainWindow
             {
                 Registry.SetValue(PreferencesKey, SidebarRailValue, enabled ? 1 : 0, RegistryValueKind.DWord);
                 compactSidebarRail = enabled;
-                if (sidebarAnimation is null)
-                    ApplyCollapsedSidebarLayout();
+                HideTemporarySidebar();
+                ApplyCollapsedSidebarLayout();
                 feedback.IsOpen = false;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)

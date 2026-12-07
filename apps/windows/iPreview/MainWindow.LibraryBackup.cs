@@ -243,6 +243,7 @@ public sealed partial class MainWindow
     {
         if (busy || catalog is null)
             return;
+        HideTemporarySidebar();
         var panel = new StackPanel { Spacing = 14 };
         var categories = new ListView
         {

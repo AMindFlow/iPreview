@@ -72,6 +72,7 @@ public sealed partial class MainWindow : Window
         InitializeSourceAlbumStars();
         SystemBackdrop = new MicaBackdrop();
         InitializeTitleBar();
+        InitializeSidebar();
         RestoreTheme();
         RestoreSidebarPreference();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
@@ -101,8 +102,7 @@ public sealed partial class MainWindow : Window
             workMotionSettings.AnimationsEnabledChanged -= WorkAnimationsChanged;
             StopWorkAura();
             CancelPreviewNeighborLoad();
-            sidebarAnimation?.Stop();
-            sidebarAnimation = null;
+            StopSidebarInteraction();
             previewCopyTimer.Stop();
             imageSlideClock.Stop();
             imageControlsClock.Stop();
@@ -564,7 +564,10 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool value)
     {
         if (value)
+        {
             sourceOperationRevision++;
+            HideTemporarySidebar();
+        }
         busy = value;
         AddSourceButton.IsEnabled = !value && catalog is not null;
         SettingsButton.IsEnabled = AddSourceButton.IsEnabled;

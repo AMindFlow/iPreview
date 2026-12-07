@@ -9,12 +9,15 @@ internal sealed class HoverFlyout
 {
     private readonly FrameworkElement anchor;
     private readonly FlyoutBase flyout;
+    private readonly FlyoutPlacementMode? placement;
     private bool openingFromHover;
+    private bool transient;
 
-    public HoverFlyout(FrameworkElement anchor, FlyoutBase flyout)
+    public HoverFlyout(FrameworkElement anchor, FlyoutBase flyout, FlyoutPlacementMode? placement = null)
     {
         this.anchor = anchor;
         this.flyout = flyout;
+        this.placement = placement;
         flyout.Closed += OnClosed;
     }
 
@@ -22,7 +25,13 @@ internal sealed class HoverFlyout
 
     public void Peek(PointerRoutedEventArgs args)
     {
-        if (!IsOpen && args.GetCurrentPoint(anchor).PointerDeviceType == PointerDeviceType.Mouse)
+        if (args.GetCurrentPoint(anchor).PointerDeviceType == PointerDeviceType.Mouse)
+            Peek();
+    }
+
+    public void Peek()
+    {
+        if (!IsOpen)
             Show(FlyoutShowMode.TransientWithDismissOnPointerMoveAway);
     }
 
@@ -32,11 +41,19 @@ internal sealed class HoverFlyout
             return;
         if (!flyout.IsOpen)
             Show(FlyoutShowMode.Standard);
-        else if (flyout.ShowMode != FlyoutShowMode.Standard)
+        else if (transient)
         {
             openingFromHover = true;
             flyout.Hide();
         }
+    }
+
+    public void Toggle()
+    {
+        if (flyout.IsOpen && !transient)
+            Hide();
+        else
+            Open();
     }
 
     public void Hide()
@@ -48,14 +65,23 @@ internal sealed class HoverFlyout
     private void OnClosed(object? sender, object args)
     {
         if (!openingFromHover)
+        {
+            transient = false;
             return;
+        }
         openingFromHover = false;
         Show(FlyoutShowMode.Standard);
     }
 
     private void Show(FlyoutShowMode mode)
     {
-        flyout.ShowMode = mode;
-        flyout.ShowAt(anchor);
+        transient = mode != FlyoutShowMode.Standard;
+        if (placement is { } alignment)
+            flyout.ShowAt(anchor, new FlyoutShowOptions { Placement = alignment, ShowMode = mode });
+        else
+        {
+            flyout.ShowMode = mode;
+            flyout.ShowAt(anchor);
+        }
     }
 }
