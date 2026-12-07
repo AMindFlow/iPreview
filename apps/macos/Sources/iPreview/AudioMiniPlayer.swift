@@ -8,6 +8,7 @@ struct AudioMiniPlayer: View {
     let collapsed: Bool
     let open: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var showsControls = false
 
     var body: some View {
@@ -31,6 +32,9 @@ struct AudioMiniPlayer: View {
             } else {
                 AudioMiniControls(audio: audio, track: track, cover: cover, showsTimeLabels: false, open: open)
             }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { showsControls = false }
         }
     }
 }

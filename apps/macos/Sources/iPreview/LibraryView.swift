@@ -13,6 +13,14 @@ struct LibraryView: View {
     @ViewState private var page = LibraryPage.library
     @ViewState private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @ViewState private var sidebarWidth: CGFloat = 200
+    @ViewState private var sidebarRevealed = false
+    @ViewState private var railFlyout: LibrarySidebarFlyoutKind?
+    @ViewState private var railFlyoutFocused = false
+    @ViewState private var railFlyoutLocked = false
+    @ViewState private var railHoveredIcon: LibrarySidebarFlyoutKind?
+    @ViewState private var railHoveredPanel = false
+    @ViewState private var railAnchors: [LibrarySidebarFlyoutKind: CGRect] = [:]
+    @ViewState private var railHoverTask: Task<Void, Never>?
     @ViewState private var selected: Int64?
     @ViewState private var selectedFolder: LibraryPage?
     @ViewState private var browseMode = MediaBrowseMode.list
@@ -47,6 +55,7 @@ struct LibraryView: View {
     @ViewState private var audio = AudioPlaybackSession()
     @FocusState private var focus: Focus?
     @FocusState private var focusedSidebarFavorite: SourceAlbumKey?
+    @FocusState private var focusedRailIcon: LibrarySidebarFlyoutKind?
 
     enum Focus: Hashable { case browser, searchQuery, searchResults, title }
 
@@ -100,7 +109,14 @@ struct LibraryView: View {
 
     private var libraryOverlayShown: Bool { preview != nil || videoWorkPreview != nil || searchDomain != nil }
     private var showsCompactSidebar: Bool { sidebarVisibility == .detailOnly && sidebarCollapse == .compact }
+    private var showsFullSidebar: Bool { sidebarVisibility != .detailOnly || sidebarRevealed }
+    private var mayRevealSidebar: Bool {
+        sidebarVisibility == .detailOnly && sidebarCollapse == .hidden
+            && canChooseFolder && titleEdit == nil && !backupSaved
+    }
     private var canToggleSidebar: Bool { !libraryOverlayShown && !settingsSheet }
+    private static let compactSidebarWidth: CGFloat = 56
+    private nonisolated static let railCoordinateSpace = "library-compact-rail"
 
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
@@ -288,29 +304,21 @@ struct LibraryView: View {
 
     private func libraryNavigation(_ scope: ContentScope) -> some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            VStack(spacing: 0) {
-                sidebar(scope)
-                    .frame(maxHeight: .infinity)
-                sidebarFooter
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .accessibilityHidden(libraryOverlayShown)
-            .disabled(videoWorkPreview != nil)
-            .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 260)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
-            .toolbar(removing: .sidebarToggle)
+            // AppKit still owns the native split, toolbar material and divider. The one
+            // live sidebar scroll view is drawn above this slot and above the browser on reveal.
+            Color.clear
+                .accessibilityHidden(true)
+                .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 260)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if sidebarVisibility != .detailOnly && width > 0 { sidebarWidth = width }
+                }
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             HStack(spacing: 0) {
-                if sidebarVisibility == .detailOnly {
-                    Group {
-                        if showsCompactSidebar {
-                            compactSidebar
-                        } else {
-                            sidebarFooter.frame(maxHeight: .infinity, alignment: .bottom)
-                        }
-                    }
-                    .background(.bar)
-                    Divider()
+                if showsCompactSidebar {
+                    Spacer(minLength: 0)
+                        .frame(width: Self.compactSidebarWidth)
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     header(scope)
@@ -324,6 +332,40 @@ struct LibraryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
+        .background {
+            LibrarySidebarEdge(enabled: mayRevealSidebar, revealed: sidebarRevealed,
+                               width: sidebarWidth, holdsOpen: focusedSidebarFavorite != nil,
+                               change: showTemporarySidebar)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
+        }
+        .overlay(alignment: .topLeading) {
+            sidebarLayers(scope)
+        }
+        .clipped()
+        .onChange(of: mayRevealSidebar) { _, enabled in
+            if !enabled { showTemporarySidebar(false) }
+        }
+        .onChange(of: showsCompactSidebar) { _, visible in
+            if !visible { dismissRailFlyout() }
+        }
+        .onChange(of: libraryOverlayShown || settingsSheet) { _, blocked in
+            if blocked { dismissRailFlyout() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            dismissRailFlyout()
+        }
+        .onKeyPress(.escape) {
+            if railFlyout != nil {
+                dismissRailFlyout(returnFocus: railFlyoutFocused)
+                return .handled
+            }
+            if sidebarRevealed {
+                showTemporarySidebar(false)
+                return .handled
+            }
+            return .ignored
+        }
         .focusedSceneValue(\.libraryBrowseMode, canChangeBrowseMode ? $browseMode : nil)
         .focusedSceneValue(\.libraryImmersiveAction, immersiveAction(in: scope))
         .focusedSceneValue(\.librarySearchActions, searchActions)
@@ -334,6 +376,42 @@ struct LibraryView: View {
         .onChange(of: canReceiveSourceShortcuts) { _, allowed in
             if !allowed { pendingSourceShortcuts.removeAll() }
         }
+    }
+
+    private func sidebarLayers(_ scope: ContentScope) -> some View {
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                sidebar(scope)
+                    .frame(maxHeight: .infinity)
+                sidebarFooter
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(width: sidebarWidth)
+            .background {
+                if sidebarVisibility == .detailOnly {
+                    Rectangle().fill(.regularMaterial)
+                        .shadow(color: .black.opacity(0.16), radius: 10, x: 3)
+                }
+            }
+            .modifier(LibrarySidebarSlide(visible: showsFullSidebar, width: sidebarWidth))
+            .disabled(!showsFullSidebar || videoWorkPreview != nil)
+            .accessibilityHidden(!showsFullSidebar || libraryOverlayShown)
+
+            compactSidebar
+                .frame(width: Self.compactSidebarWidth)
+                .frame(maxHeight: .infinity)
+                .background(.bar)
+                .overlay(alignment: .trailing) { Divider().allowsHitTesting(false) }
+                .modifier(LibrarySidebarSlide(visible: showsCompactSidebar, width: Self.compactSidebarWidth))
+                .disabled(!showsCompactSidebar)
+                .accessibilityHidden(!showsCompactSidebar || libraryOverlayShown)
+
+            if let kind = railFlyout, showsCompactSidebar, !libraryOverlayShown {
+                railPanel(kind)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .coordinateSpace(name: Self.railCoordinateSpace)
     }
 
     private var libraryWithCommands: some View {
@@ -437,7 +515,7 @@ struct LibraryView: View {
 
     private var windowControls: some View {
         LibraryThemeButton(theme: $theme)
-            .disabled(libraryOverlayShown)
+            .disabled(libraryOverlayShown || showsCompactSidebar)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .frame(height: LibraryTitleBarLayout.buttonSize)
             .opacity(preview == nil && !showsCompactSidebar ? 1 : 0)
@@ -446,14 +524,12 @@ struct LibraryView: View {
     }
 
     private var sidebarFooter: some View {
-        let collapsed = sidebarVisibility == .detailOnly
-        return HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 8) {
             VStack(spacing: 5) {
-                if collapsed { backgroundAudioPlayer(collapsed: true) }
-                sidebarToggle
-                settingsButton
+                sidebarToggle(compact: false)
+                settingsButton(compact: false)
             }
-            if !collapsed { backgroundAudioPlayer(collapsed: false) }
+            backgroundAudioPlayer(collapsed: false)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
@@ -467,12 +543,15 @@ struct LibraryView: View {
         }
     }
 
-    private var settingsButton: some View {
-        let size = LibraryTitleBarLayout.buttonSize
-        return Button { showSettings() } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 15, weight: .medium))
-                .frame(width: size, height: size)
+    private func settingsButton(compact: Bool) -> some View {
+        Button { showSettings() } label: {
+            if compact {
+                compactSidebarIcon("设置", symbol: "gearshape", active: false)
+            } else {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: LibraryTitleBarLayout.buttonSize, height: LibraryTitleBarLayout.buttonSize)
+            }
         }
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel("设置")
@@ -481,21 +560,23 @@ struct LibraryView: View {
         .disabled(!canChooseFolder)
     }
 
-    private var sidebarToggle: some View {
-        let size = LibraryTitleBarLayout.buttonSize
+    private func sidebarToggle(compact: Bool) -> some View {
         let collapsed = sidebarVisibility == .detailOnly
+        let glyphWidth: CGFloat = compact ? 20 : 16
+        let glyphHeight: CGFloat = compact ? 15 : 12
         let title: LocalizedStringKey = collapsed ? "展开侧边栏" : "收起侧边栏"
         return Button(action: toggleSidebar) {
             RoundedRectangle(cornerRadius: 2.5)
                 .strokeBorder(lineWidth: 1.25)
-                .frame(width: 16, height: 12)
+                .frame(width: glyphWidth, height: glyphHeight)
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .frame(width: 1.25, height: collapsed ? 5 : 12)
+                        .frame(width: 1.25, height: collapsed ? 5 : glyphHeight)
                         .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: collapsed)
                         .padding(.leading, 4.5)
                 }
-                .frame(width: size, height: size)
+                .frame(width: compact ? 44 : LibraryTitleBarLayout.buttonSize,
+                       height: compact ? 40 : LibraryTitleBarLayout.buttonSize)
         }
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel(title)
@@ -505,13 +586,32 @@ struct LibraryView: View {
     }
 
     private func toggleSidebar() {
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
-            sidebarVisibility = sidebarVisibility == .detailOnly ? .all : .detailOnly
+        if sidebarVisibility != .detailOnly { clearSidebarFocus() }
+        if focusedRailIcon != nil || railFlyoutFocused {
+            focusedRailIcon = nil
+            focusBrowser()
+        }
+        sidebarVisibility = sidebarVisibility == .detailOnly ? .all : .detailOnly
+        sidebarRevealed = false
+        dismissRailFlyout()
+    }
+
+    private func clearSidebarFocus() {
+        revealedSource = nil
+        if focusedSidebarFavorite != nil {
+            focusedSidebarFavorite = nil
+            focusBrowser()
         }
     }
 
+    private func showTemporarySidebar(_ visible: Bool) {
+        guard !visible || mayRevealSidebar else { return }
+        if !visible && sidebarRevealed { clearSidebarFocus() }
+        sidebarRevealed = visible
+    }
+
     private var compactSidebar: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 4) {
             Button { navigate(.library) } label: {
                 compactSidebarIcon("媒体库", symbol: "photo.on.rectangle.angled", active: page == .library)
             }
@@ -519,15 +619,23 @@ struct LibraryView: View {
             .accessibilityLabel("媒体库")
             .accessibilityAddTraits(page == .library ? .isSelected : [])
             .help("媒体库")
-            globalSearchButton
-            compactSourceMenu
-            compactAlbumMenu
+            Button { showSearch(.global) } label: {
+                compactSidebarIcon("全局搜索", symbol: "magnifyingglass", active: false)
+            }
+            .buttonStyle(LibraryIconButtonStyle())
+            .accessibilityIdentifier("show-global-search")
+            .help("搜索所有媒体源（⇧⌘F）")
+            railFlyoutButton(.sources, symbol: "folder", active: page.sourceID != nil)
+            railFlyoutButton(.albums, symbol: "square.stack", active: currentAlbumID != nil)
 
             Spacer(minLength: 5)
-            LibraryThemeButton(theme: $theme)
-            sidebarFooter
+            railFlyoutButton(.themes, symbol: theme.symbol, active: false)
+            backgroundAudioPlayer(collapsed: true)
+            sidebarToggle(compact: true)
+            settingsButton(compact: true)
         }
         .padding(.top, 8)
+        .padding(.bottom, 10)
         .disabled(libraryOverlayShown)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("简洁侧边栏")
@@ -545,70 +653,189 @@ struct LibraryView: View {
         .help("搜索所有媒体源（⇧⌘F）")
     }
 
-    private var compactSourceMenu: some View {
-        Menu {
-            ForEach(model.snapshot.sources) { source in
-                Button { navigate(.source(source.id)) } label: {
-                    Label(source.name, systemImage: source.id == page.sourceID ? "checkmark" : source.layout.sidebarSymbol)
+    private func railFlyoutButton(_ kind: LibrarySidebarFlyoutKind, symbol: String, active: Bool) -> some View {
+        let title = kind == .themes ? "主题：\(theme.title)" : kind.title
+        return Button {
+            if kind == .themes && !NSEvent.modifierFlags.contains(.option) {
+                theme = theme.next
+                dismissRailFlyout()
+            } else {
+                toggleRailFlyout(kind, keyboard: false)
+            }
+        } label: {
+            compactSidebarIcon(title, symbol: symbol, active: active || railFlyout == kind)
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .focusable()
+        .focused($focusedRailIcon, equals: kind)
+        .accessibilityLabel(title)
+        .accessibilityValue(railFlyout == kind ? "已展开" : "")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .help(railFlyout == kind ? "" : kind == .themes ? "点击切换主题，悬停选择主题。" : "选择\(title)")
+        .accessibilityAction(named: Text("打开\(kind.title)列表")) {
+            toggleRailFlyout(kind, keyboard: true)
+        }
+        .onKeyPress(keys: [.return, .space, .rightArrow], phases: [.down]) { _ in
+            toggleRailFlyout(kind, keyboard: true)
+            return .handled
+        }
+        .onHover { hovering in updateRailHover(kind, hovering: hovering) }
+        .onGeometryChange(for: CGRect.self) { geometry in
+            geometry.frame(in: .named(Self.railCoordinateSpace))
+        } action: { rect in
+            railAnchors[kind] = rect
+        }
+    }
+
+    private func railPanel(_ kind: LibrarySidebarFlyoutKind) -> some View {
+        let panel = LibrarySidebarFlyout(kind: kind, rows: railRows(kind), takesKeyboardFocus: railFlyoutFocused,
+                                         dismiss: { dismissRailFlyout(returnFocus: true) },
+                                         hover: updateRailPanelHover)
+        return GeometryReader { geometry in
+            let height = min(panel.naturalHeight, max(1, geometry.size.height - 16))
+            let y = min(max(8, railAnchors[kind]?.minY ?? 8), max(8, geometry.size.height - height - 8))
+            panel
+                .id(kind)
+                .frame(height: height)
+                .background {
+                    if railFlyoutLocked {
+                        OutsideClickBoundary {
+                            if railFlyout == kind { dismissRailFlyout() }
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
+                .offset(x: Self.compactSidebarWidth, y: y)
+                .transition(reduceMotion ? .identity : .asymmetric(
+                    insertion: .offset(x: -4).combined(with: .opacity), removal: .opacity))
+        }
+    }
+
+    private func railRows(_ kind: LibrarySidebarFlyoutKind) -> [LibrarySidebarFlyout.Row] {
+        switch kind {
+        case .sources:
+            var rows = model.snapshot.sources.map { source in
+                let selected = page == .source(source.id)
+                return LibrarySidebarFlyout.Row(id: "source-\(source.id)", title: source.name,
+                                                 symbol: selected ? "checkmark" : source.layout.sidebarSymbol,
+                                                 selected: selected) {
+                    dismissRailFlyout()
+                    navigate(.source(source.id))
                 }
             }
             if let sourceID = page.sourceID {
                 let albums = model.sourceAlbumKeys.filter { $0.sourceID == sourceID && !$0.relativePath.isEmpty }.sorted {
                     compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
                 }
-                if !albums.isEmpty {
-                    Section("当前来源的专辑") {
-                        ForEach(albums, id: \.self) { album in
-                            let title = model.sourceAlbumIndex.displayNames[album]
-                                ?? String(album.relativePath.split(separator: "/").last!)
-                            Button { navigate(.folder(sourceID, album.relativePath)) } label: {
-                                Label(title, systemImage: page == .folder(sourceID, album.relativePath)
-                                      ? "checkmark" : "photo.on.rectangle")
-                            }
-                        }
+                rows += albums.enumerated().map { index, album in
+                    let destination = LibraryPage.folder(sourceID, album.relativePath)
+                    let title = model.sourceAlbumIndex.displayNames[album]
+                        ?? String(album.relativePath.split(separator: "/").last!)
+                    return LibrarySidebarFlyout.Row(id: "folder-\(album.relativePath)", title: title,
+                                                     symbol: page == destination ? "checkmark" : "photo.on.rectangle",
+                                                     selected: page == destination,
+                                                     section: index == 0 ? "当前来源的专辑" : nil) {
+                        dismissRailFlyout()
+                        navigate(destination)
                     }
                 }
             }
-            if !model.snapshot.sources.isEmpty { Divider() }
-            Button("添加媒体源…", action: chooseFolder).disabled(!canChooseFolder)
-        } label: {
-            compactSidebarIcon("源", symbol: "folder", active: page.sourceID != nil)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("源")
-        .help("选择媒体源或当前来源的专辑")
-    }
-
-    private var compactAlbumMenu: some View {
-        let active = if case .virtual = page { true } else { false }
-        return Menu {
-            if model.snapshot.albums.isEmpty {
-                Text("暂无合集")
-            }
-            ForEach(model.snapshot.albums) { album in
-                Button { navigate(.virtual(album.id)) } label: {
-                    Label(album.name, systemImage: page == .virtual(album.id) ? "checkmark" : "rectangle.stack")
+            rows.append(.init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder) {
+                dismissRailFlyout()
+                chooseFolder()
+            })
+            return rows
+        case .albums:
+            return model.snapshot.albums.map { album in
+                let selected = page == .virtual(album.id)
+                return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
+                                                 symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
+                    dismissRailFlyout()
+                    navigate(.virtual(album.id))
                 }
             }
-        } label: {
-            compactSidebarIcon("合集", symbol: "square.stack", active: active)
+        case .themes:
+            return LibraryTheme.allCases.map { option in
+                LibrarySidebarFlyout.Row(id: option.rawValue, title: option.title,
+                                          symbol: option.symbol, selected: theme == option) {
+                    theme = option
+                    dismissRailFlyout(returnFocus: railFlyoutFocused)
+                }
+            }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("合集")
-        .help("选择合集")
+    }
+
+    private func toggleRailFlyout(_ kind: LibrarySidebarFlyoutKind, keyboard: Bool) {
+        if railFlyout == kind && railFlyoutLocked {
+            dismissRailFlyout(returnFocus: keyboard)
+        } else {
+            openRailFlyout(kind, locked: true, keyboard: keyboard)
+        }
+    }
+
+    private func openRailFlyout(_ kind: LibrarySidebarFlyoutKind, locked: Bool, keyboard: Bool = false) {
+        railHoverTask?.cancel()
+        let animate = !reduceMotion && railFlyout == nil
+        railFlyoutLocked = locked
+        railFlyoutFocused = keyboard
+        withAnimation(animate ? .easeOut(duration: 0.14) : nil) { railFlyout = kind }
+    }
+
+    private func dismissRailFlyout(returnFocus: Bool = false) {
+        railHoverTask?.cancel()
+        let origin = railFlyout
+        railHoveredIcon = nil
+        railHoveredPanel = false
+        railFlyoutLocked = false
+        railFlyoutFocused = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.11)) { railFlyout = nil }
+        if returnFocus { focusedRailIcon = origin }
+    }
+
+    private func updateRailHover(_ kind: LibrarySidebarFlyoutKind, hovering: Bool) {
+        if hovering {
+            railHoveredIcon = kind
+            railHoverTask?.cancel()
+            guard !railFlyoutLocked, railFlyout != kind else { return }
+            let delay: Duration = .milliseconds(railFlyout == nil ? 180 : 40)
+            railHoverTask = Task {
+                do { try await Task.sleep(for: delay) }
+                catch { return }
+                guard railHoveredIcon == kind, showsCompactSidebar, !libraryOverlayShown, !settingsSheet,
+                      NSApp.isActive, NSApp.keyWindow != nil, NSApp.keyWindow?.attachedSheet == nil,
+                      NSApp.modalWindow == nil else { return }
+                openRailFlyout(kind, locked: false)
+            }
+        } else if railHoveredIcon == kind {
+            railHoveredIcon = nil
+            railHoverTask?.cancel()
+            scheduleRailDismissal()
+        }
+    }
+
+    private func updateRailPanelHover(_ hovering: Bool) {
+        railHoveredPanel = hovering
+        if hovering { railHoverTask?.cancel() }
+        else { scheduleRailDismissal() }
+    }
+
+    private func scheduleRailDismissal() {
+        guard railFlyout != nil, !railFlyoutLocked, railHoveredIcon == nil, !railHoveredPanel else { return }
+        railHoverTask?.cancel()
+        railHoverTask = Task {
+            do { try await Task.sleep(for: .milliseconds(220)) }
+            catch { return }
+            if railHoveredIcon == nil && !railHoveredPanel && !railFlyoutLocked { dismissRailFlyout() }
+        }
     }
 
     private func compactSidebarIcon(_ title: String, symbol: String, active: Bool) -> some View {
-        let size = LibraryTitleBarLayout.buttonSize
-        return Label(title, systemImage: symbol)
+        Label(title, systemImage: symbol)
             .labelStyle(.iconOnly)
             .accessibilityLabel(title)
+            .font(.system(size: 20, weight: .medium))
             .foregroundStyle(active ? Color.ipreviewAccent : Color.libraryInk)
-            .frame(width: size, height: size)
+            .frame(width: 44, height: 40)
             .background(Color.ipreviewAccent.opacity(active ? 0.16 : 0), in: .rect(cornerRadius: 7))
             .contentShape(Rectangle())
     }
@@ -652,7 +879,7 @@ struct LibraryView: View {
                             compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
                         }
                         let rows = pinned + (child.map { favorites.contains($0) ? [] : [$0] } ?? [])
-                        SourceSwipeRow(isRevealed: revealedSource == source.id, enabled: canChooseFolder,
+                        SourceSwipeRow(isRevealed: revealedSource == source.id, enabled: canChooseFolder && showsFullSidebar,
                                        setRevealed: { open in
                                            if open { revealedSource = source.id }
                                            else if revealedSource == source.id { revealedSource = nil }

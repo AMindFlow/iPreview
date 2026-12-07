@@ -176,6 +176,7 @@ enum LibraryTitleBarLayout {
 struct LibraryTitleBarControls<Controls: View>: NSViewRepresentable {
     let sidebarWidth: CGFloat?
     let controls: Controls
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeNSView(context: Context) -> AttachmentView {
         AttachmentView(sidebarWidth: sidebarWidth, controls: controls)
@@ -185,7 +186,7 @@ struct LibraryTitleBarControls<Controls: View>: NSViewRepresentable {
         let visibilityChanged = (view.sidebarWidth == nil) != (sidebarWidth == nil)
         view.host.rootView = controls
         view.sidebarWidth = sidebarWidth
-        view.updateWidth(animated: visibilityChanged && context.transaction.animation != nil)
+        view.updateWidth(animated: visibilityChanged && !reduceMotion)
     }
 
     static func dismantleNSView(_ view: AttachmentView, coordinator: ()) {
@@ -287,6 +288,9 @@ struct LibraryThemeButton: View {
         }
         .onModifierKeysChanged(mask: .option) { _, keys in
             if isEnabled && hovering && keys.contains(.option) { showingMenu = true }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { showingMenu = false }
         }
         .accessibilityLabel("主题：\(theme.title)")
         .accessibilityIdentifier("library-theme")
