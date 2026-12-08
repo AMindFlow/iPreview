@@ -137,6 +137,7 @@ struct WorkspaceSettingsPane: View {
 
     var body: some View {
         let recentWorkspaces = workspace.inactiveRegistrations
+        let lastRegisteredPath = workspace.lastRegisteredPath
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("工作区").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -171,7 +172,9 @@ struct WorkspaceSettingsPane: View {
                             Button("切换") { Task { await workspace.switchTo(url) } }
                                 .disabled(!available)
                                 .accessibilityLabel("切换到工作区 \(url.lastPathComponent)")
-                            Button("移除登记") { Task { await workspace.removeRegistration(url) } }
+                            Button("移除登记") {
+                                Task { await workspace.removeRegistration(url, lastRegisteredPath: lastRegisteredPath) }
+                            }
                                 .buttonStyle(.borderless)
                                 .accessibilityLabel("移除工作区登记 \(url.lastPathComponent)")
                         }

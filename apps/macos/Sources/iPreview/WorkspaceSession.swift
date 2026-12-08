@@ -5,7 +5,11 @@ import iPreviewCore
 
 private struct WorkspaceRegistry: Codable, Equatable, Sendable {
     enum Removal: Sendable {
-        case directory(URL), unavailable
+        case directory(URL, lastRegisteredPath: String?), unavailable
+    }
+
+    enum RemovalOutcome: Sendable {
+        case removed(Int, inUse: Int), promoted
     }
 
     var current: String?
@@ -31,29 +35,42 @@ private struct WorkspaceRegistry: Codable, Equatable, Sendable {
         }
     }
 
-    static func remove(_ selection: Removal, protecting current: URL, in directory: URL) throws -> (Self, Int) {
-        var count = 0
+    static func remove(_ selection: Removal, protecting current: URL, in directory: URL) throws -> (Self, RemovalOutcome) {
+        var outcome = RemovalOutcome.removed(0, inUse: 0)
         let registry = try update(in: directory) { registry in
             let sameAsCurrent = match(current)
             let shouldRemove: (URL) -> Bool
             switch selection {
-            case .directory(let url): shouldRemove = match(url)
+            case .directory(let url, let lastRegisteredPath):
+                shouldRemove = match(url)
+                // A stale row must not undo a newer workspace selection.
+                if let last = registry.current, last != lastRegisteredPath,
+                   shouldRemove(URL(fileURLWithPath: last, isDirectory: true)) {
+                    outcome = .promoted
+                    return
+                }
             case .unavailable: shouldRemove = { !isAvailable($0) }
             }
-            let removed = Set(registry.directories.filter { path in
+            var inUse = 0
+            let removed = try Set(registry.directories.filter { path in
                 let url = URL(fileURLWithPath: path, isDirectory: true)
-                return !sameAsCurrent(url) && shouldRemove(url)
+                guard !sameAsCurrent(url), shouldRemove(url) else { return false }
+                if try WorkspaceLock.isHeld(in: url) {
+                    inUse += 1
+                    return false
+                }
+                return true
             })
-            count = registry.directories.count
+            let count = registry.directories.count
             registry.directories.removeAll { removed.contains($0) }
-            count -= registry.directories.count
+            outcome = .removed(count - registry.directories.count, inUse: inUse)
             if let last = registry.current, removed.contains(last) {
                 registry.current = registry.directories.first {
                     sameAsCurrent(URL(fileURLWithPath: $0, isDirectory: true))
                 } ?? registry.directories.first
             }
         }
-        return (registry, count)
+        return (registry, outcome)
     }
 
     static func isAvailable(_ url: URL) -> Bool {
@@ -122,6 +139,7 @@ final class WorkspaceSession {
 
     var recent: [URL] { registry.directories.map { URL(fileURLWithPath: $0, isDirectory: true) } }
     var currentDirectory: URL? { model?.dataDirectory }
+    var lastRegisteredPath: String? { registry.current }
     var isIsolated: Bool { isolatedDirectory != nil }
 
     var inactiveRegistrations: [URL] {
@@ -165,7 +183,9 @@ final class WorkspaceSession {
 
     func isAvailable(_ url: URL) -> Bool { WorkspaceRegistry.isAvailable(url) }
 
-    func removeRegistration(_ url: URL) async { await removeRegistrations(.directory(url)) }
+    func removeRegistration(_ url: URL, lastRegisteredPath: String?) async {
+        await removeRegistrations(.directory(url, lastRegisteredPath: lastRegisteredPath))
+    }
 
     func cleanUnavailableRegistrations() async { await removeRegistrations(.unavailable) }
 
@@ -174,15 +194,24 @@ final class WorkspaceSession {
         let current = model.dataDirectory
         let directory = registryDirectory
         await run(.updatingRegistrations) {
-            let (updated, count) = try await Task.detached(priority: .userInitiated) {
+            let (updated, outcome) = try await Task.detached(priority: .userInitiated) {
                 try WorkspaceRegistry.remove(selection, protecting: current, in: directory)
             }.value
             registry = updated
+            guard case .removed(let count, let inUse) = outcome else {
+                notice = "此工作区刚在另一实例打开，已刷新登记。"
+                return
+            }
             switch selection {
-            case .directory(let url):
-                notice = count > 0 ? "已移除「\(url.lastPathComponent)」的工作区登记。" : "没有可移除的登记。"
+            case .directory(let url, _):
+                if inUse > 0 {
+                    notice = "此工作区正在另一实例使用，已保留登记。"
+                } else {
+                    notice = count > 0 ? "已移除「\(url.lastPathComponent)」的工作区登记。" : "没有可移除的登记。"
+                }
             case .unavailable:
-                notice = count > 0 ? "已清理 \(count) 条当前不可访问的工作区登记。" : "没有需要清理的登记。"
+                let cleaned = count > 0 ? "已清理 \(count) 条当前不可访问的工作区登记。" : "没有需要清理的登记。"
+                notice = inUse > 0 ? "已清理 \(count) 条登记，保留 \(inUse) 条正在使用的登记。" : cleaned
             }
         }
     }

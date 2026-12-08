@@ -33,9 +33,7 @@ public final class WorkspaceLock: Sendable {
         let fd = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         do {
-            var attributes = stat()
-            guard fstat(fd, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG,
-                  attributes.st_nlink == 1 else { throw WorkspaceDirectoryError.unsafe(lock) }
+            guard Self.isLeaseFile(fd) else { throw WorkspaceDirectoryError.unsafe(lock) }
             if flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
                 if errno == EWOULDBLOCK { throw WorkspaceDirectoryError.occupied(directory) }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -45,6 +43,27 @@ public final class WorkspaceLock: Sendable {
             throw error
         }
         descriptor = fd
+    }
+
+    public static func isHeld(in directory: URL) throws -> Bool {
+        let lock = directory.appending(path: name)
+        let fd = open(lock.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            let failure = errno
+            if [ENOENT, ENOTDIR, EACCES, EPERM, ELOOP].contains(failure) { return false }
+            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
+        }
+        defer { close(fd) }
+        guard isLeaseFile(fd), flock(fd, LOCK_EX | LOCK_NB) != 0 else { return false }
+        let failure = errno
+        if failure == EWOULDBLOCK { return true }
+        throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
+    }
+
+    private static func isLeaseFile(_ descriptor: Int32) -> Bool {
+        var attributes = stat()
+        return fstat(descriptor, &attributes) == 0 && attributes.st_mode & S_IFMT == S_IFREG
+            && attributes.st_nlink == 1
     }
 
     deinit { close(descriptor) }
