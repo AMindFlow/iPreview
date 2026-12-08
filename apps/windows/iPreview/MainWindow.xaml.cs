@@ -72,9 +72,17 @@ public sealed partial class MainWindow : Window
         InitializeSourceAlbumStars();
         SystemBackdrop = new MicaBackdrop();
         InitializeTitleBar();
+        InitializeSidebar();
         RestoreTheme();
+        RestoreSidebarPreference();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
         Root.Loaded += OpenCatalog;
+        backupTimer.Tick += (_, _) => CheckAutomaticBackup();
+        AppWindow.Closing += (_, args) =>
+        {
+            if (workspaceChangePending)
+                args.Cancel = true;
+        };
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(CommitTitleOnOutsideClick), true);
         playbackClock.Tick += (_, _) => UpdateTime();
@@ -94,8 +102,7 @@ public sealed partial class MainWindow : Window
             workMotionSettings.AnimationsEnabledChanged -= WorkAnimationsChanged;
             StopWorkAura();
             CancelPreviewNeighborLoad();
-            sidebarAnimation?.Stop();
-            sidebarAnimation = null;
+            StopSidebarInteraction();
             previewCopyTimer.Stop();
             imageSlideClock.Stop();
             imageControlsClock.Stop();
@@ -108,46 +115,16 @@ public sealed partial class MainWindow : Window
             StopVideo();
             FinishLibraryBackup();
             StopSourceMonitoring();
-            catalog?.Dispose();
+            if (workspaceSession is not null)
+                workspaceSession.Dispose();
+            else
+                catalog?.Dispose();
+            isolatedWorkspaceLease?.Dispose();
         };
     }
 
     private Catalog Database => catalog ?? throw new InvalidOperationException("媒体库尚未打开。");
     private Tile? Selection => ActiveMediaBrowser.SelectedItem as Tile;
-
-    private async void OpenCatalog(object sender, RoutedEventArgs args)
-    {
-        Root.Loaded -= OpenCatalog;
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var isolated = Environment.GetEnvironmentVariable("IPREVIEW_DATA_DIR");
-        try
-        {
-            var dataDirectory = isolated ?? Path.Combine(localAppData, "iPreview");
-            catalog = new Catalog(dataDirectory);
-            Reload();
-            StartSourceMonitoring();
-            LibraryHomeButton.Focus(FocusState.Programmatic);
-            if (catalog.RenameRecoveryNotice is { } warning)
-                ShowNotice("有待恢复的重命名", warning, InfoBarSeverity.Warning);
-            StartLibraryBackupUpdates();
-            if (isolated is null && catalog.CanRestorePortableLibrary &&
-                PicosmicBackup.FindDefaultDatabase(localAppData) is { } oldLibrary)
-                await ShowCompatibilityBackup(oldLibrary, "发现旧版 picosmic 资料库。", picosmic: true);
-        }
-        catch (CatalogCompatibilityException error)
-        {
-            SetBusy(false);
-            await BeginCompatibilityRecovery(error);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            ShowNotice("无法打开媒体库", error.Message);
-            AddSourceButton.IsEnabled = false;
-            CreateAlbumButton.IsEnabled = false;
-            Rescan.IsEnabled = false;
-            SettingsButton.IsEnabled = false;
-        }
-    }
 
     private void Reload(long? selected = null, Navigation? destination = null)
     {
@@ -197,6 +174,7 @@ public sealed partial class MainWindow : Window
             ?? sourceRows.FirstOrDefault();
         AlbumNavigation.SelectedItem = AlbumNavigation.Items.OfType<Navigation>()
             .FirstOrDefault(item => item.Album == current.Album);
+        UpdateSidebarRailSelection();
     }
 
     private IEnumerable<Navigation> SourceSidebarRows(
@@ -586,7 +564,10 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool value)
     {
         if (value)
+        {
             sourceOperationRevision++;
+            HideTemporarySidebar();
+        }
         busy = value;
         AddSourceButton.IsEnabled = !value && catalog is not null;
         SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
@@ -788,6 +769,13 @@ public sealed partial class MainWindow : Window
                 args.Handled = true;
             return;
         }
+        if (args.Key == VirtualKey.Delete && current.Album is long album)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown && Selection is { } member)
+                RemoveAlbumMember(album, member.Media.Id);
+            return;
+        }
         if (args.Key == VirtualKey.Escape && VisibleSource is not null && current.Folder is not null)
         {
             args.Handled = true;
@@ -846,7 +834,7 @@ public sealed partial class MainWindow : Window
         ShowPreview(selectedIndex, poster ?? thumbnail?.Image);
         if (!work && musicPreview is null)
             AnimatePreview(thumbnail, opening: true, complete: null);
-        if (!PreviewCanvas.Focus(FocusState.Programmatic))
+        if (!work && !PreviewCanvas.Focus(FocusState.Programmatic))
             DispatcherQueue.TryEnqueue(() => PreviewCanvas.Focus(FocusState.Programmatic));
     }
 

@@ -14,7 +14,7 @@ extension Catalog {
                 try replace()
             }
         }
-        if let written { sourceUndoStack.append(.mp3(written.undo)) }
+        if let written { recordHistory(.mp3(written.undo)) }
         return written?.backup
     }
 
@@ -40,15 +40,15 @@ extension Catalog {
 
     public func rollbackMp3Metadata(_ plan: Mp3MetadataRollback) throws -> URL? {
         let written = try writeMp3Rollback(plan)
-        if let written { sourceUndoStack.append(.mp3(written.undo)) }
+        if let written { recordHistory(.mp3(written.undo)) }
         return written?.backup
     }
 
-    func undoMp3SourceEdit(_ undo: Mp3SourceUndo) throws -> Mp3SourceVersion {
+    func undoMp3SourceEdit(_ undo: Mp3SourceUndo) throws -> Mp3SourceWrite {
         let plan = try previewMp3MetadataRollback(undo.media, to: undo.version)
         guard plan.edit.sourceVersion == undo.current else { throw SourceUndoError.changed }
         guard let written = try writeMp3Rollback(plan) else { throw SourceUndoError.changed }
-        return written.undo.current
+        return written
     }
 
     private func writeMp3Rollback(_ plan: Mp3MetadataRollback) throws -> Mp3SourceWrite? {
@@ -73,13 +73,15 @@ extension Catalog {
     }
 
     private func requireIndexedMp3(_ media: Media) throws {
+        guard Mp3MetadataEdit.supports(media) else { throw Mp3EditError.unavailable }
         guard try !database.select("""
             SELECT 1 FROM media
             JOIN sources ON sources.id = media.source_id
             WHERE media.id = ? AND media.source_id = ? AND media.relative_path COLLATE BINARY = ?
-              AND sources.path COLLATE BINARY = ? AND media.kind = 'audio'
+              AND sources.path COLLATE BINARY = ? AND media.kind = ?
               AND media.available = 1 AND sources.available = 1
-            """, [.integer(media.id), .integer(media.source.id), .text(media.relativePath), .text(media.source.path)],
+            """, [.integer(media.id), .integer(media.source.id), .text(media.relativePath), .text(media.source.path),
+                  .text(media.kind.rawValue)],
             row: { _ in true }).isEmpty else { throw FileError.unavailable }
         let rename = SourceRename(database: database)
         try rename.blockScan(sourceID: media.source.id)

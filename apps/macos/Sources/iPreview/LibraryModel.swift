@@ -9,6 +9,7 @@ final class LibraryModel {
     private(set) var isWorking = false
     private(set) var isChangingSourceMedia = false
     private(set) var canUndoSourceOperation = false
+    private(set) var canRedoSourceOperation = false
     private(set) var snapshot = LibrarySnapshot.empty
     private(set) var sourceAlbumKeys: Set<SourceAlbumKey> = []
     private(set) var sourceAlbumIndex = SourceAlbumIndex.empty
@@ -35,17 +36,19 @@ final class LibraryModel {
     private let monitorClock = ContinuousClock()
 
     private var isForegroundWorking: Bool { isWorking || isChangingSourceMedia }
-    private let dataDirectory: URL
+    let dataDirectory: URL
     private let isolatedCatalog: Bool
+    private let existingCatalog: Bool
+    private let protectedWorkspaceRoots: @MainActor () throws -> [URL]
+    private var pendingCatalog: Catalog?
 
-    init() {
-        if let testPath = ProcessInfo.processInfo.environment["IPREVIEW_DATA_DIR"], !testPath.isEmpty {
-            dataDirectory = URL(fileURLWithPath: testPath, isDirectory: true)
-            isolatedCatalog = true
-        } else {
-            isolatedCatalog = false
-            dataDirectory = URL.applicationSupportDirectory.appendingPathComponent("iPreview", isDirectory: true)
-        }
+    init(directory: URL, catalog: Catalog, existing: Bool, isolated: Bool,
+         protectedWorkspaceRoots: @escaping @MainActor () throws -> [URL]) {
+        dataDirectory = directory
+        pendingCatalog = catalog
+        existingCatalog = existing
+        isolatedCatalog = isolated
+        self.protectedWorkspaceRoots = protectedWorkspaceRoots
     }
 
     func contentScope(for page: LibraryPage) -> ContentScope {
@@ -59,16 +62,12 @@ final class LibraryModel {
     }
 
     func start() async {
-        guard catalog == nil, !isForegroundWorking else { return }
+        guard let opened = pendingCatalog, catalog == nil, !isForegroundWorking else { return }
+        pendingCatalog = nil
         beginProtectedWork()
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         do {
-            let directory = dataDirectory
-            let existing = FileManager.default.fileExists(atPath: Catalog.catalogFile(in: directory).path)
-            let opened = try await Task.detached(priority: .userInitiated) {
-                try Catalog(directory: directory)
-            }.value
             catalog = opened
             for source in try await opened.snapshot().sources where source.isAvailable {
                 let available = await Task.detached { SourceScanner.isRootAvailable(source) }.value
@@ -80,12 +79,12 @@ final class LibraryModel {
             if let notice = opened.renameRecoveryNotice {
                 error = notice
             }
-            if !isolatedCatalog, !existing, snapshot.sources.isEmpty, snapshot.albums.isEmpty,
+            if !isolatedCatalog, !existingCatalog, snapshot.sources.isEmpty, snapshot.albums.isEmpty,
                let legacy = PicosmicBackup.defaultDatabase(in: .applicationSupportDirectory) {
                 compatibilityNotice = CatalogCompatibilityError(file: legacy, reason: "发现旧版 picosmic 媒体库。")
             }
             do {
-                backupSettings = try LibraryBackupSettings.read(in: directory)
+                backupSettings = try LibraryBackupSettings.read(in: dataDirectory)
                 try await adoptPreviousBackupDate(opened)
                 await updateAutomaticBackup(opened)
             } catch {
@@ -107,6 +106,7 @@ final class LibraryModel {
         if let sourceScanCommit { await sourceScanCommit.value }
         do {
             let dataDirectory = dataDirectory
+            try WorkspaceDirectory.requireSeparate(directory, from: protectedWorkspaceRoots())
             let version = try await catalog.scanVersion()
             let inspected = try await Task.detached(priority: .userInitiated) {
                 try SourceScanner.inspect(directory, dataDirectory: dataDirectory)
@@ -124,6 +124,7 @@ final class LibraryModel {
         inspectionVersion = nil
         let summary = inspection.summary(for: candidate)
         let registered = await change { catalog in
+            try WorkspaceDirectory.requireSeparate(inspection.root, from: self.protectedWorkspaceRoots())
             try await catalog.importSource(root: inspection.root, candidate: candidate,
                                            expectedVersion: version, displayName: displayName, issues: summary.issues)
         }
@@ -264,7 +265,7 @@ final class LibraryModel {
     }
 
     private func rescanMonitored(_ source: Source, pending: PendingSourceScan, whenAllowed: () -> Bool) async {
-        guard let catalog else { return }
+        guard catalog != nil else { return }
         let generation = foregroundGeneration
         let echoes = sourceEchoes[source.id] ?? [:]
         let previousSnapshot = snapshot
@@ -290,7 +291,7 @@ final class LibraryModel {
         }.value
         guard !Task.isCancelled else { return }
         guard let current = snapshot.sources.first(where: { $0.id == source.id }), current.path == source.path else { return }
-        guard whenAllowed(), !isForegroundWorking, current == source, foregroundGeneration == generation else {
+        guard let catalog, whenAllowed(), !isForegroundWorking, current == source, foregroundGeneration == generation else {
             scheduleScan(source.id, pending)
             return
         }
@@ -336,6 +337,7 @@ final class LibraryModel {
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         do {
+            try WorkspaceDirectory.requireSeparate(directory, from: protectedWorkspaceRoots())
             return try await catalog.previewReconnect(source, to: directory)
         } catch {
             self.error = error.localizedDescription
@@ -345,6 +347,7 @@ final class LibraryModel {
 
     func reconnect(_ plan: SourceReconnectPlan) async {
         await change { catalog in
+            try WorkspaceDirectory.requireSeparate(plan.directory, from: self.protectedWorkspaceRoots())
             scanSummaries[plan.id] = try await catalog.reconnect(plan)
         }
     }
@@ -445,23 +448,25 @@ final class LibraryModel {
     private func commitTrash(_ target: SourceMediaTrashTarget, catalog: Catalog) async throws -> Bool {
         _ = try await catalog.trashMedia(target)
         recordSourceEcho(target.media, at: target.url, file: .missing)
-        canUndoSourceOperation = true
+        await updateHistoryAvailability(catalog)
         try await publishTrashSnapshot(target.media, at: target.url, catalog: catalog)
         return true
     }
 
-    func undoSourceOperation() async -> SourceUndoResult? {
-        await performSourceMediaChange { catalog -> SourceUndoResult? in
-            let receipt = try await catalog.undoSourceOperationWithRestoredFile()
-            canUndoSourceOperation = await catalog.canUndoSourceOperation
+    func replayHistory(_ direction: HistoryDirection) async -> SourceUndoResult? {
+        await performSourceMediaChange(failure: direction == .undo ? "无法撤销" : "无法重做") { catalog -> SourceUndoResult? in
+            let receipt = try await catalog.replayHistory(direction)
+            await updateHistoryAvailability(catalog)
             guard let undone = receipt.result else { return nil }
             if let file = receipt.file {
                 recordSourceEcho(file.media, at: file.url, file: file.stamp)
                 try await publishTrashSnapshot(file.media, at: file.url, catalog: catalog)
-            } else if case .directory = undone {
-                try await refresh(catalog, rebuildSearch: true)
             } else {
-                try await publishIncrementalSnapshot(catalog, invalidateArtwork: true)
+                switch undone {
+                case .directory: try await refresh(catalog, rebuildSearch: true)
+                case .album: try await publishIncrementalSnapshot(catalog)
+                case .media: try await publishIncrementalSnapshot(catalog, invalidateArtwork: true)
+                }
             }
             return undone
         } ?? nil
@@ -498,7 +503,8 @@ final class LibraryModel {
         }
     }
 
-    private func performSourceMediaChange<Result>(_ action: (Catalog) async throws -> Result) async -> Result? {
+    private func performSourceMediaChange<Result>(failure: String? = nil,
+                                                   _ action: (Catalog) async throws -> Result) async -> Result? {
         guard let catalog, !isForegroundWorking else { return nil }
         isChangingSourceMedia = true
         foregroundGeneration += 1
@@ -511,7 +517,7 @@ final class LibraryModel {
         do {
             return try await action(catalog)
         } catch {
-            self.error = error.localizedDescription
+            self.error = failure.map { "\($0)。\(error.localizedDescription)" } ?? error.localizedDescription
             return nil
         }
     }
@@ -521,10 +527,6 @@ final class LibraryModel {
         await change(rebuildSearch: false) { catalog in
             try await catalog.append(mediaIDs: mediaIDs, to: albumID)
         }
-    }
-
-    func remove(mediaID: Int64, from albumID: Int64) async {
-        await remove(mediaIDs: [mediaID], from: albumID)
     }
 
     @discardableResult
@@ -593,7 +595,7 @@ final class LibraryModel {
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.saveMp3Metadata(edit, title: title, artist: artist)
-        canUndoSourceOperation = await catalog.canUndoSourceOperation
+        await updateHistoryAvailability(catalog)
         return path
     }
 
@@ -623,12 +625,17 @@ final class LibraryModel {
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
         let path = try await catalog.rollbackMp3Metadata(plan)
-        canUndoSourceOperation = await catalog.canUndoSourceOperation
+        await updateHistoryAvailability(catalog)
         return path
     }
 
-    private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {
+    private func updateHistoryAvailability(_ catalog: Catalog) async {
         canUndoSourceOperation = await catalog.canUndoSourceOperation
+        canRedoSourceOperation = await catalog.canRedoSourceOperation
+    }
+
+    private func refresh(_ catalog: Catalog, rebuildSearch: Bool) async throws {
+        await updateHistoryAvailability(catalog)
         let loaded = try await catalog.snapshot()
         let albumIndex = try await catalog.sourceAlbumIndex()
         if rebuildSearch { revision += 1 }
@@ -679,6 +686,23 @@ final class LibraryModel {
 }
 
 extension LibraryModel {
+    func finishWorkspaceSwitch() async -> SuspendedWorkspaceHistory? {
+        precondition(!isForegroundWorking)
+        let closing = catalog ?? pendingCatalog
+        catalog = nil
+        pendingCatalog = nil
+        if let sourceScanCommit { await sourceScanCommit.value }
+        return await closing?.suspendHistory()
+    }
+
+    func performWorkspaceOperation<T: Sendable>(_ operation: (Catalog) async throws -> T) async throws -> T {
+        let catalog = try backupCatalog()
+        beginProtectedWork()
+        defer { endProtectedWork() }
+        if let sourceScanCommit { await sourceScanCommit.value }
+        return try await operation(catalog)
+    }
+
     func exportBackup(to url: URL) async throws {
         let catalog = try backupCatalog()
         beginProtectedWork()
@@ -736,8 +760,10 @@ extension LibraryModel {
 
     func previewRestore(_ backup: PortableLibraryBackup, mappings: [Int64: URL]) async throws -> LibraryRestorePreview {
         let directory = dataDirectory
+        let protected = try protectedWorkspaceRoots()
         let task = Task.detached(priority: .userInitiated) {
-            try backup.preview(mappings: mappings, dataDirectory: directory)
+            for source in mappings.values { try WorkspaceDirectory.requireSeparate(source, from: protected) }
+            return try backup.preview(mappings: mappings, dataDirectory: directory)
         }
         return try await withTaskCancellationHandler {
             try await task.value
@@ -751,6 +777,10 @@ extension LibraryModel {
         beginProtectedWork()
         defer { endProtectedWork() }
         if let sourceScanCommit { await sourceScanCommit.value }
+        let protected = try protectedWorkspaceRoots()
+        for source in preview.sources.compactMap(\.folder) {
+            try WorkspaceDirectory.requireSeparate(source, from: protected)
+        }
         try await catalog.restorePortableBackup(backup, preview: preview, dataDirectory: dataDirectory)
         try await refresh(catalog, rebuildSearch: true)
     }
@@ -834,7 +864,7 @@ extension LibraryModel {
     }
 
     private func protectedBackupFolders(_ catalog: Catalog) async throws -> [URL] {
-        [dataDirectory] + (try await catalog.backupSourceFolders())
+        [dataDirectory] + (try protectedWorkspaceRoots()) + (try await catalog.backupSourceFolders())
     }
 
     private func beginProtectedWork() {

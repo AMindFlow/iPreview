@@ -32,9 +32,7 @@ struct SourceSwipeRow<Label: View>: View {
                     OutsideClickBoundary { setRevealed(false) }
                         .allowsHitTesting(false)
                 }
-                SourceTrackpadSwipe { open in
-                    if enabled { setRevealed(open) }
-                }
+                SourceTrackpadSwipe(enabled: enabled, onSwipe: setRevealed)
             }
             .contextMenu {
                 Button("重新扫描", action: rescan).disabled(!enabled)
@@ -65,11 +63,13 @@ struct SourceSwipeRow<Label: View>: View {
 }
 
 private struct SourceTrackpadSwipe: NSViewRepresentable {
+    let enabled: Bool
     let onSwipe: (Bool) -> Void
 
     func makeNSView(context: Context) -> SwipeView { SwipeView() }
 
     func updateNSView(_ view: SwipeView, context: Context) {
+        view.enabled = enabled
         view.onSwipe = onSwipe
     }
 
@@ -78,6 +78,9 @@ private struct SourceTrackpadSwipe: NSViewRepresentable {
     }
 
     final class SwipeView: NSView {
+        var enabled = false {
+            didSet { if !enabled { stopTracking() } }
+        }
         var onSwipe: ((Bool) -> Void)?
         private var hover: NSTrackingArea?
         private var monitor: Any?
@@ -96,7 +99,7 @@ private struct SourceTrackpadSwipe: NSViewRepresentable {
         }
 
         override func mouseEntered(with event: NSEvent) {
-            guard monitor == nil else { return }
+            guard enabled, monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self else { return event }
                 return scroll(event)
@@ -112,7 +115,7 @@ private struct SourceTrackpadSwipe: NSViewRepresentable {
         }
 
         private func scroll(_ event: NSEvent) -> NSEvent? {
-            guard event.window === window, event.hasPreciseScrollingDeltas, !event.phase.isEmpty,
+            guard enabled, event.window === window, event.hasPreciseScrollingDeltas, !event.phase.isEmpty,
                   event.momentumPhase.isEmpty else { return event }
             let point = convert(event.locationInWindow, from: nil)
             guard visibleRect.contains(point) else { return event }

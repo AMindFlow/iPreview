@@ -1,0 +1,122 @@
+import SwiftUI
+
+enum LibrarySidebarFlyoutKind: Hashable {
+    case sources, albums, themes
+
+    var title: String {
+        switch self {
+        case .sources: "源"
+        case .albums: "合集"
+        case .themes: "主题"
+        }
+    }
+}
+
+struct LibrarySidebarFlyout: View {
+    struct Row: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        var selected = false
+        var enabled = true
+        var section: String? = nil
+        let action: () -> Void
+    }
+
+    let kind: LibrarySidebarFlyoutKind
+    let rows: [Row]
+    let takesKeyboardFocus: Bool
+    let dismiss: () -> Void
+    let hover: (Bool) -> Void
+    @FocusState private var focusedRow: String?
+
+    static let visualGap: CGFloat = 4
+    static let width: CGFloat = 240
+    static let rowHeight: CGFloat = 30
+
+    var naturalHeight: CGFloat {
+        max(64, 34 + CGFloat(rows.count) * Self.rowHeight + CGFloat(rows.filter { $0.section != nil }.count) * 24)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .frame(width: Self.visualGap)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(kind.title).font(.headline)
+                    .padding(.horizontal, 8)
+                    .accessibilityAddTraits(.isHeader)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(rows) { row in rowView(row) }
+                        }
+                    }
+                    .onChange(of: focusedRow) { _, current in
+                        if let current { reader.scrollTo(current) }
+                    }
+                }
+            }
+            .padding(8)
+            .frame(width: Self.width, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .background(.regularMaterial, in: .rect(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(.primary.opacity(0.12))
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 4)
+        }
+        .onHover(perform: hover)
+        .accessibilityIdentifier("sidebar-flyout")
+        .task(id: takesKeyboardFocus) {
+            if takesKeyboardFocus {
+                await Task.yield()
+                if !Task.isCancelled {
+                    focusedRow = rows.first { $0.enabled && $0.selected }?.id ?? rows.first(where: \.enabled)?.id
+                }
+            }
+        }
+        .onKeyPress(keys: [.leftArrow, .escape]) { _ in
+            dismiss()
+            return .handled
+        }
+        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+            let selectable = rows.filter(\.enabled)
+            guard !selectable.isEmpty else { return .ignored }
+            let current = selectable.firstIndex { $0.id == focusedRow } ?? (press.key == .downArrow ? -1 : selectable.count)
+            focusedRow = selectable[min(max(0, current + (press.key == .downArrow ? 1 : -1)), selectable.count - 1)].id
+            return .handled
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: Row) -> some View {
+        if let section = row.section {
+            Text(section)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .accessibilityAddTraits(.isHeader)
+        }
+        Button(action: row.action) {
+            Label(row.title, systemImage: row.symbol)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .frame(height: Self.rowHeight)
+                .background(.tint.opacity(row.selected ? 0.15 : 0), in: .rect(cornerRadius: 6))
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .disabled(!row.enabled)
+        .focused($focusedRow, equals: row.id)
+        .accessibilityAddTraits(row.selected ? .isSelected : [])
+        .help(row.title)
+        .id(row.id)
+    }
+}

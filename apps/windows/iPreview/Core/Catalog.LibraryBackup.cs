@@ -44,7 +44,7 @@ internal sealed partial class Catalog
         }
         catch (FileNotFoundException)
         {
-            var legacyPath = Path.Combine(dataDirectory, "portable-backup-directory.txt");
+            var legacyPath = Path.Combine(dataDirectory, LegacyBackupSettingsFile);
             string directory;
             try { directory = File.ReadAllText(legacyPath); }
             catch (FileNotFoundException) { return new(); }
@@ -85,7 +85,9 @@ internal sealed partial class Catalog
         }
     }
 
-    private string BackupSettingsPath => Path.Combine(dataDirectory, "portable-backup-settings.json");
+    private const string BackupSettingsFile = "portable-backup-settings.json";
+    private const string LegacyBackupSettingsFile = "portable-backup-directory.txt";
+    private string BackupSettingsPath => Path.Combine(dataDirectory, BackupSettingsFile);
 
     private void CheckBackupFolder(string directory)
     {

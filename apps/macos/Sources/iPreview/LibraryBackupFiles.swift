@@ -58,7 +58,7 @@ struct LibraryBackupSettings: Codable {
     }
 
     private static func file(in directory: URL) -> URL {
-        directory.appending(path: "library-backup-settings.json")
+        directory.appending(path: WorkspaceDirectory.backupSettingsName)
     }
 
     func isDue(at date: Date) -> Bool {

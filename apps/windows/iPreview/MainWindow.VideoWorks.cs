@@ -211,7 +211,7 @@ public sealed partial class MainWindow
 
         VideoWorkOverlay.Visibility = Visibility.Collapsed;
         OpenPreview([new Tile(session.Work.Video, 0)], 0, new(BrowseMode.Icons, 1), session.VideoPoster);
-        SetActiveWorkPane(video: true);
+        FocusWorkPlaybackPane(session, video: !session.OpeningFromPile, FocusState.Programmatic);
         AnimateWorkArrival(PreviewStage, .55f);
         ShowWorkPhotoGroup(session, opening: true);
     }
@@ -322,8 +322,7 @@ public sealed partial class MainWindow
 
         if (session.Browsing)
         {
-            SetActiveWorkPane(video: !workVideoActive);
-            (workVideoActive ? PreviewCanvas : WorkPhotoCanvas).Focus(FocusState.Keyboard);
+            FocusWorkPlaybackPane(session, video: !workVideoActive, FocusState.Keyboard);
         }
         else if (workOpeningVisuals is null)
         {
@@ -388,6 +387,23 @@ public sealed partial class MainWindow
             SetActiveWorkPane(video: true);
         else if (IsWithin(element, WorkPhotoPane))
             SetActiveWorkPane(video: false);
+    }
+
+    private void FocusWorkPlaybackPane(VideoWorkSession session, bool video, FocusState state)
+    {
+        SetActiveWorkPane(video);
+        var target = video ? PreviewCanvas : WorkPhotoCanvas;
+        if (!target.Focus(state))
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                var pane = video ? WorkVideoPane : WorkPhotoPane;
+                var focus = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+                if (ReferenceEquals(videoWorkSession, session) && session.Browsing && workVideoActive == video &&
+                    !IsWithin(focus, pane))
+                    target.Focus(state);
+            });
+        }
     }
 
     private void SetActiveWorkPane(bool video)

@@ -49,12 +49,16 @@ struct CatalogChecks {
         try await checkLegacyWorkAlbumOrganization()
         try await checkVideoFormats()
         try await checkAudioCatalogUpgrade()
+        try await checkMetadataWriteBack()
         try checkBackupIntervals()
         try checkCatalogCompatibilityBackup()
         try await checkPortableBackup()
         try await checkPersistence()
+        try await checkWorkspaceMigration()
         try await checkSourceAlbumOrganization()
         try await checkOrderingAndBatchReferenceRemoval()
+        try await checkAlbumOperationHistory()
+        try await checkAlbumHistoryAcrossWALClosure()
         try await checkAlbumDeletion()
         try await checkSourceDeletion()
         try await checkSourceMaintenance()
@@ -103,6 +107,60 @@ struct CatalogChecks {
             try verify(winter == time(february))
             try verify(month.next(after: winter, monthlyAnchorDay: 31, calendar: calendar) == time(march))
         }
+    }
+
+    static func checkMetadataWriteBack() async throws {
+        // Mono PCM with four samples and an unrelated RIFF INFO comment.
+        let initial = Data([
+            82, 73, 70, 70, 70, 0, 0, 0, 87, 65, 86, 69,
+            102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+            64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0,
+            76, 73, 83, 84, 18, 0, 0, 0, 73, 78, 70, 79,
+            73, 67, 77, 84, 5, 0, 0, 0, 75, 101, 101, 112, 0, 0,
+            100, 97, 116, 97, 8, 0, 0, 0, 0, 0, 1, 0, 2, 0, 3, 0,
+        ])
+        let fixture = try Fixtures()
+        try fixture.file("Music/Track.wav")
+        let canonical = try required(realpath(fixture.directory("").path, nil))
+        defer { free(canonical) }
+        let root = URL(fileURLWithPath: String(cString: canonical), isDirectory: true)
+        let source = root.appending(path: "Music", directoryHint: .isDirectory)
+        let data = root.appending(path: "Data", directoryHint: .isDirectory)
+        let path = source.appendingPathComponent("Track.wav")
+        try initial.write(to: path)
+        let catalog = try Catalog(directory: data)
+        let inspection = try SourceScanner.inspect(source, dataDirectory: data)
+        let candidate = try required(inspection.candidates.first { $0.layout == .flat })
+        try await catalog.importSource(root: source, candidate: candidate)
+        let snapshot = try await catalog.snapshot()
+        let media = try required(snapshot.media.first)
+        let edit = try await catalog.editMp3Metadata(media)
+        let unchanged = try await catalog.saveMp3Metadata(edit, title: "", artist: "")
+        try verify(unchanged == nil && (try? Data(contentsOf: path)) == initial)
+
+        let archive = try await catalog.saveMp3Metadata(edit, title: "标题 Ω", artist: "艺人 🎵")
+        let original = try required(archive).appendingPathComponent("original.wav")
+        try verify((try? Data(contentsOf: original)) == initial)
+        let after = try await catalog.editMp3Metadata(media)
+        try verify(after.title == "标题 Ω" && after.artist == "艺人 🎵")
+        let saved = try Data(contentsOf: path)
+        try verify(saved.suffix(16) == initial.suffix(16))
+        try verify(saved.range(of: Data("ICMT".utf8)) != nil && saved.range(of: Data("Keep".utf8)) != nil)
+
+        do {
+            _ = try await catalog.saveMp3Metadata(edit, title: "stale", artist: "")
+            throw CheckFailure(location: "stale metadata edit was accepted")
+        } catch where !(error is CheckFailure) {
+            try verify((try? Data(contentsOf: path)) == saved)
+        }
+
+        let versions = try await catalog.mp3MetadataHistory(media)
+        let version = try required(versions.first)
+        let restore = try await catalog.previewMp3MetadataRollback(media, to: version)
+        _ = try await catalog.rollbackMp3Metadata(restore)
+        try verify((try? Data(contentsOf: path)) == initial)
+        let history = try await catalog.mp3MetadataHistory(media)
+        try verify(history.count == 2 && history.first?.restores == version.id)
     }
 
     private static func checkVideoSeek() throws {
@@ -951,6 +1009,83 @@ struct CatalogChecks {
         try verify(!legacy.sources.isEmpty && legacy.sources[0].displayName != nil)
     }
 
+    static func checkWorkspaceMigration() async throws {
+        let fixtures = try Fixtures()
+        let files = FileManager.default
+        let first = fixtures.databaseDirectory
+        let second = fixtures.directory("Second workspace")
+        let target = fixtures.directory("Migrated workspace")
+        let installation = fixtures.directory("iPreview.app")
+        let source = fixtures.directory("Media")
+        let sourceFile = fixtures.directory("Media/album/sample.png")
+        let foreign = fixtures.directory("Foreign")
+        try fixtures.file("Media/album/sample.png")
+        try fixtures.file("Foreign/sentinel.txt")
+        for folder in [first, second, target, installation] {
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+
+        func open(_ folder: URL, mode: WorkspaceDirectory.Opening = .selected,
+                  sources: [URL] = []) throws -> Catalog {
+            try WorkspaceDirectory.open(folder, mode: mode, workspaceRoots: [first, second], sourceRoots: sources,
+                                        installation: installation)
+        }
+
+        let workspaceA = try open(first)
+        try withExtendedLifetime(workspaceA) {
+            try expectError(WorkspaceDirectoryError.self) { try open(first, mode: .existing) }
+        }
+        let workspaceB = try open(second)
+        try expectError(WorkspaceDirectoryError.self) { try open(source, sources: [source]) }
+        try expectError(WorkspaceDirectoryError.self) { try open(installation) }
+        try expectError(WorkspaceDirectoryError.self) { try open(foreign) }
+        let foreignItems = try files.contentsOfDirectory(atPath: foreign.path)
+        try verify(foreignItems == ["sentinel.txt"])
+
+        for (catalog, folder, albumName) in [(workspaceA, first, "Only A"), (workspaceB, second, "Only B")] {
+            let inspection = try SourceScanner.inspect(source, dataDirectory: folder)
+            try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+            let snapshot = try await catalog.snapshot()
+            let album = try await catalog.createAlbum(named: albumName)
+            try await catalog.append(mediaIDs: snapshot.media.map(\.id), to: album)
+        }
+        let before = try Data(contentsOf: sourceFile)
+        let originalA = try await workspaceA.snapshot()
+        let originalB = try await workspaceB.snapshot()
+        try verify(originalA.albums.map(\.name) == ["Only A"])
+        try verify(originalB.albums.map(\.name) == ["Only B"])
+        for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
+                     WorkspaceDirectory.backupSettingsName] {
+            try fixtures.file("Data/\(file)")
+        }
+        try fixtures.sql("PRAGMA journal_mode = WAL;")
+        _ = try await workspaceA.createAlbum(named: "Committed to WAL")
+
+        try await expectAsyncError(WorkspaceDirectoryError.self) {
+            try await workspaceA.migrateWorkspace(to: foreign, workspaceRoots: [first, second],
+                                                  sourceRoots: [source], installation: installation)
+        }
+        let migrated = try await workspaceA.migrateWorkspace(to: target, workspaceRoots: [first, second],
+                                                             sourceRoots: [source], installation: installation)
+        let copied = try await migrated.snapshot()
+        let kept = try await workspaceA.snapshot()
+        try verify(copied.albums == kept.albums)
+        try verify(copied.albums.map(\.name) == ["Only A", "Committed to WAL"])
+        try verify(copied.sources == kept.sources)
+        try verify(copied.media == kept.media)
+        let after = try Data(contentsOf: sourceFile)
+        try verify(after == before)
+        for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
+                     WorkspaceDirectory.backupSettingsName] {
+            let original = try Data(contentsOf: first.appending(path: file))
+            let duplicate = try Data(contentsOf: target.appending(path: file))
+            try verify(duplicate == original)
+        }
+        try withExtendedLifetime(migrated) {
+            try expectError(WorkspaceDirectoryError.self) { try open(target, mode: .existing) }
+        }
+    }
+
     static func checkPersistence() async throws {
         let fixtures = try Fixtures()
         let catalog = try Catalog(directory: fixtures.databaseDirectory)
@@ -1333,6 +1468,7 @@ struct CatalogChecks {
         let media = try required(seed.media.first)
         let album = try await catalog.createAlbum(named: "原身份", mediaID: media.id)
         _ = try await catalog.renameSourceItem(sourceID: media.source.id, path: media.relativePath, mediaID: media.id, to: "edited")
+        try await catalog.rename(albumID: album, to: "合集新名称")
         let renamed = try await catalog.snapshot()
         let current = try required(renamed.media.first)
         let first = try await catalog.editMp3Metadata(current)
@@ -1354,13 +1490,183 @@ struct CatalogChecks {
         let cleared = try await catalog.editMp3Metadata(current)
         try verify(cleared.title.isEmpty && cleared.artist.isEmpty)
         _ = try await catalog.undoSourceOperation()
+        let originalAlbum = try await catalog.snapshot()
+        try verify(originalAlbum.albums.first?.name == "原身份" && originalAlbum.media.first?.name == "edited.mp3")
+        _ = try await catalog.undoSourceOperation()
         let restored = try await catalog.snapshot()
         try verify(restored.media.first?.id == media.id && restored.media.first?.name == "initial.mp3")
         try verify(restored.albums.first { $0.id == album }?.mediaIDs == [media.id])
         let restoredBytes = try Data(contentsOf: initialURL)
         try verify(restoredBytes == original)
-        let empty = try await catalog.undoSourceOperation()
-        try verify(empty == nil)
+        _ = try await catalog.replayHistory(.redo)
+        let renamedAgain = try await catalog.snapshot()
+        try verify(renamedAgain.albums.first?.name == "原身份" && renamedAgain.media.first?.name == "edited.mp3")
+        _ = try await catalog.replayHistory(.redo)
+        let albumAgain = try await catalog.snapshot()
+        try verify(albumAgain.albums.first?.name == "合集新名称")
+        _ = try await catalog.replayHistory(.redo)
+        let firstRedone = try await catalog.editMp3Metadata(current)
+        try verify(firstRedone.title == "First" && firstRedone.artist == "One")
+        _ = try await catalog.replayHistory(.redo)
+        let secondRedone = try await catalog.editMp3Metadata(current)
+        let finished = try await catalog.replayHistory(.redo)
+        try verify(secondRedone.title == "Second" && secondRedone.artist == "Two" && finished.result == nil)
+    }
+
+    static func checkAlbumOperationHistory() async throws {
+        let fixtures = try Fixtures()
+        for path in ["Source/1.png", "Source/2.png", "Source/3.png", "Source/4.png"] { try fixtures.file(path) }
+        let directory = fixtures.databaseDirectory
+        let catalog = try Catalog(directory: directory)
+        let inspection = try SourceScanner.inspect(fixtures.directory("Source"), dataDirectory: directory)
+        try await catalog.importSource(root: inspection.root, candidate: try required(inspection.candidates.first))
+        let sources = try await catalog.snapshot()
+        let ids = sources.media.map(\.id)
+        let other = try await catalog.createAlbum(named: "Shared", mediaID: ids[1])
+        let album = try await catalog.createAlbum(named: "Collection")
+        try await catalog.append(mediaIDs: ids, to: album)
+        let before = try await catalog.snapshot()
+
+        try await catalog.remove(mediaIDs: [ids[1]], from: album)
+        let removed = try await catalog.snapshot()
+        _ = try await catalog.replayHistory(.undo)
+        let undone = try await catalog.snapshot()
+        try verify(undone.albums == before.albums)
+        try await catalog.append(mediaIDs: [ids[0]], to: album)
+        try await catalog.move(mediaID: ids[0], in: album, by: -1)
+        try await expectAsyncError(AlbumOrderError.self) {
+            try await catalog.move(mediaID: ids[0], in: album, to: 1, expectedOrder: [])
+        }
+        _ = try await catalog.replayHistory(.redo)
+        let redone = try await catalog.snapshot()
+        try verify(redone.albums == removed.albums)
+        _ = try await catalog.replayHistory(.undo)
+
+        try await catalog.remove(mediaIDs: [ids[0], ids[2]], from: album)
+        let clearedRedo = await catalog.canRedoSourceOperation
+        try verify(!clearedRedo)
+        _ = try await catalog.replayHistory(.undo)
+        let checkpoint = await catalog.suspendHistory()
+        let separate = try Catalog(directory: fixtures.directory("Separate"))
+        _ = try await separate.createAlbum(named: "Different")
+        let independent = try await separate.replayHistory(.redo)
+        try verify(independent.result == nil)
+
+        let reopened = try Catalog(directory: directory)
+        await reopened.resumeHistory(checkpoint)
+        _ = try await reopened.replayHistory(.redo)
+        let batch = try await reopened.snapshot()
+        try verify(batch.albums.first { $0.id == album }?.mediaIDs == [ids[1], ids[3]])
+        _ = try await reopened.replayHistory(.undo)
+        try await reopened.move(mediaID: ids[0], in: album, to: 3, expectedOrder: ids)
+        let moved = try await reopened.snapshot()
+        _ = try await reopened.replayHistory(.undo)
+        let orderRestored = try await reopened.snapshot()
+        try verify(orderRestored.albums == before.albums)
+        _ = try await reopened.replayHistory(.redo)
+        let orderRedone = try await reopened.snapshot()
+        try verify(orderRedone.albums == moved.albums && orderRedone.media == before.media)
+
+        try await reopened.delete(albumID: album, expectedDataVersion: orderRedone.dataVersion)
+        let deleted = try await reopened.snapshot()
+        try verify(deleted.albums.map(\.id) == [other])
+        _ = try await reopened.replayHistory(.undo)
+        let recovered = try await reopened.snapshot()
+        try verify(recovered.albums == moved.albums)
+        _ = try await reopened.replayHistory(.redo)
+        let afterDeletion = try await reopened.snapshot()
+        try verify(afterDeletion.albums == deleted.albums)
+
+        let new = try await reopened.createAlbum(named: "Repeated name", mediaID: ids[2])
+        _ = try await reopened.replayHistory(.undo)
+        let creationUndone = try await reopened.snapshot()
+        try verify(creationUndone.albums == deleted.albums)
+        _ = try await reopened.replayHistory(.redo)
+        let created = try await reopened.snapshot()
+        try verify(created.albums.first { $0.id == new }?.mediaIDs == [ids[2]])
+        try await reopened.remove(mediaIDs: [ids[2]], from: new)
+        let external = try await catalog.snapshot()
+        try await catalog.delete(albumID: new, expectedDataVersion: external.dataVersion)
+        let recreated = try await catalog.createAlbum(named: "Repeated name")
+        try verify(recreated == new)
+        try await expectAsyncError(SourceUndoError.self) { _ = try await reopened.replayHistory(.undo) }
+        let protected = try await reopened.snapshot()
+        try verify(protected.albums.first { $0.id == recreated }?.mediaIDs == [])
+    }
+
+    static func checkAlbumHistoryAcrossWALClosure() async throws {
+        let fixtures = try Fixtures()
+        let directory = fixtures.databaseDirectory
+        let file = Catalog.catalogFile(in: directory)
+        let wal = file.path + "-wal"
+        let manager = FileManager.default
+        let second = fixtures.directory("Second")
+        let installation = fixtures.directory("iPreview.app")
+        func open(_ folder: URL) throws -> Catalog {
+            try WorkspaceDirectory.open(folder, mode: .isolated, workspaceRoots: [directory, second],
+                                        sourceRoots: [], installation: installation)
+        }
+        func verifyClosed() throws {
+            let held = try WorkspaceLock.isHeld(in: directory)
+            try verify(!held)
+            if manager.fileExists(atPath: wal) {
+                let attributes = try manager.attributesOfItem(atPath: wal)
+                try verify(attributes[.size] as? UInt64 == 0)
+            }
+        }
+        func suspend() async throws -> SuspendedWorkspaceHistory {
+            let catalog = try open(directory)
+            try fixtures.sql("PRAGMA journal_mode = WAL")
+            let first = try await catalog.createAlbum(named: "First")
+            try await catalog.rename(albumID: first, to: "Renamed")
+            _ = try await catalog.createAlbum(named: "Second")
+            _ = try await catalog.replayHistory(.undo)
+            let walAttributes = try manager.attributesOfItem(atPath: wal)
+            try verify((walAttributes[.size] as? UInt64 ?? 0) > 0)
+            return await catalog.suspendHistory()
+        }
+        func verifyReplay(_ history: SuspendedWorkspaceHistory) async throws {
+            let reopened = try open(directory)
+            await reopened.resumeHistory(history)
+            let before = try await reopened.snapshot()
+            try verify(before.albums.map(\.name) == ["Renamed"])
+            _ = try await reopened.replayHistory(.redo)
+            let redone = try await reopened.snapshot()
+            try verify(redone.albums.map(\.name) == ["Renamed", "Second"])
+            for expected in [["Renamed"], ["First"], []] {
+                _ = try await reopened.replayHistory(.undo)
+                let undone = try await reopened.snapshot()
+                try verify(undone.albums.map(\.name) == expected)
+            }
+        }
+        func verifyStale(_ history: SuspendedWorkspaceHistory, names: [String]) async throws {
+            let reopened = try open(directory)
+            await reopened.resumeHistory(history)
+            try await expectAsyncError(SourceUndoError.self) { try await reopened.replayHistory(.undo) }
+            try await expectAsyncError(SourceUndoError.self) { try await reopened.replayHistory(.redo) }
+            let protected = try await reopened.snapshot()
+            try verify(protected.albums.map(\.name) == names)
+        }
+
+        let unchanged = try await suspend()
+        try verifyClosed()
+        let separate = try open(second)
+        _ = try await separate.createAlbum(named: "Other workspace")
+        try await verifyReplay(unchanged)
+
+        let replaced = try await suspend()
+        try verifyClosed()
+        let duplicate = fixtures.directory("duplicate.sqlite3")
+        try manager.copyItem(at: file, to: duplicate)
+        try manager.moveItem(at: file, to: fixtures.directory("original.sqlite3"))
+        try manager.moveItem(at: duplicate, to: file)
+        try await verifyStale(replaced, names: ["Renamed"])
+
+        try fixtures.sql("DELETE FROM albums")
+        let modified = try await suspend()
+        try verifyClosed()
+        try fixtures.sql("INSERT INTO albums (name) VALUES ('External')")
+        try await verifyStale(modified, names: ["Renamed", "External"])
     }
 
     static func checkReclaimingRenameDestination() async throws {

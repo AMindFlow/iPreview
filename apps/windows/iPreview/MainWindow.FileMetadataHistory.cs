@@ -11,7 +11,7 @@ namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private async Task ShowMp3HistoryAsync(Media item)
+    private async Task ShowFileMetadataHistoryAsync(Media item)
     {
         var status = HistoryText("正在读取…");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -36,7 +36,7 @@ public sealed partial class MainWindow
             try
             {
                 var catalog = Database;
-                var versions = await Task.Run(() => catalog.ReadMp3MetadataHistory(item));
+                var versions = await Task.Run(() => catalog.ReadFileMetadataHistory(item));
                 if (closed)
                     return;
 
@@ -70,11 +70,11 @@ public sealed partial class MainWindow
             }
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary &&
-            list.SelectedItem is ListViewItem { Tag: Mp3MetadataVersion version })
-            await ShowMp3RollbackAsync(item, version);
+            list.SelectedItem is ListViewItem { Tag: FileMetadataVersion version })
+            await ShowFileMetadataRollbackAsync(item, version);
     }
 
-    private async Task ShowMp3RollbackAsync(Media item, Mp3MetadataVersion version)
+    private async Task ShowFileMetadataRollbackAsync(Media item, FileMetadataVersion version)
     {
         var status = HistoryText("正在校验备份…");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -93,7 +93,7 @@ public sealed partial class MainWindow
         };
         var closed = false;
         var saving = false;
-        Mp3MetadataRollback? plan = null;
+        FileMetadataRollback? plan = null;
         dialog.Closing += (_, args) => args.Cancel = saving;
         dialog.Closed += (_, _) => closed = true;
         dialog.Opened += async (_, _) =>
@@ -101,7 +101,7 @@ public sealed partial class MainWindow
             try
             {
                 var catalog = Database;
-                var prepared = await Task.Run(() => catalog.PreviewMp3MetadataRollback(item, version));
+                var prepared = await Task.Run(() => catalog.PreviewFileMetadataRollback(item, version));
                 if (closed)
                     return;
                 plan = prepared;
@@ -110,7 +110,7 @@ public sealed partial class MainWindow
                 details.Children.Add(HistoryComparison("当前艺人", plan.Edit.Artist, plan.Version.BeforeArtist, previous: true));
                 details.Children.Add(HistoryComparison("恢复为", plan.Version.BeforeArtist, plan.Edit.Artist, previous: false, field: "艺人"));
                 status.Text = "恢复前会保留当前完整原件。";
-                panel.Children.Add(Mp3BackupLink(item, plan.Version, status));
+                panel.Children.Add(FileMetadataBackupLink(item, plan.Version, status));
                 dialog.IsPrimaryButtonEnabled = true;
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
@@ -129,7 +129,7 @@ public sealed partial class MainWindow
             {
                 var catalog = Database;
                 if (plan is { } confirmed)
-                    await Task.Run(() => catalog.RollbackMp3Metadata(confirmed));
+                    await Task.Run(() => catalog.RollbackFileMetadata(confirmed));
             }
             catch (Exception error) when (MediaFailure(error) || error is InvalidOperationException)
             {

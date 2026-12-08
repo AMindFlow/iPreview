@@ -27,15 +27,21 @@ public struct Mp3MetadataRollback: Sendable {
 }
 
 enum Mp3MetadataHistory {
+    static let directoryName = "MP3 Originals"
     static let pending = "pending.json"
     static let committed = "version.json"
 
-    static func root(in directory: URL) -> URL {
-        directory.appendingPathComponent("MP3 Originals", isDirectory: true)
+    static func root(in directory: URL, media: Media) -> URL {
+        directory.appendingPathComponent(MetadataFileFormat(media) == .mp3 ? directoryName : WorkspaceDirectory.mediaOriginalsName,
+                                         isDirectory: true)
+    }
+
+    static func originalName(_ media: Media) -> String {
+        "original.\((media.name as NSString).pathExtension.lowercased())"
     }
 
     static func track(in directory: URL, media: Media) -> URL {
-        root(in: directory).appendingPathComponent("\(media.source.id)-\(media.id)", isDirectory: true)
+        root(in: directory, media: media).appendingPathComponent("\(media.source.id)-\(media.id)", isDirectory: true)
     }
 
     static func bundle(in directory: URL, media: Media, version: Mp3MetadataVersion) -> URL {
@@ -54,7 +60,7 @@ enum Mp3MetadataHistory {
                   location.lastPathComponent == id.uuidString.lowercased(),
                   let version = try? load(in: location), version.id == id,
                   version.mediaID == media.id, version.sourceID == media.source.id,
-                  version.hasValidChange, hasReadableOriginal(in: location) else { return nil }
+                  version.hasValidChange, hasReadableOriginal(in: location, media: media) else { return nil }
             return version
         }.sorted {
             if $0.timestamp != $1.timestamp { return $0.timestamp > $1.timestamp }
@@ -62,8 +68,8 @@ enum Mp3MetadataHistory {
         }
     }
 
-    private static func hasReadableOriginal(in directory: URL) -> Bool {
-        let original = directory.appendingPathComponent("original.mp3")
+    private static func hasReadableOriginal(in directory: URL, media: Media) -> Bool {
+        let original = directory.appendingPathComponent(originalName(media))
         guard hasUnredirectedPath(original),
               let attributes = try? original.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               attributes.isRegularFile == true, let size = attributes.fileSize, size > 0 else { return false }

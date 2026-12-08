@@ -7,6 +7,12 @@ struct MediaMetadata {
     let duration: Double?
     let title: String?
     let author: String?
+    var artist: String? = nil
+
+    func applying(title: String, artist: String) -> Self {
+        Self(resolution: resolution, duration: duration, title: title.isEmpty ? nil : title,
+             author: author, artist: artist)
+    }
 
     static func read(from url: URL, kind: MediaKind) async throws -> Self {
         let asset = AVURLAsset(url: url)

@@ -83,10 +83,11 @@ struct SourceRename {
                                   expectedFolderMemberID: expectedFolderMemberID))
     }
 
-    func undo(_ operation: SourceRenameUndo) throws {
-        _ = try move(sourceID: operation.source.id, from: operation.after, to: operation.before,
-                     mediaID: operation.mediaID, expectedFolderMemberID: operation.expectedFolderMemberID,
-                     undoing: operation)
+    func undo(_ operation: SourceRenameUndo) throws -> SourceRenameUndo {
+        guard let inverse = try move(sourceID: operation.source.id, from: operation.after, to: operation.before,
+                                     mediaID: operation.mediaID, expectedFolderMemberID: operation.expectedFolderMemberID,
+                                     undoing: operation) else { throw SourceUndoError.changed }
+        return inverse
     }
 
     private func move(sourceID: Int64, from path: String, to newPath: String, mediaID: Int64?,

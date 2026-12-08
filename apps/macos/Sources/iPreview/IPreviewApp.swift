@@ -9,8 +9,7 @@ struct IPreviewApp: App {
 
     var body: some Scene {
         Window("iPreview", id: "library") {
-            LibraryView(theme: $theme)
-                .frame(minWidth: 760, minHeight: 500)
+            WorkspaceHost(theme: $theme)
                 .onChange(of: theme, initial: true) { _, theme in
                     NSApp.appearance = theme.appearance
                 }
@@ -19,6 +18,7 @@ struct IPreviewApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             LibraryBrowseCommands()
+            LibraryWindowCommands()
             LibraryFileCommands()
             LibrarySearchCommands()
             MediaPreviewCommands()
@@ -34,16 +34,42 @@ private struct LibraryBackupActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
 
+private struct LibrarySettingsActionKey: FocusedValueKey {
+    typealias Value = @MainActor () -> Void
+}
+
+private struct LibrarySidebarCommandKey: FocusedValueKey {
+    typealias Value = LibrarySidebarCommand
+}
+
+struct LibrarySidebarCommand {
+    let collapsed: Bool
+    let toggle: @MainActor () -> Void
+}
+
 private struct LibraryMetadataActionKey: FocusedValueKey {
     typealias Value = @MainActor () -> Void
 }
 
-private struct LibraryTrashActionKey: FocusedValueKey {
-    typealias Value = @MainActor (Bool) -> Void
+struct LibraryMediaRemovalCommand {
+    static let albumTitle = "从合集移除"
+    static let trashTitle = "将原文件移到废纸篓…"
+
+    let title: String
+    let perform: (@MainActor (Bool) -> Void)?
+}
+
+private struct LibraryMediaRemovalKey: FocusedValueKey {
+    typealias Value = LibraryMediaRemovalCommand
+}
+
+struct LibraryHistoryCommands {
+    let undo: (@MainActor (Bool) -> Void)?
+    let redo: (@MainActor (Bool) -> Void)?
 }
 
 private struct LibraryUndoActionKey: FocusedValueKey {
-    typealias Value = @MainActor (Bool) -> Void
+    typealias Value = LibraryHistoryCommands
 }
 
 private struct PreviewPlayActionKey: FocusedValueKey {
@@ -65,17 +91,27 @@ extension FocusedValues {
         set { self[LibraryBackupActionKey.self] = newValue }
     }
 
+    var librarySettingsAction: (@MainActor () -> Void)? {
+        get { self[LibrarySettingsActionKey.self] }
+        set { self[LibrarySettingsActionKey.self] = newValue }
+    }
+
+    var librarySidebarCommand: LibrarySidebarCommand? {
+        get { self[LibrarySidebarCommandKey.self] }
+        set { self[LibrarySidebarCommandKey.self] = newValue }
+    }
+
     var libraryMetadataAction: (@MainActor () -> Void)? {
         get { self[LibraryMetadataActionKey.self] }
         set { self[LibraryMetadataActionKey.self] = newValue }
     }
 
-    var libraryTrashAction: (@MainActor (Bool) -> Void)? {
-        get { self[LibraryTrashActionKey.self] }
-        set { self[LibraryTrashActionKey.self] = newValue }
+    var libraryMediaRemoval: LibraryMediaRemovalCommand? {
+        get { self[LibraryMediaRemovalKey.self] }
+        set { self[LibraryMediaRemovalKey.self] = newValue }
     }
 
-    var libraryUndoAction: (@MainActor (Bool) -> Void)? {
+    var libraryUndoAction: LibraryHistoryCommands? {
         get { self[LibraryUndoActionKey.self] }
         set { self[LibraryUndoActionKey.self] = newValue }
     }
@@ -88,6 +124,26 @@ extension FocusedValues {
     var previewPlayLabel: String? {
         get { self[PreviewPlayLabelKey.self] }
         set { self[PreviewPlayLabelKey.self] = newValue }
+    }
+}
+
+private struct LibraryWindowCommands: Commands {
+    @FocusedValue(\.librarySettingsAction) private var showSettings
+    @FocusedValue(\.librarySidebarCommand) private var sidebar
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("设置…") { showSettings?() }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(showSettings == nil)
+        }
+        CommandGroup(after: .sidebar) {
+            Button(sidebar?.collapsed == true ? "展开侧边栏" : "收起侧边栏") {
+                if NSApp.currentEvent?.isARepeat != true { sidebar?.toggle() }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(sidebar == nil)
+        }
     }
 }
 
@@ -111,8 +167,8 @@ private struct MediaPreviewCommands: Commands {
 private struct LibraryFileCommands: Commands {
     @FocusedValue(\.libraryImportAction) private var importFolder
     @FocusedValue(\.libraryBackupAction) private var manageBackups
-    @FocusedValue(\.libraryTrashAction) private var trashMedia
-    @FocusedValue(\.libraryUndoAction) private var undoMedia
+    @FocusedValue(\.libraryMediaRemoval) private var mediaRemoval
+    @FocusedValue(\.libraryUndoAction) private var history
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
@@ -123,25 +179,40 @@ private struct LibraryFileCommands: Commands {
                 .disabled(manageBackups == nil)
         }
         CommandGroup(after: .pasteboard) {
-            Button("将原文件移到废纸篓…") {
+            Button(mediaRemoval?.title ?? LibraryMediaRemovalCommand.trashTitle) {
                 let event = NSApp.currentEvent
                 let direct = event?.type == .keyDown && event?.keyCode == UInt16(kVK_Delete)
                     && event?.modifierFlags.contains(.command) == true
-                if !(direct && event?.isARepeat == true) { trashMedia?(direct) }
+                if !(direct && event?.isARepeat == true) { mediaRemoval?.perform?(direct) }
             }
             .keyboardShortcut(.delete, modifiers: .command)
-            .disabled(trashMedia == nil)
+            .disabled(mediaRemoval?.perform == nil)
         }
-        if let undoMedia {
+        if let history {
             CommandGroup(replacing: .undoRedo) {
-                Button("撤销媒体操作") {
-                    let event = NSApp.currentEvent
-                    if event?.type == .keyDown && event?.isARepeat == true { return }
-                    undoMedia(event?.type == .keyDown && event?.modifierFlags.contains(.command) == true)
+                Button("撤销媒体库操作") {
+                    invokeHistory(history.undo, redo: false)
                 }
                 .keyboardShortcut("z", modifiers: .command)
+                .disabled(history.undo == nil)
+                Button("重做媒体库操作") {
+                    invokeHistory(history.redo, redo: true)
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(history.redo == nil)
             }
         }
+    }
+
+    private func invokeHistory(_ action: (@MainActor (Bool) -> Void)?, redo: Bool) {
+        if let text = NSApp.keyWindow?.firstResponder as? NSTextView {
+            if redo, text.undoManager?.canRedo == true { text.undoManager?.redo() }
+            if !redo, text.undoManager?.canUndo == true { text.undoManager?.undo() }
+            return
+        }
+        let event = NSApp.currentEvent
+        if event?.type == .keyDown && event?.isARepeat == true { return }
+        action?(event?.type == .keyDown && event?.modifierFlags.contains(.command) == true)
     }
 }
 

@@ -28,8 +28,9 @@ enum SQLiteValue {
 
 final class Database {
     private let connection: OpaquePointer
+    private let workspaceLock: WorkspaceLock?
 
-    init(url: URL, readOnly: Bool = false) throws {
+    init(url: URL, readOnly: Bool = false, workspaceLock: WorkspaceLock? = nil) throws {
         var connection: OpaquePointer?
         let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
         let result = sqlite3_open_v2(url.path, &connection, access | SQLITE_OPEN_FULLMUTEX, nil)
@@ -42,6 +43,7 @@ final class Database {
             throw SQLiteError(message: message, code: result)
         }
         self.connection = connection
+        self.workspaceLock = workspaceLock
         sqlite3_busy_timeout(connection, 5_000)
     }
 
@@ -95,6 +97,10 @@ final class Database {
             }
             throw operationError
         }
+    }
+
+    func checkpointWAL() throws {
+        try check(sqlite3_wal_checkpoint_v2(connection, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil))
     }
 
     func backup(to destination: Database) throws {

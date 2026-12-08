@@ -5,63 +5,103 @@ using Microsoft.Win32.SafeHandles;
 
 namespace IPreview;
 
-internal sealed class Mp3MetadataEdit
+internal sealed class FileMetadataEdit
 {
     private const string Changed = "源文件在编辑期间已变化。请重新打开元信息。";
     private const string Unavailable = "只能编辑可安全写入的 NTFS 本地文件。";
     private const string Verification = "无法校验待保存的文件或备份，原文件未替换。";
 
     internal Media Media { get; }
-    internal string AudioPayloadSHA256 { get; }
+    internal string PayloadSHA256 { get; }
     private readonly FileFingerprint expected;
+    private readonly string extension;
     public string Title { get; }
     public string Artist { get; }
 
-    public Mp3MetadataEdit(Media media)
+    public FileMetadataEdit(Media media)
     {
         Media = media;
+        extension = EditableExtension(media) ?? throw new IOException("此文件格式不支持写回元信息。");
         var path = ResolvePath();
         using var source = OpenOriginal(path);
         expected = ReadFingerprint(source);
-        var tags = new Mp3Tags(source);
-        Title = tags.Title;
-        Artist = tags.Artist;
-        source.Position = tags.PayloadOffset;
-        AudioPayloadSHA256 = Digest(source);
+        (Title, Artist, PayloadSHA256) = ReadContent(source, extension);
+    }
+
+    internal static string? EditableExtension(Media media)
+    {
+        var extension = Path.GetExtension(media.FileName).ToLowerInvariant();
+        return media.Kind switch
+        {
+            MediaKind.Audio when extension is ".mp3" or ".m4a" or ".flac" or ".wav" => extension,
+            MediaKind.Video when extension is ".mp4" or ".mov" => extension,
+            _ => null,
+        };
+    }
+
+    private static (string Title, string Artist, string Payload) ReadContent(FileStream file, string extension)
+    {
+        if (extension == ".mp3")
+        {
+            var tags = new Mp3Tags(file);
+            file.Position = tags.PayloadOffset;
+            return (tags.Title, tags.Artist, Digest(file));
+        }
+        using var document = NativeFileMetadata.Open(file, extension);
+        return (document.Title, document.Artist, document.UnchangedSHA256(file));
     }
 
     internal static string HistoryPayload(Media media)
     {
-        var path = MediaFiles.OpenPath(media);
-        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        SourceRename.AssertPath(file.SafeFileHandle, media.Source, media.RelativePath, isDirectory: false);
-        var tags = new Mp3Tags(file);
-        file.Position = tags.PayloadOffset;
-        return Digest(file);
+        using var file = OpenIndexedForRead(media);
+        var extension = EditableExtension(media) ?? throw new IOException("此文件格式不支持写回元信息。");
+        return ReadContent(file, extension).Payload;
     }
 
-    internal void ValidateOriginal(Mp3MetadataVersion version, string dataDirectory)
-        => ValidateHistoryBackup(Media, version, AudioPayloadSHA256, dataDirectory);
+    internal static (string Title, string Artist) ReadContainerFields(Media media, string extension)
+    {
+        using var file = OpenIndexedForRead(media);
+        using var document = NativeFileMetadata.Open(file, extension);
+        return (document.Title, document.Artist);
+    }
 
-    internal static string ValidateHistoryBackup(Media media, Mp3MetadataVersion version, string payload,
+    private static FileStream OpenIndexedForRead(Media media)
+    {
+        var file = File.Open(MediaFiles.OpenPath(media), FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            SourceRename.AssertPath(file.SafeFileHandle, media.Source, media.RelativePath, isDirectory: false);
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    internal void ValidateOriginal(FileMetadataVersion version, string dataDirectory)
+        => ValidateHistoryBackup(Media, version, PayloadSHA256, dataDirectory);
+
+    internal static string ValidateHistoryBackup(Media media, FileMetadataVersion version, string payload,
         string dataDirectory)
     {
         if (payload != version.AudioPayloadSHA256)
-            throw new IOException("当前文件的音频内容与这条历史记录不一致。");
-        var root = Mp3MetadataHistory.Root(dataDirectory);
-        var track = Mp3MetadataHistory.Track(dataDirectory, media);
-        var directory = Mp3MetadataHistory.Bundle(dataDirectory, media, version.Id);
+            throw new IOException("当前媒体内容与这条历史记录不一致。");
+        var extension = EditableExtension(media) ?? throw new IOException("此文件格式不支持写回元信息。");
+        var root = FileMetadataHistory.Root(dataDirectory, media);
+        var track = FileMetadataHistory.Track(dataDirectory, media);
+        var directory = FileMetadataHistory.Bundle(dataDirectory, media, version.Id);
         foreach (var folder in new[] { root, track, directory })
-            Mp3MetadataHistory.RequireOrdinaryDirectory(folder);
-        var path = Path.Combine(directory, "original.mp3");
+            FileMetadataHistory.RequireOrdinaryDirectory(folder);
+        var path = Path.Combine(directory, FileMetadataHistory.OriginalName(media));
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new IOException(Verification);
         using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (GetInformation(file.SafeFileHandle).Links != 1 || Digest(file) != version.BeforeSHA256)
             throw new IOException(Verification);
-        var tags = new Mp3Tags(file);
-        file.Position = tags.PayloadOffset;
-        if (tags.Title != version.BeforeTitle || tags.Artist != version.BeforeArtist || Digest(file) != payload)
+        var tags = ReadContent(file, extension);
+        if (tags.Title != version.BeforeTitle || tags.Artist != version.BeforeArtist || tags.Payload != payload)
             throw new IOException(Verification);
         return directory;
     }
@@ -92,9 +132,7 @@ internal sealed class Mp3MetadataEdit
             using (var source = OpenOriginal(path))
             {
                 RequireExpected(source);
-                var tags = new Mp3Tags(source);
-                var prefix = tags.Replacement(title, artist);
-                if (prefix is null)
+                if (title == Title && artist == Artist)
                     return null;
 
                 backup = MakeBackup(dataDirectory, id, path, source);
@@ -102,30 +140,15 @@ internal sealed class Mp3MetadataEdit
                 if (SourceRename.Identity(verified.SafeFileHandle) != backup.FileIdentity ||
                     Convert.ToHexString(SHA256.HashData(verified)) != expected.Hash)
                     throw new IOException(Verification);
-                verified.Position = tags.PayloadOffset;
                 using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                 {
                     stageIdentity = SourceRename.Identity(output.SafeFileHandle);
-                    output.Write(prefix);
-                    verified.CopyTo(output);
-                    output.Flush(flushToDisk: true);
-                    var updated = new Mp3Tags(output);
-                    if (updated.Title != title || updated.Artist != artist)
-                        throw new IOException(Verification);
-                    output.Position = 0;
-                    var stagedPrefix = new byte[prefix.Length];
-                    output.ReadExactly(stagedPrefix);
-                    if (!stagedPrefix.AsSpan().SequenceEqual(prefix))
-                        throw new IOException(Verification);
-                    verified.Position = tags.PayloadOffset;
-                    output.Position = updated.PayloadOffset;
-                    if (Digest(output) != AudioPayloadSHA256 || Digest(verified) != AudioPayloadSHA256)
-                        throw new IOException(Verification);
+                    RenderAndVerify(verified, output, title, artist);
                     output.Position = 0;
                     afterHash = Digest(output);
-                    backup.Prepare(new Mp3MetadataVersion(
+                    backup.Prepare(new FileMetadataVersion(
                         id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Title, Artist, title, artist, restores,
-                        AudioPayloadSHA256, expected.Hash.ToLowerInvariant(), afterHash, Media.Source.Id, Media.Id));
+                        PayloadSHA256, expected.Hash.ToLowerInvariant(), afterHash, Media.Source.Id, Media.Id));
                 }
                 SourceRename.AssertPath(pinnedParent, Media.Source, SourceRename.SplitPath(Media.RelativePath).Parent, isDirectory: true);
                 using var current = OpenOriginal(path);
@@ -196,10 +219,40 @@ internal sealed class Mp3MetadataEdit
         }
     }
 
+    private void RenderAndVerify(FileStream original, FileStream output, string title, string artist)
+    {
+        if (extension == ".mp3")
+        {
+            var tags = new Mp3Tags(original);
+            var prefix = tags.Replacement(title, artist) ?? throw new IOException(Verification);
+            original.Position = tags.PayloadOffset;
+            output.Write(prefix);
+            original.CopyTo(output);
+            output.Position = 0;
+            var stagedPrefix = new byte[prefix.Length];
+            output.ReadExactly(stagedPrefix);
+            if (!stagedPrefix.AsSpan().SequenceEqual(prefix))
+                throw new IOException(Verification);
+            original.Position = tags.PayloadOffset;
+            if (Digest(original) != PayloadSHA256)
+                throw new IOException(Verification);
+        }
+        else
+        {
+            using var document = NativeFileMetadata.Open(original, extension);
+            if (document.UnchangedSHA256(original) != PayloadSHA256)
+                throw new IOException(Verification);
+            document.Write(original, output, title, artist);
+        }
+
+        output.Flush(flushToDisk: true);
+        var updated = ReadContent(output, extension);
+        if (updated.Title != title || updated.Artist != artist || updated.Payload != PayloadSHA256)
+            throw new IOException(Verification);
+    }
+
     private string ResolvePath()
     {
-        if (!Media.IsAudio || !Path.GetExtension(Media.FileName).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
-            throw new IOException(Unavailable);
         var path = MediaFiles.OpenPath(Media);
         var drive = new DriveInfo(Path.GetPathRoot(path)!);
         if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable) || drive.DriveFormat != "NTFS")
@@ -233,13 +286,14 @@ internal sealed class Mp3MetadataEdit
 
     private OriginalBackup MakeBackup(string dataDirectory, Guid id, string original, FileStream source)
     {
-        var root = Mp3MetadataHistory.Root(dataDirectory);
+        var root = FileMetadataHistory.Root(dataDirectory, Media);
         Directory.CreateDirectory(root);
-        Mp3MetadataHistory.RequireOrdinaryDirectory(root);
-        var track = Mp3MetadataHistory.Track(dataDirectory, Media);
+        FileMetadataHistory.RequireOrdinaryDirectory(root);
+        var track = FileMetadataHistory.Track(dataDirectory, Media);
         Directory.CreateDirectory(track);
-        Mp3MetadataHistory.RequireOrdinaryDirectory(track);
-        var backup = new OriginalBackup(Mp3MetadataHistory.Bundle(dataDirectory, Media, id));
+        FileMetadataHistory.RequireOrdinaryDirectory(track);
+        var originalName = FileMetadataHistory.OriginalName(Media);
+        var backup = new OriginalBackup(FileMetadataHistory.Bundle(dataDirectory, Media, id), originalName);
         if (!CreateDirectoryW(backup.Path, IntPtr.Zero))
             throw new IOException(Verification, Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
         try
@@ -259,10 +313,10 @@ internal sealed class Mp3MetadataEdit
             backup.NoteIdentity = SourceRename.Identity(note.SafeFileHandle);
             note.Write(Encoding.UTF8.GetBytes($"""
                 原文件路径：{original}
-                备份文件：original.mp3
+                备份文件：{originalName}
                 SHA-256：{expected.Hash.ToLowerInvariant()}
 
-                恢复时先关闭正在使用该文件的应用。保留当前位置的文件副本，再把 original.mp3 的副本放回原路径并改回原文件名。备份文件可继续保留。
+                恢复时先关闭正在使用该文件的应用。保留当前位置的文件副本，再把 {originalName} 的副本放回原路径并改回原文件名。备份文件可继续保留。
                 """));
             note.Flush(flushToDisk: true);
             return backup;
@@ -315,23 +369,23 @@ internal sealed class Mp3MetadataEdit
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
-    private sealed class OriginalBackup(string path)
+    private sealed class OriginalBackup(string path, string originalName)
     {
         public string Path { get; } = path;
-        public string FilePath => System.IO.Path.Combine(Path, "original.mp3");
+        public string FilePath => System.IO.Path.Combine(Path, originalName);
         public string NotePath => System.IO.Path.Combine(Path, "恢复说明.txt");
         public string? FileIdentity { get; set; }
         public string? NoteIdentity { get; set; }
-        private string ManifestPath => System.IO.Path.Combine(Path, Mp3MetadataHistory.Committed);
-        private string PendingPath => System.IO.Path.Combine(Path, Mp3MetadataHistory.Pending);
+        private string ManifestPath => System.IO.Path.Combine(Path, FileMetadataHistory.Committed);
+        private string PendingPath => System.IO.Path.Combine(Path, FileMetadataHistory.Pending);
         private string? manifestIdentity;
         private bool published;
 
-        public void Prepare(Mp3MetadataVersion version)
+        public void Prepare(FileMetadataVersion version)
         {
             using var file = new FileStream(PendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             manifestIdentity = SourceRename.Identity(file.SafeFileHandle);
-            file.Write(Mp3MetadataHistory.Serialize(version));
+            file.Write(FileMetadataHistory.Serialize(version));
             file.Flush(flushToDisk: true);
         }
 

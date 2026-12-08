@@ -192,7 +192,8 @@ public sealed partial class MainWindow
 
     private void StartLibraryBackupUpdates()
     {
-        backupTimer.Tick += (_, _) => CheckAutomaticBackup();
+        backupSettings = new();
+        automaticBackupError = null;
         try
         {
             backupSettings = Database.ReadBackupSettings();
@@ -242,6 +243,7 @@ public sealed partial class MainWindow
     {
         if (busy || catalog is null)
             return;
+        HideTemporarySidebar();
         var panel = new StackPanel { Spacing = 14 };
         var categories = new ListView
         {
@@ -249,12 +251,18 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 0, 16, 0)
         };
         AutomationProperties.SetName(categories, "设置分类");
+        var generalCategory = new ListViewItem { Content = "常规" };
+        categories.Items.Add(generalCategory);
         var backupCategory = new ListViewItem { Content = "备份" };
         categories.Items.Add(backupCategory);
-        categories.SelectedItem = backupCategory;
+        var workspaceCategory = new ListViewItem { Content = "工作区" };
+        if (workspaceSession is not null)
+            categories.Items.Add(workspaceCategory);
+        categories.SelectedItem = generalCategory;
+        var general = GeneralSettingsPage();
         var details = new ScrollViewer
         {
-            Content = panel,
+            Content = general,
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -277,6 +285,7 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close
         };
         dialog.Resources["ContentDialogMaxWidth"] = 720d;
+        dialog.Closing += (_, args) => args.Cancel = workspaceChangePending;
         Func<Task>? manualAction = null;
         var export = new Button { Content = "导出资料库…" };
         var restore = new Button { Content = "恢复资料库…" };
@@ -377,6 +386,24 @@ public sealed partial class MainWindow
             }
         };
 
+        categories.SelectionChanged += (_, _) =>
+        {
+            if (ReferenceEquals(categories.SelectedItem, generalCategory))
+            {
+                details.Content = general;
+            }
+            else if (ReferenceEquals(categories.SelectedItem, workspaceCategory))
+            {
+                details.Content = WorkspaceSettingsPage(categories);
+            }
+            else
+            {
+                frequency.SelectedItem = BackupInterval.ForCode(backupSettings.Frequency);
+                RenderBackupSettings();
+                details.Content = panel;
+            }
+        };
+
         await dialog.ShowAsync();
         if (manualAction is not null)
             await manualAction();
@@ -403,6 +430,9 @@ public sealed partial class MainWindow
         }
     }
 
+    private const string CompatibilityBackupInstructions =
+        "若能打开旧库的原版应用支持导出 JSON，可在导出后使用空的 iPreview 资料库恢复。";
+
     private Task BeginCompatibilityRecovery(CatalogCompatibilityException failure)
     {
         var backup = new Button { Content = "备份旧库…" };
@@ -421,7 +451,7 @@ public sealed partial class MainWindow
         {
             Text = "可先保全 SQLite 快照。" +
                 (picosmic ? "请用旧版 picosmic 导出 JSON，再在空的 iPreview 资料库中恢复。"
-                    : "若能打开旧库的原版应用支持导出 JSON，可在导出后使用空的 iPreview 资料库恢复。"),
+                    : CompatibilityBackupInstructions),
             TextWrapping = TextWrapping.Wrap
         });
         var feedback = new InfoBar { IsClosable = false };
@@ -433,13 +463,9 @@ public sealed partial class MainWindow
         {
             try
             {
-                var picker = new Pickers.FolderPicker(AppWindow.Id);
-                var folder = await picker.PickSingleFolderAsync();
-                if (folder is null)
+                var destination = await PickAndSaveCompatibilityBackup(original);
+                if (destination is null)
                     continue;
-                var unique = Guid.NewGuid().ToString("N")[..8];
-                var destination = Path.Combine(folder.Path, $"iPreview-旧库快照-{DateTime.Now:yyyy-MM-dd-HHmmss}-{unique}.sqlite3");
-                await Task.Run(() => Catalog.SaveCompatibilityBackup(original, destination));
                 feedback.Title = "旧资料库快照已保全";
                 feedback.Message = destination;
                 feedback.Severity = InfoBarSeverity.Success;
@@ -452,6 +478,17 @@ public sealed partial class MainWindow
             }
             feedback.IsOpen = true;
         }
+    }
+
+    private async Task<string?> PickAndSaveCompatibilityBackup(string original)
+    {
+        var folder = await PickLocalFolderAsync();
+        if (folder is null)
+            return null;
+        var unique = Guid.NewGuid().ToString("N")[..8];
+        var destination = Path.Combine(folder, $"iPreview-旧库快照-{DateTime.Now:yyyy-MM-dd-HHmmss}-{unique}.sqlite3");
+        await Task.Run(() => Catalog.SaveCompatibilityBackup(original, destination));
+        return destination;
     }
 
     private static bool LibraryBackupFailure(Exception error) =>

@@ -419,5 +419,6 @@ extension Catalog {
                                       bindings: bindings)
             }
         }
+        operationHistory = WorkspaceOperationHistory()
     }
 }

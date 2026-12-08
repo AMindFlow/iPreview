@@ -16,6 +16,7 @@ internal static class SourceRename
     private const uint BackupSemantics = 0x02000000;
     private const uint OpenReparsePoint = 0x00200000;
     private const int FileRenameInformation = 10;
+    private const int FileStandardInfo = 1;
     private const int FileAttributeTagInfo = 9;
     private const int FileIdInfo = 18;
 
@@ -114,6 +115,35 @@ internal static class SourceRename
         }
     }
 
+    internal static SafeFileHandle PinLocalDirectory(string path)
+    {
+        MediaFiles.EnsureReadableLocalRoot(path);
+        var expected = @"\\?\" + path;
+        var handle = CreateFileW(expected, ReadAttributes | TraverseDirectory, FileShare.ReadWrite, IntPtr.Zero,
+            OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid)
+                throw NativeError("无法打开本机文件夹");
+            if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, out AttributeTag attributes,
+                    (uint)Marshal.SizeOf<AttributeTag>()))
+                throw NativeError("无法检查文件夹属性");
+            var actual = new StringBuilder(expected.Length + 1);
+            var length = GetFinalPathNameByHandleW(handle, actual, (uint)actual.Capacity, 0);
+            if (length == 0)
+                throw NativeError("无法确认文件夹的实际路径");
+            if ((attributes.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory ||
+                !StringComparer.OrdinalIgnoreCase.Equals(expected, actual.ToString()))
+                throw new IOException("请选择本机文件夹的实际路径。");
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
     public static void AssertPath(SafeFileHandle handle, Source source, string relativePath, bool isDirectory)
     {
         var expected = @"\\?\" + MediaFiles.ResolveIndexedPath(source, relativePath, isDirectory);
@@ -123,6 +153,15 @@ internal static class SourceRename
             throw NativeError("无法确认待重命名项目的实际路径");
         if (!StringComparer.OrdinalIgnoreCase.Equals(actual.ToString(), expected))
             throw new IOException("待重命名项目的实际路径已发生变化。");
+    }
+
+    internal static void RequireSingleFileLink(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandleEx(handle, FileStandardInfo, out StandardInfo metadata,
+                (uint)Marshal.SizeOf<StandardInfo>()))
+            throw NativeError("无法检查工作区文件");
+        if (metadata.Links != 1)
+            throw new IOException("工作区文件包含硬链接。");
     }
 
     public static string Identity(SafeFileHandle handle)
@@ -164,6 +203,16 @@ internal static class SourceRename
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct StandardInfo
+    {
+        public long AllocationSize;
+        public long EndOfFile;
+        public uint Links;
+        public byte DeletePending;
+        public byte Directory;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct AttributeTag
     {
         public FileAttributes Attributes;
@@ -198,6 +247,12 @@ internal static class SourceRename
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share,
         IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport(Kernel, ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
+        out StandardInfo information, uint size);
 
     [DllImport(Kernel, ExactSpelling = true, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
