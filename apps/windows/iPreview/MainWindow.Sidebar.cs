@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private const double ExpandedSidebarWidth = 200;
     private const double RailSidebarWidth = 56;
     private const double EdgeRetentionWidth = ExpandedSidebarWidth + 16;
+    private const double SidebarRevealBandWidth = 16;
     private const int SidebarRevealDelay = 240;
     private const int SidebarDismissDelay = 280;
     private readonly DispatcherTimer sidebarEdgeTimer = new();
@@ -40,6 +41,7 @@ public sealed partial class MainWindow
 
     private void InitializeSidebar()
     {
+        LibraryView.PointerEntered += TrackSidebarPointer;
         LibraryView.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(TrackSidebarPointer), true);
         LibraryView.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CancelSidebarRevealOnPress), true);
         sidebarEdgeTimer.Tick += CompleteSidebarDwell;
@@ -197,7 +199,7 @@ public sealed partial class MainWindow
             return;
         var position = pointer.Position;
         var inside = IsInsideLibrary(position);
-        pointerAtSidebarEdge = inside && position.X is >= 4 and < 12 &&
+        pointerAtSidebarEdge = inside && position.X < SidebarRevealBandWidth &&
             position.Y >= AppTitleBar.ActualHeight && position.Y < LibraryView.ActualHeight - 8 &&
             !pointer.Properties.IsLeftButtonPressed && !pointer.Properties.IsRightButtonPressed;
         pointerInSidebarArea = inside && position.X < EdgeRetentionWidth;
