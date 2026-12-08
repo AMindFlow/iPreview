@@ -136,9 +136,11 @@ struct WorkspaceSettingsPane: View {
     @State private var migrationTarget: URL?
 
     var body: some View {
+        let recentWorkspaces = workspace.inactiveRegistrations
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("工作区").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                WorkspaceFeedback(workspace: workspace)
 
                 if let current = workspace.currentDirectory {
                     VStack(alignment: .leading, spacing: 6) {
@@ -149,17 +151,29 @@ struct WorkspaceSettingsPane: View {
 
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("已有工作区").font(.headline)
-                    ForEach(workspace.recent, id: \.self) { url in
-                        if url != workspace.currentDirectory {
-                            let available = workspace.isAvailable(url)
-                            HStack(spacing: 16) {
-                                WorkspaceRow(url: url, status: available ? nil : "不可访问")
-                                Spacer(minLength: 0)
-                                Button("切换") { Task { await workspace.switchTo(url) } }
-                                    .disabled(!available)
-                                    .accessibilityLabel("切换到\(url.lastPathComponent)")
-                            }
+                    HStack {
+                        Text("已有工作区").font(.headline).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button("清理失效登记") { Task { await workspace.cleanUnavailableRegistrations() } }
+                            .buttonStyle(.borderless)
+                            .disabled(recentWorkspaces.isEmpty)
+                    }
+                    if !recentWorkspaces.isEmpty {
+                        Text("只移除登记。暂时断开的工作区也会被清理。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(recentWorkspaces, id: \.self) { url in
+                        let available = workspace.isAvailable(url)
+                        HStack(spacing: 16) {
+                            WorkspaceRow(url: url, status: available ? nil : "不可访问")
+                            Spacer(minLength: 0)
+                            Button("切换") { Task { await workspace.switchTo(url) } }
+                                .disabled(!available)
+                                .accessibilityLabel("切换到工作区 \(url.lastPathComponent)")
+                            Button("移除登记") { Task { await workspace.removeRegistration(url) } }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("移除工作区登记 \(url.lastPathComponent)")
                         }
                     }
                     WorkspaceAction(title: "选择其他目录") {
@@ -180,7 +194,6 @@ struct WorkspaceSettingsPane: View {
                     .disabled(isWorking || !(workspace.currentDirectory.map(workspace.isAvailable) ?? false))
                 }
 
-                WorkspaceFeedback(workspace: workspace)
                 if workspace.operation == .migrating {
                     Button("取消迁移") { workspace.cancelMigration() }
                         .keyboardShortcut(.cancelAction)

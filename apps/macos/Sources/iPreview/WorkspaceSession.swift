@@ -3,7 +3,11 @@ import Foundation
 import Observation
 import iPreviewCore
 
-private struct WorkspaceRegistry: Codable, Sendable {
+private struct WorkspaceRegistry: Codable, Equatable, Sendable {
+    enum Removal: Sendable {
+        case directory(URL), unavailable
+    }
+
     var current: String?
     var directories: [String] = []
 
@@ -16,10 +20,7 @@ private struct WorkspaceRegistry: Codable, Sendable {
     }
 
     static func select(_ url: URL, in directory: URL) throws -> Self {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let lock = try WorkspaceLock(directory: directory, wait: true)
-        return try withExtendedLifetime(lock) {
-            var registry = try read(in: directory)
+        try update(in: directory) { registry in
             let path = url.path
             registry.directories.removeAll { $0 == path }
             try WorkspaceDirectory.requireSeparate(url, from: registry.directories.map {
@@ -27,7 +28,60 @@ private struct WorkspaceRegistry: Codable, Sendable {
             })
             registry.directories.insert(path, at: 0)
             registry.current = path
-            try JSONEncoder().encode(registry).write(to: file(in: directory), options: .atomic)
+        }
+    }
+
+    static func remove(_ selection: Removal, protecting current: URL, in directory: URL) throws -> (Self, Int) {
+        var count = 0
+        let registry = try update(in: directory) { registry in
+            let sameAsCurrent = match(current)
+            let shouldRemove: (URL) -> Bool
+            switch selection {
+            case .directory(let url): shouldRemove = match(url)
+            case .unavailable: shouldRemove = { !isAvailable($0) }
+            }
+            let removed = Set(registry.directories.filter { path in
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                return !sameAsCurrent(url) && shouldRemove(url)
+            })
+            count = registry.directories.count
+            registry.directories.removeAll { removed.contains($0) }
+            count -= registry.directories.count
+            if let last = registry.current, removed.contains(last) {
+                registry.current = registry.directories.first {
+                    sameAsCurrent(URL(fileURLWithPath: $0, isDirectory: true))
+                } ?? registry.directories.first
+            }
+        }
+        return (registry, count)
+    }
+
+    static func isAvailable(_ url: URL) -> Bool {
+        FileManager.default.isReadableFile(atPath: Catalog.catalogFile(in: url).path)
+            && FileManager.default.isWritableFile(atPath: url.path)
+    }
+
+    static func match(_ url: URL) -> (URL) -> Bool {
+        let path = WorkspaceDirectory.path(url)
+        let normalized = URL(fileURLWithPath: path, isDirectory: true)
+        let volume = try? normalized.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let ignoreCase = volume?.volumeSupportsCaseSensitiveNames == false
+        return { candidate in
+            let candidate = WorkspaceDirectory.path(candidate)
+            return ignoreCase ? path.lowercased() == candidate.lowercased() : path == candidate
+        }
+    }
+
+    private static func update(in directory: URL, _ edit: (inout Self) throws -> Void) throws -> Self {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lock = try WorkspaceLock(directory: directory, wait: true)
+        return try withExtendedLifetime(lock) {
+            let previous = try read(in: directory)
+            var registry = previous
+            try edit(&registry)
+            if registry != previous {
+                try JSONEncoder().encode(registry).write(to: file(in: directory), options: .atomic)
+            }
             return registry
         }
     }
@@ -39,12 +93,13 @@ private struct WorkspaceRegistry: Codable, Sendable {
 @Observable
 final class WorkspaceSession {
     enum Operation {
-        case opening, migrating
+        case opening, migrating, updatingRegistrations
 
         var message: String {
             switch self {
             case .opening: "正在打开工作区…"
             case .migrating: "正在复制并校验工作区…"
+            case .updatingRegistrations: "正在更新工作区登记…"
             }
         }
     }
@@ -68,6 +123,12 @@ final class WorkspaceSession {
     var recent: [URL] { registry.directories.map { URL(fileURLWithPath: $0, isDirectory: true) } }
     var currentDirectory: URL? { model?.dataDirectory }
     var isIsolated: Bool { isolatedDirectory != nil }
+
+    var inactiveRegistrations: [URL] {
+        guard let currentDirectory else { return recent }
+        let isCurrent = WorkspaceRegistry.match(currentDirectory)
+        return recent.filter { !isCurrent($0) }
+    }
 
     private func workspaceRoots() throws -> [URL] {
         guard !isIsolated else { return [] }
@@ -102,9 +163,28 @@ final class WorkspaceSession {
 
     func switchTo(_ url: URL) async { await open(url, mode: .existing) }
 
-    func isAvailable(_ url: URL) -> Bool {
-        FileManager.default.isReadableFile(atPath: Catalog.catalogFile(in: url).path)
-            && FileManager.default.isWritableFile(atPath: url.path)
+    func isAvailable(_ url: URL) -> Bool { WorkspaceRegistry.isAvailable(url) }
+
+    func removeRegistration(_ url: URL) async { await removeRegistrations(.directory(url)) }
+
+    func cleanUnavailableRegistrations() async { await removeRegistrations(.unavailable) }
+
+    private func removeRegistrations(_ selection: WorkspaceRegistry.Removal) async {
+        guard !isIsolated, operation == nil, migration == nil, let model, !model.isWorking else { return }
+        let current = model.dataDirectory
+        let directory = registryDirectory
+        await run(.updatingRegistrations) {
+            let (updated, count) = try await Task.detached(priority: .userInitiated) {
+                try WorkspaceRegistry.remove(selection, protecting: current, in: directory)
+            }.value
+            registry = updated
+            switch selection {
+            case .directory(let url):
+                notice = count > 0 ? "已移除「\(url.lastPathComponent)」的工作区登记。" : "没有可移除的登记。"
+            case .unavailable:
+                notice = count > 0 ? "已清理 \(count) 条当前不可访问的工作区登记。" : "没有需要清理的登记。"
+            }
+        }
     }
 
     private func open(_ url: URL, mode: WorkspaceDirectory.Opening) async {
