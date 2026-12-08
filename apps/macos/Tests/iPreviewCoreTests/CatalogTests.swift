@@ -58,6 +58,7 @@ struct CatalogChecks {
         try await checkSourceAlbumOrganization()
         try await checkOrderingAndBatchReferenceRemoval()
         try await checkAlbumOperationHistory()
+        try await checkAlbumHistoryAcrossWALClosure()
         try await checkAlbumDeletion()
         try await checkSourceDeletion()
         try await checkSourceMaintenance()
@@ -1591,6 +1592,81 @@ struct CatalogChecks {
         try await expectAsyncError(SourceUndoError.self) { _ = try await reopened.replayHistory(.undo) }
         let protected = try await reopened.snapshot()
         try verify(protected.albums.first { $0.id == recreated }?.mediaIDs == [])
+    }
+
+    static func checkAlbumHistoryAcrossWALClosure() async throws {
+        let fixtures = try Fixtures()
+        let directory = fixtures.databaseDirectory
+        let file = Catalog.catalogFile(in: directory)
+        let wal = file.path + "-wal"
+        let manager = FileManager.default
+        let second = fixtures.directory("Second")
+        let installation = fixtures.directory("iPreview.app")
+        func open(_ folder: URL) throws -> Catalog {
+            try WorkspaceDirectory.open(folder, mode: .isolated, workspaceRoots: [directory, second],
+                                        sourceRoots: [], installation: installation)
+        }
+        func verifyClosed() throws {
+            let held = try WorkspaceLock.isHeld(in: directory)
+            try verify(!held)
+            if manager.fileExists(atPath: wal) {
+                let attributes = try manager.attributesOfItem(atPath: wal)
+                try verify(attributes[.size] as? UInt64 == 0)
+            }
+        }
+        func suspend() async throws -> SuspendedWorkspaceHistory {
+            let catalog = try open(directory)
+            try fixtures.sql("PRAGMA journal_mode = WAL")
+            let first = try await catalog.createAlbum(named: "First")
+            try await catalog.rename(albumID: first, to: "Renamed")
+            _ = try await catalog.createAlbum(named: "Second")
+            _ = try await catalog.replayHistory(.undo)
+            let walAttributes = try manager.attributesOfItem(atPath: wal)
+            try verify((walAttributes[.size] as? UInt64 ?? 0) > 0)
+            return await catalog.suspendHistory()
+        }
+        func verifyReplay(_ history: SuspendedWorkspaceHistory) async throws {
+            let reopened = try open(directory)
+            await reopened.resumeHistory(history)
+            let before = try await reopened.snapshot()
+            try verify(before.albums.map(\.name) == ["Renamed"])
+            _ = try await reopened.replayHistory(.redo)
+            let redone = try await reopened.snapshot()
+            try verify(redone.albums.map(\.name) == ["Renamed", "Second"])
+            for expected in [["Renamed"], ["First"], []] {
+                _ = try await reopened.replayHistory(.undo)
+                let undone = try await reopened.snapshot()
+                try verify(undone.albums.map(\.name) == expected)
+            }
+        }
+        func verifyStale(_ history: SuspendedWorkspaceHistory, names: [String]) async throws {
+            let reopened = try open(directory)
+            await reopened.resumeHistory(history)
+            try await expectAsyncError(SourceUndoError.self) { try await reopened.replayHistory(.undo) }
+            try await expectAsyncError(SourceUndoError.self) { try await reopened.replayHistory(.redo) }
+            let protected = try await reopened.snapshot()
+            try verify(protected.albums.map(\.name) == names)
+        }
+
+        let unchanged = try await suspend()
+        try verifyClosed()
+        let separate = try open(second)
+        _ = try await separate.createAlbum(named: "Other workspace")
+        try await verifyReplay(unchanged)
+
+        let replaced = try await suspend()
+        try verifyClosed()
+        let duplicate = fixtures.directory("duplicate.sqlite3")
+        try manager.copyItem(at: file, to: duplicate)
+        try manager.moveItem(at: file, to: fixtures.directory("original.sqlite3"))
+        try manager.moveItem(at: duplicate, to: file)
+        try await verifyStale(replaced, names: ["Renamed"])
+
+        try fixtures.sql("DELETE FROM albums")
+        let modified = try await suspend()
+        try verifyClosed()
+        try fixtures.sql("INSERT INTO albums (name) VALUES ('External')")
+        try await verifyStale(modified, names: ["Renamed", "External"])
     }
 
     static func checkReclaimingRenameDestination() async throws {

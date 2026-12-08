@@ -143,14 +143,23 @@ public extension Catalog {
     }
 
     func suspendHistory() -> SuspendedWorkspaceHistory {
-        SuspendedWorkspaceHistory(operations: operationHistory, stamp: historyStamp(), dataVersion: try? scanVersion())
+        let stamp: WorkspaceHistoryStamp?
+        do {
+            try database.checkpointWAL()
+            stamp = historyStamp()
+        } catch {
+            // A blocked checkpoint cannot establish a stable database version for album receipts.
+            stamp = nil
+        }
+        return SuspendedWorkspaceHistory(operations: operationHistory, stamp: stamp, dataVersion: try? scanVersion())
     }
 
     func resumeHistory(_ suspended: SuspendedWorkspaceHistory) {
-        let newVersion = suspended.stamp != nil && suspended.stamp == historyStamp() ? try? scanVersion() : nil
+        let currentVersion = try? scanVersion()
+        let newVersion = suspended.stamp != nil && suspended.stamp == historyStamp() ? currentVersion : nil
         func rebind(_ entry: SourceOperationUndo) -> SourceOperationUndo {
             guard case .album(var receipt) = entry else { return entry }
-            receipt.dataVersion = receipt.dataVersion == suspended.dataVersion ? newVersion : nil
+            receipt.dataVersion = suspended.dataVersion != nil && receipt.dataVersion == suspended.dataVersion ? newVersion : nil
             return .album(receipt)
         }
         operationHistory = WorkspaceOperationHistory(undo: suspended.operations.undo.map(rebind),
@@ -168,6 +177,10 @@ extension Catalog {
         let file = Self.catalogFile(in: directory).path
         guard let catalog = SourceFileStamp(at: file), case .file = catalog,
               let wal = SourceFileStamp(at: file + "-wal") else { return nil }
+        // Closing or reopening SQLite may remove or recreate an empty WAL.
+        if case .file(_, _, 0, _, _, _, _) = wal {
+            return WorkspaceHistoryStamp(catalog: catalog, wal: .missing)
+        }
         return WorkspaceHistoryStamp(catalog: catalog, wal: wal)
     }
 

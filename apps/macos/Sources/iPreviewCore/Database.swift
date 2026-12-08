@@ -99,6 +99,10 @@ final class Database {
         }
     }
 
+    func checkpointWAL() throws {
+        try check(sqlite3_wal_checkpoint_v2(connection, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil))
+    }
+
     func backup(to destination: Database) throws {
         guard let backup = sqlite3_backup_init(destination.connection, "main", connection, "main") else {
             try destination.check(sqlite3_errcode(destination.connection))
