@@ -119,10 +119,18 @@ public sealed partial class MainWindow
     {
         var menu = (MenuFlyout)sender;
         menu.Items.Clear();
+        var create = new MenuFlyoutItem
+        {
+            Text = "新建合集…",
+            Icon = new FontIcon { Glyph = "\uE710" },
+            IsEnabled = !busy && catalog is not null
+        };
+        create.Click += CreateAlbum;
+        menu.Items.Add(create);
+        if (AlbumNavigation.Items.Count > 0)
+            menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var entry in AlbumNavigation.Items.OfType<Navigation>())
             menu.Items.Add(SidebarRailItem(entry, current.Album == entry.Album));
-        if (menu.Items.Count == 0)
-            menu.Items.Add(new MenuFlyoutItem { Text = "暂无合集", IsEnabled = false });
     }
 
     private MenuFlyoutItem SidebarRailItem(Navigation target, bool selected, string? label = null)

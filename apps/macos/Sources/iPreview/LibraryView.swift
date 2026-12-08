@@ -756,7 +756,12 @@ struct LibraryView: View {
             })
             return rows
         case .albums:
-            return model.snapshot.albums.map { album in
+            let create = LibrarySidebarFlyout.Row(id: "create-album", title: "新建合集…", symbol: "plus",
+                                                  enabled: !model.isWorking) {
+                dismissRailFlyout()
+                creatingAlbum = true
+            }
+            return [create] + model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {

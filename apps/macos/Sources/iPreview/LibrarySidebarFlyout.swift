@@ -48,21 +48,14 @@ struct LibrarySidebarFlyout: View {
                 Text(kind.title).font(.headline)
                     .padding(.horizontal, 8)
                     .accessibilityAddTraits(.isHeader)
-                if rows.isEmpty {
-                    Text("暂无合集")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                } else {
-                    ScrollViewReader { reader in
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(rows) { row in rowView(row) }
-                            }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(rows) { row in rowView(row) }
                         }
-                        .onChange(of: focusedRow) { _, current in
-                            if let current { reader.scrollTo(current) }
-                        }
+                    }
+                    .onChange(of: focusedRow) { _, current in
+                        if let current { reader.scrollTo(current) }
                     }
                 }
             }
