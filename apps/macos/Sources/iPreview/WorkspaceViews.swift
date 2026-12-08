@@ -41,6 +41,7 @@ private struct WorkspaceChooser: View {
                 HStack(spacing: 0) {
                     history.frame(width: 232)
                     Divider()
+                        .ignoresSafeArea(.container, edges: .top)
                     actions
                 }
             } else {
