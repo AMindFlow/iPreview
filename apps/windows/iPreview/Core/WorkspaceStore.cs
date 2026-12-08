@@ -24,6 +24,8 @@ internal sealed class WorkspaceSession(string path, Catalog catalog, WorkspaceLe
 
 internal enum WorkspaceMigrationStage { Copying, Verifying, Activating }
 
+internal enum WorkspaceRegistrationBlock { None, Promoted, InUse }
+
 internal sealed class WorkspaceStore(string defaultPath, string registryDirectory, string installationDirectory)
 {
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
@@ -80,29 +82,49 @@ internal sealed class WorkspaceStore(string defaultPath, string registryDirector
         });
     }
 
-    internal (WorkspaceState State, int Count) RemoveRegistration(string path, string? currentPath) =>
-        RemoveRegistrations(currentPath, item => SamePath(item, path));
+    internal (WorkspaceState State, int Count, WorkspaceRegistrationBlock Block) RemoveRegistration(
+        string path, string? currentPath, string? expectedLast) =>
+        RemoveRegistrations(currentPath, path, expectedLast);
 
-    internal (WorkspaceState State, int Count) CleanUnavailableRegistrations(string? currentPath) =>
-        RemoveRegistrations(currentPath, path => !IsAvailable(path));
+    internal (WorkspaceState State, int Count, WorkspaceRegistrationBlock Block) CleanUnavailableRegistrations(string? currentPath) =>
+        RemoveRegistrations(currentPath, null, null);
 
-    private (WorkspaceState State, int Count) RemoveRegistrations(string? currentPath, Func<string, bool> shouldRemove)
+    private (WorkspaceState State, int Count, WorkspaceRegistrationBlock Block) RemoveRegistrations(
+        string? currentPath, string? target, string? expectedLast)
     {
         var removed = 0;
+        var block = WorkspaceRegistrationBlock.None;
         var updated = UpdateRegistry(state =>
         {
             bool IsCurrent(string path) => currentPath is not null && SamePath(path, currentPath);
-            var recent = state.Recent.Where(path => IsCurrent(path) || !shouldRemove(path)).ToArray();
+            var last = state.Last;
+            if (target is not null && last is not null && SamePath(target, last) && !IsCurrent(target) &&
+                (expectedLast is null || !SamePath(last, expectedLast)))
+            {
+                block = WorkspaceRegistrationBlock.Promoted;
+                return state;
+            }
+
+            var recent = state.Recent.Where(Keep).ToArray();
             removed = state.Recent.Length - recent.Length;
             if (removed == 0)
                 return state;
 
-            var last = state.Last;
             if (last is not null && !recent.Contains(last, Paths))
                 last = recent.FirstOrDefault(IsCurrent) ?? recent.FirstOrDefault();
             return new WorkspaceState(last, recent);
+
+            bool Keep(string path)
+            {
+                if (IsCurrent(path) || (target is null ? IsAvailable(path) : !SamePath(path, target)))
+                    return true;
+                if (!WorkspaceLease.IsHeld(path))
+                    return false;
+                block = WorkspaceRegistrationBlock.InUse;
+                return true;
+            }
         });
-        return (updated, removed);
+        return (updated, removed, block);
     }
 
     private WorkspaceState UpdateRegistry(Func<WorkspaceState, WorkspaceState> change)
@@ -363,6 +385,26 @@ internal sealed class WorkspaceLease(SafeFileHandle directory, FileStream file) 
 {
     internal const string LockName = ".ipreview-workspace.lock";
 
+    internal static bool IsHeld(string directory)
+    {
+        var path = Path.Combine(directory, LockName);
+        try
+        {
+            if (!WorkspaceStore.OrdinaryEntry(path, directory: false))
+                return false;
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return false;
+        }
+        catch (IOException error) when (IsSharingViolation(error))
+        {
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     internal static WorkspaceLease Acquire(string path)
     {
         var directory = SourceRename.PinLocalDirectory(path);
@@ -384,7 +426,7 @@ internal sealed class WorkspaceLease(SafeFileHandle directory, FileStream file) 
                     throw;
                 }
             }
-            catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
+            catch (IOException error) when (IsSharingViolation(error))
             {
                 throw new IOException("此工作区正在另一个 iPreview 窗口使用。", error);
             }
@@ -395,6 +437,8 @@ internal sealed class WorkspaceLease(SafeFileHandle directory, FileStream file) 
             throw;
         }
     }
+
+    private static bool IsSharingViolation(IOException error) => (error.HResult & 0xffff) is 32 or 33;
 
     public void Dispose()
     {

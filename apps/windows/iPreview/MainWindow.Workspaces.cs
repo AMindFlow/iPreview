@@ -271,8 +271,8 @@ public sealed partial class MainWindow
         var cancel = new Button { Content = "取消迁移", Visibility = Visibility.Collapsed };
         CancellationTokenSource? cancellation = null;
         cancel.Click += (_, _) => cancellation?.Cancel();
-        body.Children.Add(controls);
         body.Children.Add(status);
+        body.Children.Add(controls);
         body.Children.Add(progress);
         body.Children.Add(cancel);
         body.KeyDown += (_, args) =>
@@ -303,22 +303,26 @@ public sealed partial class MainWindow
             clean.Content = "清理失效登记";
             clean.Click += async (_, _) => await RemoveRegistrations(clean);
             Button focusAfterRemoval = clean;
+            WorkspaceState? displayed;
             string[] recent;
             try
             {
-                recent = (updated ?? store.Read()).Recent
+                displayed = updated ?? store.Read();
+                recent = displayed.Recent
                     .Where(path => !WorkspaceStore.SamePath(path, current.Path)).ToArray();
             }
             catch (Exception error) when (WorkspaceFailure(error))
             {
+                displayed = null;
                 recent = [];
-                clean.IsEnabled = false;
                 SetWorkspaceFeedback(status, "无法读取工作区记录", error.Message, InfoBarSeverity.Error);
             }
+            clean.IsEnabled = recent.Length > 0;
             details.Children.Add(WorkspaceAction(null, WorkspaceHeading("已有工作区"), clean));
             details.Children.Add(WorkspaceSecondary("只移除登记。暂时断开的工作区也会被清理。"));
-            if (recent.Length == 0 && clean.IsEnabled)
+            if (recent.Length == 0 && displayed is not null)
                 details.Children.Add(WorkspaceSecondary("暂无其他工作区"));
+            var expectedLast = displayed?.Last;
             for (var index = 0; index < recent.Length; index++)
             {
                 var path = recent[index];
@@ -332,7 +336,7 @@ public sealed partial class MainWindow
                 remove.Content = "移除登记";
                 AutomationProperties.SetName(remove, $"移除工作区登记 {name}");
                 AutomationProperties.SetHelpText(remove, path);
-                remove.Click += async (_, _) => await RemoveRegistrations(remove, path, position);
+                remove.Click += async (_, _) => await RemoveRegistrations(remove, path, expectedLast, position);
                 var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 actions.Children.Add(change);
                 actions.Children.Add(remove);
@@ -350,10 +354,10 @@ public sealed partial class MainWindow
             var move = new Button { Content = "迁移工作区…", IsEnabled = activeAvailable };
             move.Click += async (_, _) => await SelectFolder(move, migrate: true);
             details.Children.Add(WorkspaceAction(null, WorkspaceSecondary("将工作区数据复制到空文件夹，校验后切换。原工作区保留，媒体源文件保持原位置。"), move));
-            return focusAfterRemoval;
+            return recent.Length == 0 ? choose : focusAfterRemoval;
         }
 
-        async Task RemoveRegistrations(Button trigger, string? path = null, int? position = null)
+        async Task RemoveRegistrations(Button trigger, string? path = null, string? expectedLast = null, int? position = null)
         {
             if (workspaceChangePending)
                 return;
@@ -364,14 +368,27 @@ public sealed partial class MainWindow
             controls.IsEnabled = categories.IsEnabled = false;
             try
             {
-                var (updated, count) = await Task.Run(() => path is null
+                var (updated, count, block) = await Task.Run(() => path is null
                     ? store.CleanUnavailableRegistrations(current)
-                    : store.RemoveRegistration(path, current));
+                    : store.RemoveRegistration(path, current, expectedLast));
                 focus = Render(updated, position);
                 var title = path is null ? "清理失效登记" : "移除工作区登记";
-                var message = path is null
-                    ? count == 0 ? "暂无失效登记。" : $"已清理 {count} 条失效登记。"
-                    : count == 0 ? "此登记已不存在。" : $"已移除「{MediaFiles.FolderName(path)}」的登记。";
+                string message;
+                if (path is null)
+                {
+                    message = count == 0 ? "暂无可清理的失效登记。" : $"已清理 {count} 条失效登记。";
+                    if (block == WorkspaceRegistrationBlock.InUse)
+                        message += "已保留另一实例正在使用的工作区登记。";
+                }
+                else
+                {
+                    message = block switch
+                    {
+                        WorkspaceRegistrationBlock.Promoted => "此工作区刚在另一实例打开，已刷新登记。",
+                        WorkspaceRegistrationBlock.InUse => "此工作区正在另一实例使用，登记已保留。",
+                        _ => count == 0 ? "此登记已不存在。" : $"已移除「{MediaFiles.FolderName(path)}」的登记。"
+                    };
+                }
                 SetWorkspaceFeedback(status, title, message,
                     count > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational);
             }

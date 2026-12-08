@@ -142,13 +142,13 @@ internal static class WorkspaceChecks
         var original = File.ReadAllBytes(catalogPath);
         var backup = Path.Combine(single, "retained.json");
         File.WriteAllText(backup, "backup");
-        var explicitRemoval = other.RemoveRegistration(single.ToUpperInvariant() + Path.DirectorySeparatorChar, current);
+        var explicitRemoval = other.RemoveRegistration(single.ToUpperInvariant() + Path.DirectorySeparatorChar, current, existing.Last);
         Require(explicitRemoval.Count == 1 && explicitRemoval.State.Last == newest &&
                 explicitRemoval.State.Recent.SequenceEqual([newest, blocked, recovered, stale, current, older]) &&
                 File.ReadAllBytes(catalogPath).SequenceEqual(original) && File.ReadAllText(backup) == "backup",
             "single removal preserves MRU order, concurrent registration, the original catalog and its backup");
-        Require(other.RemoveRegistration(single, current).Count == 0 &&
-                other.RemoveRegistration(current.ToUpperInvariant() + Path.DirectorySeparatorChar, current).Count == 0,
+        Require(other.RemoveRegistration(single, current, newest).Count == 0 &&
+                other.RemoveRegistration(current.ToUpperInvariant() + Path.DirectorySeparatorChar, current, newest).Count == 0,
             "repeated removal is idempotent and comparison protects an unavailable current workspace");
 
         var blockedDatabase = Catalog.GetCatalogPath(blocked);
@@ -164,10 +164,10 @@ internal static class WorkspaceChecks
         Require(other.CleanUnavailableRegistrations(current).Count == 0 &&
                 store.Read().Recent.SequenceEqual([newest, recovered, current, older]),
             "cleanup persists without changing the order of survivors");
-        var removedLast = other.RemoveRegistration(newest, current);
+        var removedLast = other.RemoveRegistration(newest, current, newest);
         Require(removedLast.State.Last == current && removedLast.State.Recent.SequenceEqual([recovered, current, older]),
             "removing persisted Last prefers the current registration without reordering");
-        var removedCurrentWithoutSession = other.RemoveRegistration(current, currentPath: null);
+        var removedCurrentWithoutSession = other.RemoveRegistration(current, currentPath: null, expectedLast: current);
         Require(removedCurrentWithoutSession.State.Last == recovered &&
                 removedCurrentWithoutSession.State.Recent.SequenceEqual([recovered, older]),
             "removing Last without an active session falls back to the first remaining registration");
@@ -177,6 +177,25 @@ internal static class WorkspaceChecks
         Require(store.Read().Recent.SequenceEqual([single, recovered, older]) &&
                 reopened.Catalog.Read().Albums.Single().Name == "保留数据库",
             "opening a removed workspace restores its original data and registration");
+
+        var lastAtRender = store.Read().Last;
+        other.Remember(recovered);
+        var blockedRemoval = store.RemoveRegistration(recovered, single, lastAtRender);
+        Require(blockedRemoval.Block == WorkspaceRegistrationBlock.Promoted && blockedRemoval.Count == 0 &&
+                store.Read().Last == recovered && blockedRemoval.State.Recent.SequenceEqual([recovered, single, older]),
+            "a stale row cannot remove a workspace just promoted to Last by another instance");
+        using (var held = other.Open(recovered, allowCreation: false))
+        {
+            other.Remember(older);
+            var heldRemoval = store.RemoveRegistration(recovered, single, blockedRemoval.State.Last);
+            Require(heldRemoval.Block == WorkspaceRegistrationBlock.InUse && heldRemoval.Count == 0 &&
+                    heldRemoval.State.Last == older && heldRemoval.State.Recent.SequenceEqual([older, recovered, single]),
+                "another instance's held workspace stays registered even when Last moves to a third workspace");
+        }
+        var refreshedRemoval = store.RemoveRegistration(recovered, single, expectedLast: older);
+        Require(refreshedRemoval.Block == WorkspaceRegistrationBlock.None && refreshedRemoval.Count == 1 &&
+                refreshedRemoval.State.Last == older && refreshedRemoval.State.Recent.SequenceEqual([older, single]),
+            "a previously held workspace can be removed after its lease is released");
     }
 
     private static void Require(bool condition, string message)
