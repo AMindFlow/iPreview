@@ -3,7 +3,7 @@
 - [项目概览](project/overview.md)记录平台和技术栈，[当前状态](project/current-state.md)记录最新交付与验证边界。
 - [完整需求](project/requirements.md)含[原始需求快照](project/requirements-original.md)的逐项映射；[一期验收登记册](project/releases/0.1.0.md)登记已完成及后续细化，[未完成清单](project/backlog.md)独立保留未完成目标。
 - [路线图](project/roadmap.md)记录分期和依赖，[一期分工与 DAG](project/phase-1-collaboration.md)和[二期分工与 DAG](project/phase-2-collaboration.md)记录各期的实际合流和验收。
-- [0.4.1 范围与验收](project/releases/0.4.1.md)记录本期范围、工作包与候选验收。
+- [0.4.2 范围与验收](project/releases/0.4.2.md)记录本期工作包、已核验结果和待补证项。[0.4.1 范围与验收](project/releases/0.4.1.md)保留前一版本的记录。
 - [0.4.0 范围与验收](project/releases/0.4.0.md)记录本期交付范围、工作包依赖和双端验收状态。
 - [0.3.1 范围与验收](project/releases/0.3.1.md)记录本轮修复、交互规则和人工核验项。
 - [0.3.0 发布与验收](project/releases/0.3.0.md)记录本期范围、分工及验收条件。
