@@ -32,7 +32,7 @@ iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流�
 | ORIG-16 | 漫画左右双页、即时调整首页单双页、仿真翻页 | 0.4.0 提供独立图片预览的双页翻书、首页配对与退出选中。见 [PRE-003](../specs/official/preview.md#pre-003-漫画双页翻页)。 |
 | ORIG-17 | 视频作品以影碟和图册展示、选择进入、Esc 逐层退出 | 双端用玻璃录像带与层叠图册展示专辑，优先使用本地官方样张作为影碟盒封面，缺少可用样张时从主视频取帧。按 Space 进入双区，Tab 在播放和翻图间切换。详见 [PRE-004](../specs/official/preview.md#pre-004-视频作品的沉浸模式)。双区入口已从原文 Enter 调整为 Space，Enter 用于真实重命名或视频预览锁定。 |
 | ORIG-18 | 音频封面与 CD 机模拟，其他由代理设计 | 0.4.0 提供专辑与音轨封面、拟真唱片机、滚动歌词、播放列表和后台播放。见 [PRE-005](../specs/official/preview.md#pre-005-音频专辑封面与-cd-机)。 |
-| ORIG-19 | 多工作区，分别保存文件夹与专辑管理数据 | 0.4.0 的 [LIB-005](../specs/official/library.md#lib-005-旧库迁移备份与恢复)支持默认资料库备份与恢复。0.4.2 候选提供 [LIB-004 多工作区](../specs/official/library.md#lib-004-多工作区)及迁移。 |
+| ORIG-19 | 多工作区，分别保存文件夹与专辑管理数据 | 0.4.0 的 [LIB-005](../specs/official/library.md#lib-005-旧库迁移备份与恢复)支持默认资料库备份与恢复。0.4.2 候选提供 [LIB-004 多工作区](../specs/official/library.md#lib-004-多工作区)、迁移和失效登记清理。 |
 | ORIG-20 | 跨 macOS／Windows 原生可用并实机测试 | 实机证据按 [0.1.0](releases/0.1.0.md)、[0.2.0](releases/0.2.0.md)、[0.3.0](releases/0.3.0.md)、[0.3.1](releases/0.3.1.md) 和 [0.4.0](releases/0.4.0.md#验收状态)登记。构建包含 macOS 15 启动 CI。 |
 | ORIG-21 | 视觉依次参考液态玻璃、Stitch、本地前端参考 | 两端原生界面及主题选择见 [UI-001–007](../specs/official/appearance.md)。macOS 26+ 采用原生玻璃，macOS 15 使用系统材质。Windows 使用原生窗框和材质。 |
 | ORIG-22 | 美术先用 agy，Hydrogen High／Flex，低速再 Standard | 持续设计约束，见下文；不把全部实现交给 agy。 |
