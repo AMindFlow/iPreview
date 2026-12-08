@@ -50,7 +50,62 @@ internal sealed class WorkspaceStore(string defaultPath, string registryDirector
 
     internal bool HasDefaultCatalog() => OrdinaryEntry(Catalog.GetCatalogPath(DefaultPath), directory: false);
 
+    internal static bool IsAvailable(string path)
+    {
+        try
+        {
+            path = Normalize(path);
+            using var directory = SourceRename.PinLocalDirectory(path);
+            var file = Catalog.GetCatalogPath(path);
+            if (!OrdinaryEntry(file, directory: false))
+                return false;
+            using var catalog = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool SamePath(string first, string second) => Paths.Equals(Normalize(first), Normalize(second));
+
     internal void Remember(string path)
+    {
+        var normalized = Normalize(path);
+        UpdateRegistry(state =>
+        {
+            ValidateDestination(normalized, null, state);
+            return new WorkspaceState(normalized, [normalized, .. state.Recent.Where(item => !SamePath(item, normalized))]);
+        });
+    }
+
+    internal (WorkspaceState State, int Count) RemoveRegistration(string path, string? currentPath) =>
+        RemoveRegistrations(currentPath, item => SamePath(item, path));
+
+    internal (WorkspaceState State, int Count) CleanUnavailableRegistrations(string? currentPath) =>
+        RemoveRegistrations(currentPath, path => !IsAvailable(path));
+
+    private (WorkspaceState State, int Count) RemoveRegistrations(string? currentPath, Func<string, bool> shouldRemove)
+    {
+        var removed = 0;
+        var updated = UpdateRegistry(state =>
+        {
+            bool IsCurrent(string path) => currentPath is not null && SamePath(path, currentPath);
+            var recent = state.Recent.Where(path => IsCurrent(path) || !shouldRemove(path)).ToArray();
+            removed = state.Recent.Length - recent.Length;
+            if (removed == 0)
+                return state;
+
+            var last = state.Last;
+            if (last is not null && !recent.Contains(last, Paths))
+                last = recent.FirstOrDefault(IsCurrent) ?? recent.FirstOrDefault();
+            return new WorkspaceState(last, recent);
+        });
+        return (updated, removed);
+    }
+
+    private WorkspaceState UpdateRegistry(Func<WorkspaceState, WorkspaceState> change)
     {
         var mutexKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(registryPath.ToUpperInvariant())));
         using var mutex = new Mutex(false, $"Global\\iPreview-workspaces-{mutexKey}");
@@ -62,11 +117,14 @@ internal sealed class WorkspaceStore(string defaultPath, string registryDirector
         try
         {
             var state = Read();
-            ValidateDestination(path, null, state);
-            string[] recent = [path, .. state.Recent.Where(item => !Paths.Equals(item, path))];
-            Directory.CreateDirectory(registryPath);
-            PortableLibrary.WriteAtomic(Path.Combine(registryPath, "workspaces.json"),
-                JsonSerializer.SerializeToUtf8Bytes(new WorkspaceState(path, recent)));
+            var updated = change(state);
+            if (!ReferenceEquals(updated, state))
+            {
+                Directory.CreateDirectory(registryPath);
+                PortableLibrary.WriteAtomic(Path.Combine(registryPath, "workspaces.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(updated));
+            }
+            return updated;
         }
         finally
         {

@@ -98,6 +98,85 @@ internal static class WorkspaceChecks
         Require(first.Catalog.Read().Albums.Single().Name == "Before 0.4.2" &&
                 SHA256.HashData(File.ReadAllBytes(sourceFile)).SequenceEqual(original),
             "migration preserves the previous catalog and the source path and bytes");
+
+        CheckRegistrationRemoval(root);
+    }
+
+    private static void CheckRegistrationRemoval(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "workspace-registrations")).FullName;
+        var registry = Path.Combine(folder, "registry");
+        var defaultPath = Path.Combine(folder, "default");
+        var installation = Path.Combine(folder, "install");
+        var store = new WorkspaceStore(defaultPath, registry, installation);
+        var other = new WorkspaceStore(defaultPath, registry, installation);
+
+        string Register(string name)
+        {
+            var path = Path.Combine(folder, name);
+            using (var catalog = new Catalog(path))
+                catalog.CreateAlbum(name);
+            store.Remember(path);
+            return path;
+        }
+
+        var older = Register("older");
+        var single = Register("保留数据库");
+        var current = Register("current");
+        var stale = Register("stale");
+        var recovered = Register("recovered");
+        var blocked = Register("inaccessible");
+        var existing = other.Read();
+        Require(WorkspaceStore.IsAvailable(stale), "registration is available before a path is replaced");
+        Directory.Move(stale, stale + "-disconnected");
+        File.WriteAllText(stale, "replacement");
+        Directory.Move(recovered, recovered + "-disconnected");
+        Require(!WorkspaceStore.IsAvailable(recovered), "a disconnected directory is temporarily unavailable");
+        Directory.Move(recovered + "-disconnected", recovered);
+        Directory.Move(current, current + "-disconnected");
+
+        var newest = Register("newest");
+        Require(existing.Last == blocked && other.Read().Last == newest,
+            "another instance added a more recent workspace after the settings snapshot");
+        var catalogPath = Catalog.GetCatalogPath(single);
+        var original = File.ReadAllBytes(catalogPath);
+        var backup = Path.Combine(single, "retained.json");
+        File.WriteAllText(backup, "backup");
+        var explicitRemoval = other.RemoveRegistration(single.ToUpperInvariant() + Path.DirectorySeparatorChar, current);
+        Require(explicitRemoval.Count == 1 && explicitRemoval.State.Last == newest &&
+                explicitRemoval.State.Recent.SequenceEqual([newest, blocked, recovered, stale, current, older]) &&
+                File.ReadAllBytes(catalogPath).SequenceEqual(original) && File.ReadAllText(backup) == "backup",
+            "single removal preserves MRU order, concurrent registration, the original catalog and its backup");
+        Require(other.RemoveRegistration(single, current).Count == 0 &&
+                other.RemoveRegistration(current.ToUpperInvariant() + Path.DirectorySeparatorChar, current).Count == 0,
+            "repeated removal is idempotent and comparison protects an unavailable current workspace");
+
+        var blockedDatabase = Catalog.GetCatalogPath(blocked);
+        using (var inaccessible = new FileStream(blockedDatabase, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Require(!WorkspaceStore.IsAvailable(blocked), "an inaccessible catalog is marked unavailable");
+            var cleaned = other.CleanUnavailableRegistrations(current.ToUpperInvariant());
+            Require(cleaned.Count == 2 && cleaned.State.Last == newest &&
+                    cleaned.State.Recent.SequenceEqual([newest, recovered, current, older]) &&
+                    File.ReadAllText(stale) == "replacement" && File.Exists(Catalog.GetCatalogPath(stale + "-disconnected")),
+                "cleanup freshly checks accessibility and preserves the current, reconnected and concurrent records");
+        }
+        Require(other.CleanUnavailableRegistrations(current).Count == 0 &&
+                store.Read().Recent.SequenceEqual([newest, recovered, current, older]),
+            "cleanup persists without changing the order of survivors");
+        var removedLast = other.RemoveRegistration(newest, current);
+        Require(removedLast.State.Last == current && removedLast.State.Recent.SequenceEqual([recovered, current, older]),
+            "removing persisted Last prefers the current registration without reordering");
+        var removedCurrentWithoutSession = other.RemoveRegistration(current, currentPath: null);
+        Require(removedCurrentWithoutSession.State.Last == recovered &&
+                removedCurrentWithoutSession.State.Recent.SequenceEqual([recovered, older]),
+            "removing Last without an active session falls back to the first remaining registration");
+
+        using var reopened = store.Open(single, allowCreation: false);
+        store.Remember(reopened.Path);
+        Require(store.Read().Recent.SequenceEqual([single, recovered, older]) &&
+                reopened.Catalog.Read().Albums.Single().Name == "保留数据库",
+            "opening a removed workspace restores its original data and registration");
     }
 
     private static void Require(bool condition, string message)

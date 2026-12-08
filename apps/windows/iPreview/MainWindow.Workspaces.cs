@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
@@ -141,7 +142,7 @@ public sealed partial class MainWindow
         foreach (var path in state.Recent)
         {
             var item = new ListViewItem { Tag = path, Content = WorkspaceEntry(path,
-                WorkspaceAvailable(path) ? null : "不可访问") };
+                WorkspaceStore.IsAvailable(path) ? null : "不可访问") };
             recent.Items.Add(item);
         }
 
@@ -208,7 +209,7 @@ public sealed partial class MainWindow
 
         void UpdateRecentAction()
         {
-            open.IsEnabled = !picking && SelectedRecent() is { } path && WorkspaceAvailable(path);
+            open.IsEnabled = !picking && SelectedRecent() is { } path && WorkspaceStore.IsAvailable(path);
         }
 
         void Resize(object sender, SizeChangedEventArgs? args)
@@ -265,6 +266,7 @@ public sealed partial class MainWindow
             Content = details, IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch
         };
         var status = new InfoBar { IsClosable = false };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var cancel = new Button { Content = "取消迁移", Visibility = Visibility.Collapsed };
         CancellationTokenSource? cancellation = null;
@@ -283,7 +285,7 @@ public sealed partial class MainWindow
         Render();
         return body;
 
-        void Render()
+        Button Render(WorkspaceState? updated = null, int? removedIndex = null)
         {
             var store = workspaceStore!;
             var current = workspaceSession!;
@@ -291,31 +293,52 @@ public sealed partial class MainWindow
             details.Children.Add(WorkspaceHeading("当前工作区"));
             details.Children.Add(WorkspaceEntry(current.Path, null));
 
-            var activeAvailable = WorkspaceAvailable(current.Path);
+            var activeAvailable = WorkspaceStore.IsAvailable(current.Path);
             if (!activeAvailable)
                 details.Children.Add(new InfoBar { IsOpen = true, IsClosable = false,
                     Title = "当前工作区不可访问", Message = "请重新连接目录或切换到其他工作区。",
                     Severity = InfoBarSeverity.Warning });
 
-            details.Children.Add(WorkspaceHeading("已打开的工作区"));
+            var clean = WorkspaceXaml<Button>("Button Style=\"{StaticResource SubtleButtonStyle}\"");
+            clean.Content = "清理失效登记";
+            clean.Click += async (_, _) => await RemoveRegistrations(clean);
+            Button focusAfterRemoval = clean;
             string[] recent;
-            try { recent = store.Read().Recent; }
+            try
+            {
+                recent = (updated ?? store.Read()).Recent
+                    .Where(path => !WorkspaceStore.SamePath(path, current.Path)).ToArray();
+            }
             catch (Exception error) when (WorkspaceFailure(error))
             {
                 recent = [];
+                clean.IsEnabled = false;
                 SetWorkspaceFeedback(status, "无法读取工作区记录", error.Message, InfoBarSeverity.Error);
             }
-            foreach (var path in recent)
+            details.Children.Add(WorkspaceAction(null, WorkspaceHeading("已有工作区"), clean));
+            details.Children.Add(WorkspaceSecondary("只移除登记。暂时断开的工作区也会被清理。"));
+            if (recent.Length == 0 && clean.IsEnabled)
+                details.Children.Add(WorkspaceSecondary("暂无其他工作区"));
+            for (var index = 0; index < recent.Length; index++)
             {
-                var active = string.Equals(path, current.Path, StringComparison.OrdinalIgnoreCase);
-                var available = WorkspaceAvailable(path);
-                var change = new Button { Content = "切换", IsEnabled = !active && available };
-                AutomationProperties.SetName(change, $"切换到 {MediaFiles.FolderName(path)}");
+                var path = recent[index];
+                var position = index;
+                var name = MediaFiles.FolderName(path);
+                var available = WorkspaceStore.IsAvailable(path);
+                var change = new Button { Content = "切换", IsEnabled = available };
+                AutomationProperties.SetName(change, $"切换到工作区 {name}");
                 change.Click += async (_, _) => await Execute(change, path, migrate: false, allowCreation: false);
-                if (active || !available)
-                    details.Children.Add(WorkspaceEntry(path, active ? "当前" : "不可访问"));
-                else
-                    details.Children.Add(WorkspaceAction(null, WorkspaceEntry(path, null), change));
+                var remove = WorkspaceXaml<Button>("Button Style=\"{StaticResource SubtleButtonStyle}\"");
+                remove.Content = "移除登记";
+                AutomationProperties.SetName(remove, $"移除工作区登记 {name}");
+                AutomationProperties.SetHelpText(remove, path);
+                remove.Click += async (_, _) => await RemoveRegistrations(remove, path, position);
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                actions.Children.Add(change);
+                actions.Children.Add(remove);
+                details.Children.Add(WorkspaceAction(null, WorkspaceEntry(path, available ? null : "不可访问"), actions));
+                if (removedIndex is int target && index <= target)
+                    focusAfterRemoval = remove;
             }
 
             var choose = new Button { Content = "选择目录…" };
@@ -327,6 +350,43 @@ public sealed partial class MainWindow
             var move = new Button { Content = "迁移工作区…", IsEnabled = activeAvailable };
             move.Click += async (_, _) => await SelectFolder(move, migrate: true);
             details.Children.Add(WorkspaceAction(null, WorkspaceSecondary("将工作区数据复制到空文件夹，校验后切换。原工作区保留，媒体源文件保持原位置。"), move));
+            return focusAfterRemoval;
+        }
+
+        async Task RemoveRegistrations(Button trigger, string? path = null, int? position = null)
+        {
+            if (workspaceChangePending)
+                return;
+            var current = workspaceSession!.Path;
+            var store = workspaceStore!;
+            var focus = trigger;
+            workspaceChangePending = true;
+            controls.IsEnabled = categories.IsEnabled = false;
+            try
+            {
+                var (updated, count) = await Task.Run(() => path is null
+                    ? store.CleanUnavailableRegistrations(current)
+                    : store.RemoveRegistration(path, current));
+                focus = Render(updated, position);
+                var title = path is null ? "清理失效登记" : "移除工作区登记";
+                var message = path is null
+                    ? count == 0 ? "暂无失效登记。" : $"已清理 {count} 条失效登记。"
+                    : count == 0 ? "此登记已不存在。" : $"已移除「{MediaFiles.FolderName(path)}」的登记。";
+                SetWorkspaceFeedback(status, title, message,
+                    count > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational);
+            }
+            catch (Exception error) when (WorkspaceFailure(error))
+            {
+                SetWorkspaceFeedback(status, path is null ? "无法清理失效登记" : "无法移除工作区登记",
+                    error.Message, InfoBarSeverity.Error);
+            }
+            finally
+            {
+                workspaceChangePending = false;
+                controls.IsEnabled = categories.IsEnabled = true;
+                if (!focus.Focus(FocusState.Programmatic))
+                    categories.Focus(FocusState.Programmatic);
+            }
         }
 
         async Task SelectFolder(Button trigger, bool migrate)
@@ -442,9 +502,6 @@ public sealed partial class MainWindow
         return (await picker.PickSingleFolderAsync())?.Path;
     }
 
-    private static bool WorkspaceAvailable(string path) =>
-        MediaFiles.IsLocalRootAvailable(path) && File.Exists(Catalog.GetCatalogPath(path));
-
     private static bool WorkspaceFailure(Exception error) => LibraryBackupFailure(error);
 
     private static FrameworkElement WorkspaceEntry(string path, string? state)
@@ -456,7 +513,7 @@ public sealed partial class MainWindow
         return summary;
     }
 
-    private static Grid WorkspaceAction(string? title, FrameworkElement description, Button button)
+    private static Grid WorkspaceAction(string? title, FrameworkElement description, FrameworkElement action)
     {
         var row = new Grid { ColumnSpacing = 12, RowSpacing = 5, Padding = new Thickness(0, 5, 0, 5) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -468,15 +525,15 @@ public sealed partial class MainWindow
             copy.Children.Add(WorkspaceHeading(title));
         copy.Children.Add(description);
         row.Children.Add(copy);
-        row.Children.Add(button);
-        button.VerticalAlignment = VerticalAlignment.Center;
-        button.HorizontalAlignment = HorizontalAlignment.Right;
-        Grid.SetColumn(button, 1);
+        row.Children.Add(action);
+        action.VerticalAlignment = VerticalAlignment.Center;
+        action.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(action, 1);
         row.SizeChanged += (_, args) =>
         {
             var stacked = args.NewSize.Width < 300;
-            Grid.SetColumn(button, stacked ? 0 : 1);
-            Grid.SetRow(button, stacked ? 1 : 0);
+            Grid.SetColumn(action, stacked ? 0 : 1);
+            Grid.SetRow(action, stacked ? 1 : 0);
         };
         return row;
     }
