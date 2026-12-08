@@ -45,6 +45,7 @@ public sealed partial class MainWindow
             Path.Combine(localAppData, "iPreview.Workspaces"), AppContext.BaseDirectory);
         var state = WorkspaceState.Empty;
         string? errorMessage = null;
+        CatalogCompatibilityException? compatibilityFailure = null;
         try
         {
             state = workspaceStore.Read();
@@ -52,10 +53,9 @@ public sealed partial class MainWindow
             if (last is not null)
                 await ChangeWorkspace(last, allowCreation: false);
         }
-        catch (CatalogCompatibilityException error) when (state.Last is null)
+        catch (CatalogCompatibilityException error)
         {
-            await BeginCompatibilityRecovery(error);
-            errorMessage = error.Message;
+            compatibilityFailure = error;
         }
         catch (Exception error) when (WorkspaceFailure(error))
         {
@@ -63,7 +63,7 @@ public sealed partial class MainWindow
         }
 
         if (workspaceSession is null)
-            await ChooseStartupWorkspace(state, errorMessage);
+            await ChooseStartupWorkspace(state, errorMessage, compatibilityFailure);
         if (workspaceSession is not null && Database.CanRestorePortableLibrary &&
             PicosmicBackup.FindDefaultDatabase(localAppData) is { } oldLibrary)
             await ShowCompatibilityBackup(oldLibrary, "发现旧版 picosmic 资料库。", picosmic: true);
@@ -134,7 +134,8 @@ public sealed partial class MainWindow
         StartLibraryBackupUpdates();
     }
 
-    private async Task ChooseStartupWorkspace(WorkspaceState state, string? error)
+    private async Task ChooseStartupWorkspace(WorkspaceState state, string? error,
+        CatalogCompatibilityException? compatibilityFailure)
     {
         var store = workspaceStore!;
         var recent = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 168 };
@@ -156,7 +157,7 @@ public sealed partial class MainWindow
         recentPanel.Children.Add(open);
 
         var feedback = new InfoBar { IsClosable = false };
-        SetWorkspaceFeedback(feedback, "无法打开工作区", error, InfoBarSeverity.Warning);
+        AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var actions = new StackPanel { Spacing = 10, Padding = new Thickness(20, 16, 20, 16) };
         actions.Children.Add(WorkspaceSecondary("工作区保存 iPreview 的目录索引与记录。"));
@@ -188,6 +189,10 @@ public sealed partial class MainWindow
         dialog.Closing += (_, args) => args.Cancel = workspaceSession is null;
         dialog.Opened += (_, _) => useDefault.Focus(FocusState.Programmatic);
         var picking = false;
+        if (compatibilityFailure is not null)
+            OfferWorkspaceCompatibilityBackup(feedback, compatibilityFailure, SetChoosing);
+        else
+            SetWorkspaceFeedback(feedback, "无法打开工作区", error, InfoBarSeverity.Warning);
         recent.SelectionChanged += (_, _) => UpdateRecentAction();
         recent.KeyDown += (_, args) =>
         {
@@ -212,6 +217,15 @@ public sealed partial class MainWindow
             open.IsEnabled = !picking && SelectedRecent() is { } path && WorkspaceStore.IsAvailable(path);
         }
 
+        void SetChoosing(bool busy)
+        {
+            picking = busy;
+            recent.IsEnabled = useDefault.IsEnabled = choose.IsEnabled = !busy;
+            if (feedback.ActionButton is Control action)
+                action.IsEnabled = !busy;
+            UpdateRecentAction();
+        }
+
         void Resize(object sender, SizeChangedEventArgs? args)
         {
             var width = Math.Clamp(Root.ActualWidth - 72, 260, 680);
@@ -230,8 +244,8 @@ public sealed partial class MainWindow
         {
             if (picking)
                 return;
-            picking = true;
-            recent.IsEnabled = useDefault.IsEnabled = choose.IsEnabled = open.IsEnabled = false;
+            var focus = trigger;
+            SetChoosing(true);
             try
             {
                 path ??= await PickLocalFolderAsync();
@@ -241,18 +255,20 @@ public sealed partial class MainWindow
                 await ChangeWorkspace(path, allowCreation);
                 dialog.Hide();
             }
+            catch (CatalogCompatibilityException failure)
+            {
+                focus = OfferWorkspaceCompatibilityBackup(feedback, failure, SetChoosing);
+            }
             catch (Exception failure) when (WorkspaceFailure(failure))
             {
                 SetWorkspaceFeedback(feedback, "无法打开工作区", failure.Message, InfoBarSeverity.Error);
             }
             finally
             {
-                picking = false;
-                recent.IsEnabled = useDefault.IsEnabled = choose.IsEnabled = true;
-                UpdateRecentAction();
+                SetChoosing(false);
                 progress.Visibility = Visibility.Collapsed;
                 if (workspaceSession is null)
-                    trigger.Focus(FocusState.Programmatic);
+                    focus.Focus(FocusState.Programmatic);
             }
         }
     }
@@ -284,6 +300,13 @@ public sealed partial class MainWindow
         };
         Render();
         return body;
+
+        void SetSettingsBusy(bool busy)
+        {
+            controls.IsEnabled = categories.IsEnabled = !busy;
+            if (status.ActionButton is Control action)
+                action.IsEnabled = !busy;
+        }
 
         Button Render(WorkspaceState? updated = null, int? removedIndex = null)
         {
@@ -365,7 +388,7 @@ public sealed partial class MainWindow
             var store = workspaceStore!;
             var focus = trigger;
             workspaceChangePending = true;
-            controls.IsEnabled = categories.IsEnabled = false;
+            SetSettingsBusy(true);
             try
             {
                 var (updated, count, block) = await Task.Run(() => path is null
@@ -400,7 +423,7 @@ public sealed partial class MainWindow
             finally
             {
                 workspaceChangePending = false;
-                controls.IsEnabled = categories.IsEnabled = true;
+                SetSettingsBusy(false);
                 if (!focus.Focus(FocusState.Programmatic))
                     categories.Focus(FocusState.Programmatic);
             }
@@ -411,7 +434,7 @@ public sealed partial class MainWindow
             string? path;
             try
             {
-                controls.IsEnabled = categories.IsEnabled = false;
+                SetSettingsBusy(true);
                 path = await PickLocalFolderAsync();
             }
             catch (Exception error) when (WorkspaceFailure(error))
@@ -421,7 +444,7 @@ public sealed partial class MainWindow
             }
             finally
             {
-                controls.IsEnabled = categories.IsEnabled = true;
+                SetSettingsBusy(false);
                 trigger.Focus(FocusState.Programmatic);
             }
 
@@ -462,7 +485,8 @@ public sealed partial class MainWindow
         {
             if (!migrate && string.Equals(workspaceSession?.Path, path, StringComparison.OrdinalIgnoreCase))
                 return;
-            controls.IsEnabled = categories.IsEnabled = false;
+            var focus = trigger;
+            SetSettingsBusy(true);
             progress.Visibility = Visibility.Visible;
             cancellation = migrate ? new CancellationTokenSource() : null;
             cancel.IsEnabled = migrate;
@@ -496,6 +520,10 @@ public sealed partial class MainWindow
             {
                 SetWorkspaceFeedback(status, "已取消迁移", "当前工作区保持开启。", InfoBarSeverity.Informational);
             }
+            catch (CatalogCompatibilityException failure) when (!migrate)
+            {
+                focus = OfferWorkspaceCompatibilityBackup(status, failure, SetSettingsBusy);
+            }
             catch (Exception failure) when (WorkspaceFailure(failure))
             {
                 SetWorkspaceFeedback(status, migrate ? "无法迁移工作区" : "无法打开工作区",
@@ -506,8 +534,8 @@ public sealed partial class MainWindow
                 cancellation?.Dispose();
                 cancellation = null;
                 cancel.Visibility = progress.Visibility = Visibility.Collapsed;
-                controls.IsEnabled = categories.IsEnabled = true;
-                if (!trigger.Focus(FocusState.Programmatic))
+                SetSettingsBusy(false);
+                if (!focus.Focus(FocusState.Programmatic))
                     categories.Focus(FocusState.Programmatic);
             }
         }
@@ -593,11 +621,43 @@ public sealed partial class MainWindow
     private static T WorkspaceXaml<T>(string element) where T : DependencyObject =>
         (T)XamlReader.Load($"<{element} xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" />");
 
-    private static void SetWorkspaceFeedback(InfoBar bar, string title, string? message, InfoBarSeverity severity)
+    private Button OfferWorkspaceCompatibilityBackup(InfoBar bar, CatalogCompatibilityException failure,
+        Action<bool> setBusy)
+    {
+        var backup = new Button { Content = "备份旧库…" };
+        SetWorkspaceFeedback(bar, "旧资料库需要迁移",
+            $"{failure.Message}\n{failure.DatabasePath}\n{CompatibilityBackupInstructions}", InfoBarSeverity.Warning, backup);
+        backup.Click += async (_, _) =>
+        {
+            workspaceChangePending = true;
+            setBusy(true);
+            try
+            {
+                var destination = await PickAndSaveCompatibilityBackup(failure.DatabasePath);
+                if (destination is not null)
+                    SetWorkspaceFeedback(bar, "旧资料库快照已保全", destination, InfoBarSeverity.Success, backup);
+            }
+            catch (Exception error) when (WorkspaceFailure(error))
+            {
+                SetWorkspaceFeedback(bar, "无法保全旧资料库快照", error.Message, InfoBarSeverity.Error, backup);
+            }
+            finally
+            {
+                workspaceChangePending = false;
+                setBusy(false);
+                backup.Focus(FocusState.Programmatic);
+            }
+        };
+        return backup;
+    }
+
+    private static void SetWorkspaceFeedback(InfoBar bar, string title, string? message, InfoBarSeverity severity,
+        Button? action = null)
     {
         bar.Title = title;
         bar.Message = message ?? "";
         bar.Severity = severity;
+        bar.ActionButton = action;
         bar.IsOpen = message is not null;
     }
 }

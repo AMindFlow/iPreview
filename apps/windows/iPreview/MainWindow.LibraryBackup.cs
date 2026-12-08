@@ -430,6 +430,9 @@ public sealed partial class MainWindow
         }
     }
 
+    private const string CompatibilityBackupInstructions =
+        "若能打开旧库的原版应用支持导出 JSON，可在导出后使用空的 iPreview 资料库恢复。";
+
     private Task BeginCompatibilityRecovery(CatalogCompatibilityException failure)
     {
         var backup = new Button { Content = "备份旧库…" };
@@ -448,7 +451,7 @@ public sealed partial class MainWindow
         {
             Text = "可先保全 SQLite 快照。" +
                 (picosmic ? "请用旧版 picosmic 导出 JSON，再在空的 iPreview 资料库中恢复。"
-                    : "若能打开旧库的原版应用支持导出 JSON，可在导出后使用空的 iPreview 资料库恢复。"),
+                    : CompatibilityBackupInstructions),
             TextWrapping = TextWrapping.Wrap
         });
         var feedback = new InfoBar { IsClosable = false };
@@ -460,13 +463,9 @@ public sealed partial class MainWindow
         {
             try
             {
-                var picker = new Pickers.FolderPicker(AppWindow.Id);
-                var folder = await picker.PickSingleFolderAsync();
-                if (folder is null)
+                var destination = await PickAndSaveCompatibilityBackup(original);
+                if (destination is null)
                     continue;
-                var unique = Guid.NewGuid().ToString("N")[..8];
-                var destination = Path.Combine(folder.Path, $"iPreview-旧库快照-{DateTime.Now:yyyy-MM-dd-HHmmss}-{unique}.sqlite3");
-                await Task.Run(() => Catalog.SaveCompatibilityBackup(original, destination));
                 feedback.Title = "旧资料库快照已保全";
                 feedback.Message = destination;
                 feedback.Severity = InfoBarSeverity.Success;
@@ -479,6 +478,17 @@ public sealed partial class MainWindow
             }
             feedback.IsOpen = true;
         }
+    }
+
+    private async Task<string?> PickAndSaveCompatibilityBackup(string original)
+    {
+        var folder = await PickLocalFolderAsync();
+        if (folder is null)
+            return null;
+        var unique = Guid.NewGuid().ToString("N")[..8];
+        var destination = Path.Combine(folder, $"iPreview-旧库快照-{DateTime.Now:yyyy-MM-dd-HHmmss}-{unique}.sqlite3");
+        await Task.Run(() => Catalog.SaveCompatibilityBackup(original, destination));
+        return destination;
     }
 
     private static bool LibraryBackupFailure(Exception error) =>
