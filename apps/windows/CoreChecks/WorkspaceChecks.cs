@@ -99,8 +99,89 @@ internal static class WorkspaceChecks
                 SHA256.HashData(File.ReadAllBytes(sourceFile)).SequenceEqual(original),
             "migration preserves the previous catalog and the source path and bytes");
 
+        CheckWorkspaceSourceBoundaries(root);
         CheckRegistrationRemoval(root);
     }
+
+    private static void CheckWorkspaceSourceBoundaries(string root)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "workspace-source-boundaries")).FullName;
+        string MakeFolder(string name) => Directory.CreateDirectory(Path.Combine(folder, name)).FullName;
+
+        var defaultPath = MakeFolder("legacy-default");
+        var registry = Path.Combine(folder, "registry");
+        var installation = MakeFolder("installation");
+        var store = new WorkspaceStore(defaultPath, registry, installation);
+        var other = new WorkspaceStore(defaultPath, registry, installation);
+        var legacySource = MakeFolder("legacy-media");
+        using (var legacy = new Catalog(defaultPath))
+            legacy.Import(legacySource, Layout.Flat, []);
+
+        var currentPath = MakeFolder("active");
+        using var current = store.Open(currentPath, allowCreation: true);
+        current.Catalog.CreateAlbum("Active collection");
+        store.Remember(current.Path);
+
+        var inactivePath = MakeFolder("inactive");
+        var media = MakeFolder("other-media");
+        var sample = Path.Combine(media, "sample.jpg");
+        File.WriteAllBytes(sample, [7, 9, 2]);
+        using (var inactive = other.Open(inactivePath, allowCreation: true))
+        {
+            inactive.Catalog.Import(media, Layout.Flat, [new("sample.jpg", MediaKind.Image)]);
+            other.Remember(inactive.Path);
+        }
+
+        var unavailable = MakeFolder("offline");
+        using (var catalog = new Catalog(unavailable))
+            catalog.CreateAlbum("Offline collection");
+        other.Remember(unavailable);
+        var offline = unavailable + "-disconnected";
+        Directory.Move(unavailable, offline);
+
+        var incompatible = MakeFolder("incompatible");
+        using (var database = new Sqlite(Catalog.GetCatalogPath(incompatible)))
+            database.ExecuteScript("PRAGMA user_version = 1000;");
+        other.Remember(incompatible);
+        store.Remember(current.Path);
+
+        var stateBefore = File.ReadAllBytes(Path.Combine(registry, "workspaces.json"));
+        var inactiveBefore = SnapshotFiles(inactivePath);
+        var legacyBefore = SnapshotFiles(defaultPath);
+        var offlineBefore = SnapshotFiles(offline);
+        var incompatibleBefore = SnapshotFiles(incompatible);
+        var mediaBefore = SnapshotFiles(media);
+        foreach (var source in new[] { media, legacySource, incompatible })
+        {
+            var nested = Directory.CreateDirectory(Path.Combine(source, "empty")).FullName;
+            Reject<IOException>(() => store.Open(nested.ToUpperInvariant(), allowCreation: true, current).Dispose());
+            Reject<IOException>(() => store.Migrate(current, nested).Dispose());
+            Reject<IOException>(() => store.Remember(nested));
+            Require(!Directory.EnumerateFileSystemEntries(nested).Any(),
+                "blocked destinations remain empty, including workspace leases and migration staging");
+        }
+        Require(stateBefore.SequenceEqual(File.ReadAllBytes(Path.Combine(registry, "workspaces.json"))) &&
+                current.Catalog.Read().Albums.Single().Name == "Active collection",
+            "both rejected operations preserve the registry and the active workspace");
+
+        using var separate = store.Open(MakeFolder("separate"), allowCreation: true, current);
+        store.Remember(separate.Path);
+        using var migrated = store.Migrate(current, MakeFolder("migrated"));
+        store.Remember(migrated.Path);
+        Directory.Move(offline, unavailable);
+        Require(migrated.Catalog.Read().Albums.Single().Name == "Active collection" &&
+                inactiveBefore.SequenceEqual(SnapshotFiles(inactivePath)) &&
+                legacyBefore.SequenceEqual(SnapshotFiles(defaultPath)) &&
+                offlineBefore.SequenceEqual(SnapshotFiles(unavailable)) &&
+                incompatibleBefore.SequenceEqual(SnapshotFiles(incompatible)) &&
+                mediaBefore.SequenceEqual(SnapshotFiles(media)),
+            "unrelated destinations work and probing preserves inactive, legacy, unavailable and incompatible catalogs and media");
+    }
+
+    private static IEnumerable<(string Name, DateTime LastWrite, string Hash)> SnapshotFiles(string folder) =>
+        Directory.EnumerateFiles(folder).Order(StringComparer.Ordinal).Select(path => (
+            Path.GetFileName(path), File.GetLastWriteTimeUtc(path), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))))
+            .ToArray();
 
     private static void CheckRegistrationRemoval(string root)
     {

@@ -313,8 +313,29 @@ internal sealed class WorkspaceStore(string defaultPath, string registryDirector
             !Paths.Equals(path, DefaultPath) && CatalogOverlap(path, DefaultPath) ||
             state.Recent.Any(other => !Paths.Equals(path, other) && CatalogOverlap(path, other)) ||
             current is not null && (Paths.Equals(path, current.Path) || CatalogOverlap(path, current.Path) ||
-                                   current.Catalog.WorkspaceSourcePaths().Any(source => CatalogOverlap(path, source))))
+                                   current.Catalog.WorkspaceSourcePaths().Any(source => CatalogOverlap(path, source))) ||
+            state.Recent.Append(DefaultPath).Distinct(Paths)
+                .Where(other => !Paths.Equals(path, other) && !Paths.Equals(current?.Path, other))
+                .SelectMany(ReadRegisteredSourcePaths).Any(source => CatalogOverlap(path, source)))
             throw new IOException("所选目录与现有工作区、应用目录或媒体源重叠。");
+    }
+
+    private static IReadOnlyList<string> ReadRegisteredSourcePaths(string path)
+    {
+        try
+        {
+            using var directory = SourceRename.PinLocalDirectory(path);
+            var file = Catalog.GetCatalogPath(path);
+            if (!OrdinaryEntry(file, directory: false))
+                return [];
+            CheckCatalogEntries(file);
+            return Catalog.ReadWorkspaceSourcePaths(file);
+        }
+        // Unreadable catalogs still reserve their workspace directories. They cannot supply media roots.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Sqlite.Failure)
+        {
+            return [];
+        }
     }
 
     private static bool CatalogOverlap(string first, string second) =>
