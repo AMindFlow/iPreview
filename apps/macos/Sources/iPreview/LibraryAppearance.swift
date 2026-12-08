@@ -173,6 +173,64 @@ enum LibraryTitleBarLayout {
     static let buttonSize: CGFloat = 26
 }
 
+struct LibraryTitleBarClearance: ViewModifier {
+    @State private var overlap: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.top, overlap)
+            .background {
+                TitleBarOverlapView { inset in overlap = inset }
+                    .accessibilityHidden(true)
+            }
+    }
+
+    private struct TitleBarOverlapView: NSViewRepresentable {
+        let update: (CGFloat) -> Void
+
+        func makeNSView(context: Context) -> Probe { Probe() }
+
+        func updateNSView(_ view: Probe, context: Context) {
+            view.update = update
+            view.measure()
+        }
+
+        final class Probe: NSView {
+            var update: ((CGFloat) -> Void)?
+            private var contentLayoutObservation: NSKeyValueObservation?
+            private var lastOverlap: CGFloat = 0
+
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                contentLayoutObservation = window?.observe(\.contentLayoutRect) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.measure() }
+                }
+                measure()
+            }
+
+            override func layout() {
+                super.layout()
+                measure()
+            }
+
+            func measure() {
+                guard let window, !bounds.isEmpty else { return }
+                // The split view may already put its detail below the title bar.
+                // Reserve only the part that actually overlaps the native chrome.
+                let inset = max(0, convert(bounds, to: nil).maxY - window.contentLayoutRect.maxY)
+                guard inset != lastOverlap else { return }
+                lastOverlap = inset
+                Task { @MainActor [weak self] in
+                    guard let self, self.window === window, self.lastOverlap == inset else { return }
+                    self.update?(inset)
+                }
+            }
+        }
+    }
+}
+
 struct LibraryTitleBarControls<Controls: View>: NSViewRepresentable {
     let sidebarWidth: CGFloat?
     let controls: Controls

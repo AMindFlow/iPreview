@@ -326,6 +326,7 @@ struct LibraryView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(LibraryTitleBarClearance())
             }
             .accessibilityHidden(libraryOverlayShown)
             .disabled(videoWorkPreview != nil)
@@ -341,8 +342,8 @@ struct LibraryView: View {
         }
         .overlay(alignment: .topLeading) {
             sidebarLayers(scope)
+                .clipped()
         }
-        .clipped()
         .onChange(of: mayRevealSidebar) { _, enabled in
             if !enabled { showTemporarySidebar(false) }
         }
@@ -656,6 +657,10 @@ struct LibraryView: View {
     private func railFlyoutButton(_ kind: LibrarySidebarFlyoutKind, symbol: String, active: Bool) -> some View {
         let title = kind == .themes ? "主题：\(theme.title)" : kind.title
         return Button {
+            if isRailPointerClick, focusedRailIcon != nil {
+                focusedRailIcon = nil
+                focusBrowser()
+            }
             if kind == .themes && !NSEvent.modifierFlags.contains(.option) {
                 theme = theme.next
                 dismissRailFlyout()
@@ -666,7 +671,7 @@ struct LibraryView: View {
             compactSidebarIcon(title, symbol: symbol, active: active || railFlyout == kind)
         }
         .buttonStyle(LibraryIconButtonStyle())
-        .focusable()
+        .focusable(interactions: .activate)
         .focused($focusedRailIcon, equals: kind)
         .accessibilityLabel(title)
         .accessibilityValue(railFlyout == kind ? "已展开" : "")
@@ -709,6 +714,11 @@ struct LibraryView: View {
                 .transition(reduceMotion ? .identity : .asymmetric(
                     insertion: .offset(x: -4).combined(with: .opacity), removal: .opacity))
         }
+    }
+
+    private var isRailPointerClick: Bool {
+        let type = NSApp.currentEvent?.type
+        return type == .leftMouseDown || type == .leftMouseUp
     }
 
     private func railRows(_ kind: LibrarySidebarFlyoutKind) -> [LibrarySidebarFlyout.Row] {
@@ -758,8 +768,11 @@ struct LibraryView: View {
             return LibraryTheme.allCases.map { option in
                 LibrarySidebarFlyout.Row(id: option.rawValue, title: option.title,
                                           symbol: option.symbol, selected: theme == option) {
+                    let hasKeyboardFocus = railFlyoutFocused
+                    let clicked = isRailPointerClick
                     theme = option
-                    dismissRailFlyout(returnFocus: railFlyoutFocused)
+                    dismissRailFlyout(returnFocus: hasKeyboardFocus && !clicked)
+                    if hasKeyboardFocus && clicked { focusBrowser() }
                 }
             }
         }
