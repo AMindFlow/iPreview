@@ -876,7 +876,8 @@
                               ItemContainerStyle="{StaticResource LibraryCardStyle}" AutomationProperties.Name="创作者与专辑">
                         <GridView.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="230" ItemHeight="200" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="230" ItemHeight="200"
+                                                   BringIntoViewRequested="BringFolderCoverIntoView" />
                             </ItemsPanelTemplate>
                         </GridView.ItemsPanel>
                         <GridView.ItemTemplate>

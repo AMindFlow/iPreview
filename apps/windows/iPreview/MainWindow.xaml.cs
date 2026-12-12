@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
@@ -249,11 +250,12 @@ public sealed partial class MainWindow : Window
         {
             args.Handled = true;
             var index = Math.Max(0, SourceFolders.SelectedIndex);
-            var layout = new BrowseLayout(BrowseMode.Icons, GridColumns(SourceFolders));
+            var columns = GridColumns(SourceFolders);
+            var layout = new BrowseLayout(BrowseMode.Icons, columns);
             if (layout.NeighborOf(index, SourceFolders.Items.Count, toward) is int destination)
             {
                 SourceFolders.SelectedIndex = destination;
-                FocusBrowserItem(SourceFolders, SourceFolders.SelectedItem, FocusState.Keyboard);
+                RevealSourceFolderCover(destination, columns);
             }
             return;
         }
@@ -280,6 +282,56 @@ public sealed partial class MainWindow : Window
                 await RenameIndexedFolder(target);
         }
     }
+
+    private void RevealSourceFolderCover(int destination, int columns)
+    {
+        SourceFolders.UpdateLayout();
+        if (SourceFolders.ItemsPanelRoot is not ItemsWrapGrid panel)
+            return;
+
+        // A realized card gives the cover inset and row height even if the target row is virtualized.
+        var anchor = (SourceFolders.ContainerFromIndex(destination) as GridViewItem) ??
+            panel.Children.OfType<GridViewItem>().FirstOrDefault(item =>
+                SourceFolders.IndexFromContainer(item) >= 0 && FolderCover(item) is { ActualHeight: > 0 });
+        if (anchor is null || FolderCover(anchor) is not { ActualHeight: > 0 } cover)
+        {
+            FocusBrowserItem(SourceFolders, SourceFolders.SelectedItem, FocusState.Keyboard);
+            return;
+        }
+
+        ScrollContentPresenter? viewport = null;
+        for (var parent = VisualTreeHelper.GetParent(panel); parent is not null && parent != SourceFolders;
+             parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is ScrollContentPresenter presenter)
+                viewport = presenter;
+            if (parent is not ScrollViewer scroll || viewport is not { ViewportHeight: > 0 })
+                continue;
+
+            var anchorRow = SourceFolders.IndexFromContainer(anchor) / columns;
+            var top = cover.TransformToVisual(viewport).TransformPoint(default).Y
+                + (destination / columns - anchorRow) * panel.ItemHeight;
+            var bottom = top + cover.ActualHeight;
+            var shift = top < 0 ? top : Math.Max(0, bottom - viewport.ViewportHeight);
+            if (Math.Abs(shift) > 0.5)
+                scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + shift, 0, scroll.ScrollableHeight), null, true);
+            break;
+        }
+
+        SourceFolders.UpdateLayout();
+        if (SourceFolders.ContainerFromIndex(destination) is GridViewItem target)
+            target.Focus(FocusState.Keyboard);
+    }
+
+    private void BringFolderCoverIntoView(UIElement sender, BringIntoViewRequestedEventArgs args)
+    {
+        if (args.TargetElement is GridViewItem item && FolderCover(item) is { ActualHeight: > 0 } cover)
+            args.TargetRect = cover.TransformToVisual(item)
+                .TransformBounds(new Rect(0, 0, cover.ActualWidth, cover.ActualHeight));
+    }
+
+    private static FrameworkElement? FolderCover(GridViewItem item) =>
+        item.ContentTemplateRoot is Grid card ? card.Children.FirstOrDefault() as Border : null;
 
     private Source? VisibleSource => current.Source is long id ? sources[id] : null;
 

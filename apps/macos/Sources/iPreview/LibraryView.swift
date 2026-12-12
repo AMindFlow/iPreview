@@ -1411,7 +1411,7 @@ struct LibraryView: View {
                     } else if let destination = layout.neighbor(of: index, toward: press.key, count: folders.count) {
                         let folder = folders[destination].page
                         selectedFolder = folder
-                        reader.scrollTo(folder, anchor: .center)
+                        reader.scrollTo(FolderCoverScrollTarget(page: folder))
                     }
                     return .handled
                 }
@@ -1426,6 +1426,10 @@ struct LibraryView: View {
         }
     }
 
+    private struct FolderCoverScrollTarget: Hashable {
+        let page: LibraryPage
+    }
+
     private func folderCard(_ folder: LibraryFolder) -> some View {
         let isSelected = selectedFolder == folder.page
         return Button { navigate(folder.page) } label: {
@@ -1437,6 +1441,7 @@ struct LibraryView: View {
                         RoundedRectangle(cornerRadius: 12)
                             .strokeBorder(isSelected ? Color.ipreviewAccent : .clear, lineWidth: 2)
                     }
+                    .id(FolderCoverScrollTarget(page: folder.page))
                 Text(folder.name)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
