@@ -8,7 +8,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Foundation;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
@@ -321,13 +320,6 @@ public sealed partial class MainWindow : Window
         SourceFolders.UpdateLayout();
         if (SourceFolders.ContainerFromIndex(destination) is GridViewItem target)
             target.Focus(FocusState.Keyboard);
-    }
-
-    private void BringFolderCoverIntoView(UIElement sender, BringIntoViewRequestedEventArgs args)
-    {
-        if (args.TargetElement is GridViewItem item && FolderCover(item) is { ActualHeight: > 0 } cover)
-            args.TargetRect = cover.TransformToVisual(item)
-                .TransformBounds(new Rect(0, 0, cover.ActualWidth, cover.ActualHeight));
     }
 
     private static FrameworkElement? FolderCover(GridViewItem item) =>
