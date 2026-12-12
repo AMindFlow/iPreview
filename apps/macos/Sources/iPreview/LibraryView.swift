@@ -693,7 +693,8 @@ struct LibraryView: View {
     }
 
     private func railPanel(_ kind: LibrarySidebarFlyoutKind) -> some View {
-        let panel = LibrarySidebarFlyout(kind: kind, rows: railRows(kind), takesKeyboardFocus: railFlyoutFocused,
+        let panel = LibrarySidebarFlyout(kind: kind, action: railAddAction(kind), rows: railRows(kind),
+                                         takesKeyboardFocus: railFlyoutFocused,
                                          dismiss: { dismissRailFlyout(returnFocus: true) },
                                          hover: updateRailPanelHover)
         return GeometryReader { geometry in
@@ -750,18 +751,9 @@ struct LibraryView: View {
                     }
                 }
             }
-            rows.append(.init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder) {
-                dismissRailFlyout()
-                chooseFolder()
-            })
             return rows
         case .albums:
-            let create = LibrarySidebarFlyout.Row(id: "create-album", title: "新建合集…", symbol: "plus",
-                                                  enabled: !model.isWorking) {
-                dismissRailFlyout()
-                creatingAlbum = true
-            }
-            return [create] + model.snapshot.albums.map { album in
+            return model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
@@ -780,6 +772,23 @@ struct LibraryView: View {
                     if hasKeyboardFocus && clicked { focusBrowser() }
                 }
             }
+        }
+    }
+
+    private func railAddAction(_ kind: LibrarySidebarFlyoutKind) -> LibrarySidebarFlyout.Row? {
+        switch kind {
+        case .sources:
+            return .init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder) {
+                dismissRailFlyout()
+                chooseFolder()
+            }
+        case .albums:
+            return .init(id: "create-album", title: "新建合集…", symbol: "plus", enabled: !model.isWorking) {
+                dismissRailFlyout()
+                creatingAlbum = true
+            }
+        case .themes:
+            return nil
         }
     }
 

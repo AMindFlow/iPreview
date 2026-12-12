@@ -24,6 +24,7 @@ struct LibrarySidebarFlyout: View {
     }
 
     let kind: LibrarySidebarFlyoutKind
+    let action: Row?
     let rows: [Row]
     let takesKeyboardFocus: Bool
     let dismiss: () -> Void
@@ -35,7 +36,9 @@ struct LibrarySidebarFlyout: View {
     static let rowHeight: CGFloat = 30
 
     var naturalHeight: CGFloat {
-        max(64, 34 + CGFloat(rows.count) * Self.rowHeight + CGFloat(rows.filter { $0.section != nil }.count) * 24)
+        let actionHeight = action == nil ? 0 : Self.rowHeight + 4
+        return max(64, 34 + actionHeight + CGFloat(rows.count) * Self.rowHeight
+                   + CGFloat(rows.filter { $0.section != nil }.count) * 24)
     }
 
     var body: some View {
@@ -48,6 +51,7 @@ struct LibrarySidebarFlyout: View {
                 Text(kind.title).font(.headline)
                     .padding(.horizontal, 8)
                     .accessibilityAddTraits(.isHeader)
+                if let action { rowView(action) }
                 ScrollViewReader { reader in
                     ScrollView {
                         VStack(spacing: 0) {
@@ -55,7 +59,7 @@ struct LibrarySidebarFlyout: View {
                         }
                     }
                     .onChange(of: focusedRow) { _, current in
-                        if let current { reader.scrollTo(current) }
+                        if let current, current != action?.id { reader.scrollTo(current) }
                     }
                 }
             }
@@ -76,7 +80,7 @@ struct LibrarySidebarFlyout: View {
             if takesKeyboardFocus {
                 await Task.yield()
                 if !Task.isCancelled {
-                    focusedRow = rows.first { $0.enabled && $0.selected }?.id ?? rows.first(where: \.enabled)?.id
+                    focusedRow = rows.first { $0.enabled && $0.selected }?.id ?? selectableRows.first?.id
                 }
             }
         }
@@ -85,12 +89,16 @@ struct LibrarySidebarFlyout: View {
             return .handled
         }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-            let selectable = rows.filter(\.enabled)
+            let selectable = selectableRows
             guard !selectable.isEmpty else { return .ignored }
             let current = selectable.firstIndex { $0.id == focusedRow } ?? (press.key == .downArrow ? -1 : selectable.count)
             focusedRow = selectable[min(max(0, current + (press.key == .downArrow ? 1 : -1)), selectable.count - 1)].id
             return .handled
         }
+    }
+
+    private var selectableRows: [Row] {
+        ((action.map { [$0] } ?? []) + rows).filter(\.enabled)
     }
 
     @ViewBuilder
