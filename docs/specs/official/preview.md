@@ -50,6 +50,9 @@
 - **设计决定** Windows 在系统播放 MKV、WebM 和 AVI 时，对同一文件静音验证首帧。验证在首帧或离开预览时结束，验证播放器播放完毕且始终没有画面时触发回退。回退限当前已索引的本地文件，按容器选用应用目录中的分流插件。运行时忽略外部 VLC 配置和插件路径，关闭网络元数据访问与 Matroska 相邻文件预读。两端标准包包含可替换的 LibVLC 动态运行时、所需播放插件、许可和构建配置。对应源码随正式发布归档。[运行时与许可](../../../packaging/libvlc/NOTICE.md)
 - **来源** [格式扩展 #63](https://github.com/AMindFlow/iPreview/issues/63)，承接 [#1](https://github.com/AMindFlow/iPreview/issues/1) 常见视频格式需求。
 - **验收** 用同批 H.264/AAC MP4、MOV、MPEG-TS、Matroska、VP9/Opus WebM 及 MPEG-4 Part 2/MP3 AVI 验证导入、重扫、完整后缀精确查找和实际播放。用单声道音轨的 FFV1/FLAC Matroska 验证两端的 LibVLC 回退、画面、声音、暂停、定位、重播、声画同步及退出，并在双声道输出端点确认有声。检查损坏文件（含音轨可播但视频轨无法解码）、继续切换和离线安装。
+- **要求** MKV 多声道音轨通过包内 LibVLC 输出到双声道设备时，前中置声道应混入左右输出，保留背景声与左右声场。复验立体声及单声道音轨。
+- **来源** [MKV 人声音量 #128](https://github.com/AMindFlow/iPreview/issues/128)。
+- **验收** 对合成 AC-3 5.1 和 TrueHD 7.1 使用分声道可测信号，检查中置在两路输出、左右和环绕成分以及峰值。以用户提供的本地 MKV 在实际双声道端点复听。记录音轨、实测播放路径、切换及重播结果。
 
 ## PRE-007 Space 打开和关闭预览
 
