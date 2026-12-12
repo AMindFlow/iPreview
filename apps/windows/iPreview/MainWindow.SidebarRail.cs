@@ -88,10 +88,11 @@ public sealed partial class MainWindow
             .ToLookup(key => key.SourceId);
         foreach (var entry in SourceNavigation.Items.OfType<Navigation>().Where(row => row.Folder is null))
         {
-            var row = SidebarRailRow(entry.Label, current.Source == entry.Source ? "\uE73E" : entry.Glyph,
-                hasSubmenu: folders.Any());
             var folders = sourceAlbums[entry.Source!.Value];
-            if (!folders.Any())
+            var hasAlbums = folders.Any();
+            var row = SidebarRailRow(entry.Label, current.Source == entry.Source ? "\uE73E" : entry.Glyph,
+                hasSubmenu: hasAlbums);
+            if (!hasAlbums)
                 row.Click += (_, _) => SelectSidebarRailEntry(flyout, entry);
             else
             {
