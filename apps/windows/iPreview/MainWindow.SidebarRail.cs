@@ -81,67 +81,118 @@ public sealed partial class MainWindow
 
     private void PopulateSidebarRailSources(object sender, object args)
     {
-        var menu = (MenuFlyout)sender;
-        menu.Items.Clear();
+        var flyout = (Flyout)sender;
+        var rows = SidebarRailRows(flyout, "添加媒体源…", ChooseSource);
         var sourceAlbums = sourceAlbumKeys.Where(key => key.RelativePath.Length > 0)
             .OrderBy(key => key.RelativePath, MediaSearch.NaturalName)
             .ToLookup(key => key.SourceId);
         foreach (var entry in SourceNavigation.Items.OfType<Navigation>().Where(row => row.Folder is null))
         {
             var folders = sourceAlbums[entry.Source!.Value];
-            if (!folders.Any())
+            var hasAlbums = folders.Any();
+            var row = SidebarRailRow(entry.Label, current.Source == entry.Source ? "\uE73E" : entry.Glyph,
+                hasSubmenu: hasAlbums);
+            if (!hasAlbums)
+                row.Click += (_, _) => SelectSidebarRailEntry(flyout, entry);
+            else
             {
-                menu.Items.Add(SidebarRailItem(entry, current.Source == entry.Source));
-                continue;
+                var submenu = new MenuFlyout { Placement = FlyoutPlacementMode.RightEdgeAlignedTop };
+                submenu.Items.Add(SidebarRailSubmenuItem(flyout, entry, "打开媒体源", current.Source == entry.Source && current.Folder is null));
+                submenu.Items.Add(new MenuFlyoutSeparator());
+                foreach (var folder in folders)
+                {
+                    var name = sourceAlbumIndex.DisplayNames.GetValueOrDefault(folder) ?? SourceRename.SplitPath(folder.RelativePath).Leaf;
+                    var destination = new Navigation(name, Source: folder.SourceId, Folder: folder.RelativePath + "/");
+                    submenu.Items.Add(SidebarRailSubmenuItem(flyout, destination, name,
+                        current.Source == destination.Source && current.Folder == destination.Folder));
+                }
+                row.Flyout = submenu;
+                ToolTipService.SetToolTip(row, entry.Label);
             }
-
-            var source = new MenuFlyoutSubItem { Text = entry.Label };
-            if (current.Source == entry.Source)
-                source.Icon = new FontIcon { Glyph = "\uE73E" };
-            source.Items.Add(SidebarRailItem(entry, current.Source == entry.Source && current.Folder is null, "打开媒体源"));
-            source.Items.Add(new MenuFlyoutSeparator());
-            foreach (var folder in folders)
-            {
-                var name = sourceAlbumIndex.DisplayNames.GetValueOrDefault(folder) ?? SourceRename.SplitPath(folder.RelativePath).Leaf;
-                var destination = new Navigation(name, Source: folder.SourceId, Folder: folder.RelativePath + "/");
-                source.Items.Add(SidebarRailItem(destination, current.Source == destination.Source && current.Folder == destination.Folder));
-            }
-            menu.Items.Add(source);
+            rows.Children.Add(row);
         }
-        if (menu.Items.Count > 0)
-            menu.Items.Add(new MenuFlyoutSeparator());
-        var add = new MenuFlyoutItem { Text = "添加媒体源…", IsEnabled = !busy && catalog is not null };
-        add.Click += ChooseSource;
-        menu.Items.Add(add);
     }
 
     private void PopulateSidebarRailAlbums(object sender, object args)
     {
-        var menu = (MenuFlyout)sender;
-        menu.Items.Clear();
-        var create = new MenuFlyoutItem
-        {
-            Text = "新建合集…",
-            Icon = new FontIcon { Glyph = "\uE710" },
-            IsEnabled = !busy && catalog is not null
-        };
-        create.Click += CreateAlbum;
-        menu.Items.Add(create);
-        if (AlbumNavigation.Items.Count > 0)
-            menu.Items.Add(new MenuFlyoutSeparator());
+        var flyout = (Flyout)sender;
+        var rows = SidebarRailRows(flyout, "新建合集…", CreateAlbum);
         foreach (var entry in AlbumNavigation.Items.OfType<Navigation>())
-            menu.Items.Add(SidebarRailItem(entry, current.Album == entry.Album));
+        {
+            var row = SidebarRailRow(entry.Label, current.Album == entry.Album ? "\uE73E" : "\uE7B8");
+            row.Click += (_, _) => SelectSidebarRailEntry(flyout, entry);
+            rows.Children.Add(row);
+        }
     }
 
-    private MenuFlyoutItem SidebarRailItem(Navigation target, bool selected, string? label = null)
+    private StackPanel SidebarRailRows(Flyout flyout, string addLabel, RoutedEventHandler addAction)
     {
-        var item = new RadioMenuFlyoutItem { Text = label ?? target.Label, IsChecked = selected, IsEnabled = !busy };
-        item.Click += (_, _) =>
+        var add = SidebarRailRow(addLabel, "\uE710");
+        add.IsEnabled = !busy && catalog is not null;
+        add.Click += (sender, args) =>
         {
-            if (!busy && (current.Source != target.Source || current.Folder != target.Folder || current.Album != target.Album))
-                NavigateFromContent(target);
+            flyout.Hide();
+            addAction(sender, args);
         };
+
+        var rows = new StackPanel();
+        var scroll = new ScrollViewer
+        {
+            Content = rows,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = Math.Clamp(Root.ActualHeight - 110, 90, 480)
+        };
+        var panel = new StackPanel { Width = 232, Spacing = 4, XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Enabled };
+        panel.Children.Add(add);
+        panel.Children.Add(scroll);
+        flyout.Content = panel;
+        return rows;
+    }
+
+    private Button SidebarRailRow(string label, string glyph, bool hasSubmenu = false)
+    {
+        var content = new Grid { ColumnSpacing = 8 };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition());
+        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
+        var text = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(text, 1);
+        content.Children.Add(text);
+        if (hasSubmenu)
+        {
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var chevron = new FontIcon { Glyph = "\uE76C", FontSize = 10 };
+            Grid.SetColumn(chevron, 2);
+            content.Children.Add(chevron);
+        }
+        var button = new Button
+        {
+            Content = content,
+            Style = (Style)Root.Resources["LibrarySubtleButton"],
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = !busy
+        };
+        AutomationProperties.SetName(button, label);
+        if (glyph == "\uE73E")
+            AutomationProperties.SetItemStatus(button, "当前");
+        return button;
+    }
+
+    private MenuFlyoutItem SidebarRailSubmenuItem(Flyout flyout, Navigation target, string label, bool selected)
+    {
+        var item = new RadioMenuFlyoutItem { Text = label, IsChecked = selected, IsEnabled = !busy };
+        item.Click += (_, _) => SelectSidebarRailEntry(flyout, target);
         return item;
+    }
+
+    private void SelectSidebarRailEntry(Flyout flyout, Navigation target)
+    {
+        flyout.Hide();
+        if (!busy && (current.Source != target.Source || current.Folder != target.Folder || current.Album != target.Album))
+            NavigateFromContent(target);
     }
 
     private void UpdateSidebarRailSelection()
