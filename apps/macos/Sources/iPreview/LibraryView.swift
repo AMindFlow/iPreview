@@ -1441,6 +1441,7 @@ struct LibraryView: View {
                         reader.scrollTo(selectedFolder, anchor: .center)
                     } else {
                         selectedFolder = visibleFolders.first
+                        folderScroll.scrollTo(edge: .top)
                     }
                 }
             }
@@ -1827,6 +1828,7 @@ struct LibraryView: View {
 
     private func navigate(_ page: LibraryPage, selecting folder: LibraryPage? = nil, selectingMedia mediaID: Int64? = nil) {
         pendingSourceShortcuts.removeAll()
+        if self.page != page { folderScroll = ScrollPosition() }
         self.page = page
         removalSelection = nil
         selected = mediaID
