@@ -872,11 +872,12 @@
                     <GridView x:Name="SourceFolders" Visibility="Collapsed" SelectionMode="Single"
                               IsMultiSelectCheckBoxEnabled="False" IsItemClickEnabled="True" ItemClick="OpenSourceFolder"
                               PreviewKeyDown="SourceFoldersKeyDown" SizeChanged="CardGridSizeChanged"
+                              ScrollViewer.BringIntoViewOnFocusChange="False"
                               ContainerContentChanging="CardContainerChanging"
                               ItemContainerStyle="{StaticResource LibraryCardStyle}" AutomationProperties.Name="创作者与专辑">
                         <GridView.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="230" ItemHeight="200" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="230" ItemHeight="200" />
                             </ItemsPanelTemplate>
                         </GridView.ItemsPanel>
                         <GridView.ItemTemplate>
