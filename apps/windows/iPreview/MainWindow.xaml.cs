@@ -252,10 +252,7 @@ public sealed partial class MainWindow : Window
             var columns = GridColumns(SourceFolders);
             var layout = new BrowseLayout(BrowseMode.Icons, columns);
             if (layout.NeighborOf(index, SourceFolders.Items.Count, toward) is int destination)
-            {
-                SourceFolders.SelectedIndex = destination;
-                RevealSourceFolderCover(destination, columns);
-            }
+                SelectSourceFolder(destination, columns);
             return;
         }
         if (args.Key == VirtualKey.Escape)
@@ -282,22 +279,32 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void RevealSourceFolderCover(int destination, int columns)
+    private void SelectSourceFolder(int destination, int columns)
     {
         SourceFolders.UpdateLayout();
-        if (SourceFolders.ItemsPanelRoot is not ItemsWrapGrid panel)
-            return;
-
-        // A realized card gives the cover inset and row height even if the target row is virtualized.
-        var candidate = SourceFolders.ContainerFromIndex(destination) as GridViewItem;
-        var anchor = candidate is not null && FolderCover(candidate) is { ActualHeight: > 0 }
-            ? candidate : panel.Children.OfType<GridViewItem>().FirstOrDefault(item =>
-                SourceFolders.IndexFromContainer(item) >= 0 && FolderCover(item) is { ActualHeight: > 0 });
-        if (anchor is null || FolderCover(anchor) is not { ActualHeight: > 0 } cover)
+        if (SourceFolders.ItemsPanelRoot is ItemsWrapGrid panel &&
+            SourceFolderScrollOffset(panel, destination, columns) is { } position)
         {
-            FocusBrowserItem(SourceFolders, SourceFolders.SelectedItem, FocusState.Keyboard);
+            // WinUI can reveal the entire container while applying selection.
+            // Measure first, then restore the offset required for the cover alone.
+            position.Scroll.BringIntoViewOnFocusChange = false;
+            SourceFolders.SelectedIndex = destination;
+            SourceFolders.UpdateLayout();
+            if (Math.Abs(position.Scroll.VerticalOffset - position.Offset) > 0.5)
+                position.Scroll.ChangeView(null, position.Offset, null, true);
             return;
         }
+
+        SourceFolders.SelectedIndex = destination;
+    }
+
+    private (ScrollViewer Scroll, double Offset)? SourceFolderScrollOffset(ItemsWrapGrid panel, int destination, int columns)
+    {
+        // A realized card gives the cover inset and row height even if the target row is virtualized.
+        var anchor = panel.Children.OfType<GridViewItem>().FirstOrDefault(item =>
+            SourceFolders.IndexFromContainer(item) >= 0 && FolderCover(item) is { ActualHeight: > 0 });
+        if (anchor is null || FolderCover(anchor) is not { } cover)
+            return null;
 
         ScrollContentPresenter? viewport = null;
         for (var parent = VisualTreeHelper.GetParent(panel); parent is not null && parent != SourceFolders;
@@ -308,20 +315,15 @@ public sealed partial class MainWindow : Window
             if (parent is not ScrollViewer { ViewportHeight: > 0 } scroll || viewport is null)
                 continue;
 
-            scroll.BringIntoViewOnFocusChange = false;
             var anchorRow = SourceFolders.IndexFromContainer(anchor) / columns;
             var top = cover.TransformToVisual(viewport).TransformPoint(default).Y
                 + (destination / columns - anchorRow) * panel.ItemHeight;
             var bottom = top + cover.ActualHeight;
             var shift = top < 0 ? top : Math.Max(0, bottom - scroll.ViewportHeight);
-            if (Math.Abs(shift) > 0.5)
-                scroll.ChangeView(null, Math.Clamp(scroll.VerticalOffset + shift, 0, scroll.ScrollableHeight), null, true);
-            break;
+            return (scroll, Math.Clamp(scroll.VerticalOffset + shift, 0, scroll.ScrollableHeight));
         }
 
-        SourceFolders.UpdateLayout();
-        if (SourceFolders.ContainerFromIndex(destination) is GridViewItem target)
-            target.Focus(FocusState.Keyboard);
+        return null;
     }
 
     private static FrameworkElement? FolderCover(GridViewItem item) =>
