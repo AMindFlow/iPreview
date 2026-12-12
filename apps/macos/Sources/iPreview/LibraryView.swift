@@ -23,6 +23,9 @@ struct LibraryView: View {
     @ViewState private var railHoverTask: Task<Void, Never>?
     @ViewState private var selected: Int64?
     @ViewState private var selectedFolder: LibraryPage?
+    @ViewState private var folderScroll = ScrollPosition()
+    @ViewState private var folderViewport = CGRect.zero
+    @ViewState private var folderCardSize = CGSize.zero
     @ViewState private var browseMode = MediaBrowseMode.list
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
@@ -1383,19 +1386,29 @@ struct LibraryView: View {
         }
     }
 
+    private static let folderRowSpacing: CGFloat = 18
+    private static let folderCoverAspect: CGFloat = 1.47
+
     private func folderGallery(_ folders: [LibraryFolder], sourceLayout: iPreviewCore.Layout?) -> some View {
         GeometryReader { geometry in
             let grid = columns(for: geometry.size.width)
             let layout = BrowseLayout.grid(columns: grid.count)
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVGrid(columns: grid, alignment: .leading, spacing: 18) {
+                    LazyVGrid(columns: grid, alignment: .leading, spacing: Self.folderRowSpacing) {
                         ForEach(folders) { folder in
                             folderCard(folder)
+                                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                                    if size != folderCardSize { folderCardSize = size }
+                                }
                         }
                     }
                     .padding(.horizontal, 24)
                     .padding(.bottom, 24)
+                }
+                .scrollPosition($folderScroll)
+                .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, viewport in
+                    folderViewport = viewport
                 }
                 .focusable()
                 .focusEffectDisabled()
@@ -1418,9 +1431,8 @@ struct LibraryView: View {
                         guard !press.modifiers.contains(.command) else { return .ignored }
                         if press.phase == .down { beginRename(SourceNameEdit(folder: folders[index])) }
                     } else if let destination = layout.neighbor(of: index, toward: press.key, count: folders.count) {
-                        let folder = folders[destination].page
-                        selectedFolder = folder
-                        reader.scrollTo(FolderCoverScrollTarget(page: folder))
+                        selectedFolder = folders[destination].page
+                        revealFolderCover(row: destination / grid.count)
                     }
                     return .handled
                 }
@@ -1435,8 +1447,17 @@ struct LibraryView: View {
         }
     }
 
-    private struct FolderCoverScrollTarget: Hashable {
-        let page: LibraryPage
+    private func revealFolderCover(row: Int) {
+        guard folderViewport.height > 0, folderCardSize.height > 0 else { return }
+        // Grid rows have a fixed cover ratio and two single-line labels. An offscreen
+        // row has the same metrics even when SwiftUI has yet to instantiate its cards.
+        let top = CGFloat(row) * (folderCardSize.height + Self.folderRowSpacing)
+        let bottom = top + folderCardSize.width / Self.folderCoverAspect
+        if top < folderViewport.minY {
+            folderScroll.scrollTo(y: top)
+        } else if bottom > folderViewport.maxY {
+            folderScroll.scrollTo(y: bottom - folderViewport.height)
+        }
     }
 
     private func folderCard(_ folder: LibraryFolder) -> some View {
@@ -1444,20 +1465,19 @@ struct LibraryView: View {
         return Button { navigate(folder.page) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 folderArtwork(folder)
-                    .aspectRatio(1.47, contentMode: .fit)
+                    .aspectRatio(Self.folderCoverAspect, contentMode: .fit)
                     .clipShape(.rect(cornerRadius: 12))
                     .overlay {
                         RoundedRectangle(cornerRadius: 12)
                             .strokeBorder(isSelected ? Color.ipreviewAccent : .clear, lineWidth: 2)
                     }
-                    .id(FolderCoverScrollTarget(page: folder.page))
                 Text(folder.name)
                     .font(.callout.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(1, reservesSpace: true)
                 Text(folder.caption)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(1, reservesSpace: true)
             }
             .foregroundStyle(Color.libraryInk)
             .contentShape(Rectangle())
