@@ -276,7 +276,7 @@
                                     AutomationProperties.Name="媒体源" ToolTipService.ToolTip="媒体源">
                                 <FontIcon Glyph="&#xE8B7;" FontSize="20" />
                                 <FlyoutBase.AttachedFlyout>
-                                    <MenuFlyout x:Name="SidebarRailSourcesMenu" Opening="PopulateSidebarRailSources"
+                                    <Flyout x:Name="SidebarRailSourcesMenu" Opening="PopulateSidebarRailSources"
                                                 Placement="RightEdgeAlignedTop" />
                                 </FlyoutBase.AttachedFlyout>
                             </Button>
@@ -290,7 +290,7 @@
                                     AutomationProperties.Name="合集" ToolTipService.ToolTip="合集">
                                 <FontIcon Glyph="&#xE7B8;" FontSize="20" />
                                 <FlyoutBase.AttachedFlyout>
-                                    <MenuFlyout x:Name="SidebarRailAlbumsMenu" Opening="PopulateSidebarRailAlbums"
+                                    <Flyout x:Name="SidebarRailAlbumsMenu" Opening="PopulateSidebarRailAlbums"
                                                 Placement="RightEdgeAlignedTop" />
                                 </FlyoutBase.AttachedFlyout>
                             </Button>
