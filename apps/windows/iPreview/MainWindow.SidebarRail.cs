@@ -4,13 +4,14 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace IPreview;
 
 public sealed partial class MainWindow
 {
     private readonly DispatcherTimer sidebarMenuTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
-    private FrameworkElement? pendingSidebarMenu;
+    private (FrameworkElement Anchor, Action Peek)? pendingSidebarMenu;
     private HoverFlyout? activeSidebarMenu;
     private HoverFlyout? sidebarSourcesHover;
     private HoverFlyout? sidebarAlbumsHover;
@@ -19,9 +20,14 @@ public sealed partial class MainWindow
     private void QueueSidebarRailMenu(object sender, PointerRoutedEventArgs args)
     {
         var anchor = (FrameworkElement)sender;
+        QueueSidebarRailMenu(anchor, args, () => SidebarRailMenu(anchor).Peek());
+    }
+
+    private void QueueSidebarRailMenu(FrameworkElement anchor, PointerRoutedEventArgs args, Action peek)
+    {
         if (sidebarWindowActive && !busy && args.GetCurrentPoint(anchor).PointerDeviceType == PointerDeviceType.Mouse)
         {
-            pendingSidebarMenu = anchor;
+            pendingSidebarMenu = (anchor, peek);
             sidebarMenuTimer.Stop();
             sidebarMenuTimer.Start();
         }
@@ -29,27 +35,28 @@ public sealed partial class MainWindow
 
     private void CancelSidebarRailMenu(object sender, PointerRoutedEventArgs args)
     {
-        if (ReferenceEquals(pendingSidebarMenu, sender))
-        {
-            pendingSidebarMenu = null;
-            sidebarMenuTimer.Stop();
-        }
+        if (ReferenceEquals(pendingSidebarMenu?.Anchor, sender))
+            StopSidebarRailMenuDwell();
+    }
+
+    private void StopSidebarRailMenuDwell()
+    {
+        pendingSidebarMenu = null;
+        sidebarMenuTimer.Stop();
     }
 
     private void CompleteSidebarMenuDwell(object? sender, object args)
     {
-        sidebarMenuTimer.Stop();
-        var anchor = pendingSidebarMenu;
-        pendingSidebarMenu = null;
-        if (anchor is not null && sidebarWindowActive && !busy && !LibraryOverlayVisible &&
+        var pending = pendingSidebarMenu;
+        StopSidebarRailMenuDwell();
+        if (pending is { } menu && menu.Anchor.IsLoaded && sidebarWindowActive && !busy && !LibraryOverlayVisible &&
             SidebarRail.Visibility == Visibility.Visible)
-            SidebarRailMenu(anchor).Peek();
+            menu.Peek();
     }
 
     private void OpenSidebarRailMenu(object sender, RoutedEventArgs args)
     {
-        pendingSidebarMenu = null;
-        sidebarMenuTimer.Stop();
+        StopSidebarRailMenuDwell();
         if (!busy)
             SidebarRailMenu((FrameworkElement)sender).Toggle();
     }
@@ -73,8 +80,7 @@ public sealed partial class MainWindow
 
     private void CloseSidebarRailMenus()
     {
-        pendingSidebarMenu = null;
-        sidebarMenuTimer.Stop();
+        StopSidebarRailMenuDwell();
         activeSidebarMenu?.Hide();
         activeSidebarMenu = null;
     }
@@ -96,7 +102,7 @@ public sealed partial class MainWindow
                 row.Click += (_, _) => SelectSidebarRailEntry(flyout, entry);
             else
             {
-                var submenu = new MenuFlyout { Placement = FlyoutPlacementMode.RightEdgeAlignedTop };
+                var submenu = new MenuFlyout();
                 submenu.Items.Add(SidebarRailSubmenuItem(flyout, entry, "打开媒体源", current.Source == entry.Source && current.Folder is null));
                 submenu.Items.Add(new MenuFlyoutSeparator());
                 foreach (var folder in folders)
@@ -106,8 +112,27 @@ public sealed partial class MainWindow
                     submenu.Items.Add(SidebarRailSubmenuItem(flyout, destination, name,
                         current.Source == destination.Source && current.Folder == destination.Folder));
                 }
-                row.Flyout = submenu;
-                ToolTipService.SetToolTip(row, entry.Label);
+                var menu = new HoverFlyout(row, submenu, FlyoutPlacementMode.RightEdgeAlignedTop);
+                row.PointerEntered += (_, pointer) => QueueSidebarRailMenu(row, pointer, () =>
+                {
+                    if (flyout.IsOpen)
+                        menu.Peek();
+                });
+                row.PointerExited += CancelSidebarRailMenu;
+                row.Click += (_, _) =>
+                {
+                    StopSidebarRailMenuDwell();
+                    menu.Open();
+                };
+                row.PreviewKeyDown += (_, key) =>
+                {
+                    if (key.Key == VirtualKey.Right)
+                    {
+                        key.Handled = true;
+                        StopSidebarRailMenuDwell();
+                        menu.Open();
+                    }
+                };
             }
             rows.Children.Add(row);
         }
