@@ -331,12 +331,14 @@ struct LibrarySearchPanel: View {
                 scopeShortcut(.files, key: "1", label: "文件")
                 scopeShortcut(.directories, key: "2", label: "目录")
             }
-            Text("⌘F 当前范围 · ⇧⌘F 全局搜索 · 输入 # 搜索标签 · @ 后按空格精确匹配")
+            Text("输入 # 搜索标签 · @ 后按空格精确匹配")
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 4)
             Text(navigationHint)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 4)
+            Divider()
+            ApplicationShortcutGuide()
         }
         .font(.caption)
         .foregroundStyle(.secondary)

@@ -14,11 +14,10 @@ struct VideoWorkWorkspace: View {
     @ViewState private var selectedAlbum: Int
     @ViewState private var selectedPhoto: Int64?
     @ViewState private var sort = MediaSort()
-    @ViewState private var timelineKeyboardFocus = false
     @FocusState private var focus: Control?
 
     private enum Pane { case video, photos }
-    private enum Control: Hashable { case video, timeline, photos, albums, sort }
+    private enum Control: Hashable { case video, photos, albums, sort }
 
     private var canSeek: Bool { video.duration > 0 && video.message == nil }
 
@@ -51,7 +50,6 @@ struct VideoWorkWorkspace: View {
                     handle(event, photos: photos, position: position)
                 } onClick: { left in
                     pane = left ? .video : .photos
-                    timelineKeyboardFocus = false
                 }
                 .allowsHitTesting(false)
             }
@@ -59,9 +57,6 @@ struct VideoWorkWorkspace: View {
         .task {
             await Task.yield()
             if !Task.isCancelled { focus = pane == .video ? .video : .photos }
-        }
-        .onChange(of: focus) { _, control in
-            if control != .timeline { timelineKeyboardFocus = false }
         }
         .accessibilityIdentifier("video-work-workspace")
     }
@@ -92,8 +87,8 @@ struct VideoWorkWorkspace: View {
             .focused($focus, equals: .video)
             .onTapGesture { focus = .video }
 
-            VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 8,
-                          showsKeyboardFocus: $timelineKeyboardFocus, marksElapsedOnKeyboardFocus: true)
+            VideoTimeline(video: video, focus: $focus, control: .video, spacing: 8,
+                          showsKeyboardFocus: .constant(false), allowsKeyboardFocus: false)
             videoButtons
         }
         .accessibilityIdentifier("video-work-player")
@@ -102,13 +97,13 @@ struct VideoWorkWorkspace: View {
     private var videoButtons: some View {
         HStack(spacing: 17) {
             iconButton("后退 15 秒", symbol: "gobackward.15", disabled: !canSeek,
-                       shortcut: pane == .video && focus != .timeline ? "←" : nil) {
+                       shortcut: pane == .video ? "←" : nil) {
                 video.seek(video.elapsed - 15)
             }
             iconButton(video.isPlaying ? "暂停视频" : "播放视频", symbol: video.isPlaying ? "pause.fill" : "play.fill",
                        disabled: video.message != nil, shortcut: pane == .video ? "空格" : nil, action: video.toggle)
             iconButton("前进 15 秒", symbol: "goforward.15", disabled: !canSeek,
-                       shortcut: pane == .video && focus != .timeline ? "→" : nil) {
+                       shortcut: pane == .video ? "→" : nil) {
                 video.seek(video.elapsed + 15)
             }
         }
@@ -218,22 +213,11 @@ struct VideoWorkWorkspace: View {
             switch key {
             case kVK_Space:
                 if !event.isARepeat { video.toggle() }
-            case kVK_DownArrow:
-                if focus == .video && canSeek {
-                    focus = .timeline
-                    timelineKeyboardFocus = true
-                }
-            case kVK_UpArrow:
-                if focus == .timeline {
-                    timelineKeyboardFocus = false
-                    focus = .video
-                }
+            case kVK_UpArrow, kVK_DownArrow:
+                // Keep the native focus system from moving focus in the video pane.
+                break
             case kVK_LeftArrow, kVK_RightArrow:
-                if canSeek {
-                    timelineKeyboardFocus = focus == .timeline
-                    let step = focus == .timeline ? 0.25 : 15.0
-                    video.seek(video.elapsed + (key == kVK_LeftArrow ? -step : step))
-                }
+                if canSeek { video.seek(video.elapsed + (key == kVK_LeftArrow ? -15 : 15)) }
             default: return false
             }
         }

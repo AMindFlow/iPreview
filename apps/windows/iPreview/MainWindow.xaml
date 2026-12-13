@@ -1146,12 +1146,48 @@
                                 </Button.KeyboardAccelerators>
                             </Button>
                         </VariableSizedWrapGrid>
-                        <TextBlock Text="Ctrl+F 当前范围 · Ctrl+Shift+F 全局搜索 · 输入 # 搜索标签 · @ 后按空格精确匹配"
+                        <TextBlock Text="输入 # 搜索标签 · @ 后按空格精确匹配"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
                                    TextWrapping="Wrap" Margin="2,0,0,0" />
                         <TextBlock x:Name="SearchKeyHelp"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
                                    TextWrapping="Wrap" Margin="2,0,0,0" />
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        <TextBlock Text="全部快捷键" FontSize="12" FontWeight="SemiBold" Margin="2,0,0,0"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <ScrollViewer MaxHeight="114" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                                      AutomationProperties.Name="iPreview 全部快捷键" Margin="2,0,0,0">
+                            <StackPanel Spacing="6" Padding="0,0,12,0">
+                                <StackPanel.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="FontSize" Value="12" />
+                                        <Setter Property="TextWrapping" Value="Wrap" />
+                                        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </Style>
+                                </StackPanel.Resources>
+                                <TextBlock><Run FontWeight="SemiBold" Text="媒体库、侧栏与合集" /><LineBreak />
+                                    <Run Text="Ctrl+1 列表 · Ctrl+2 画廊 · Ctrl+3 图标 · 方向键选择 · Space 打开目录、作品或媒体" /><LineBreak />
+                                    <Run Text="Enter 重命名 · Esc 返回上一级 · 简洁侧栏 → 展开专辑 · 合集 Delete 移除引用，调整时 Space 勾选、Esc 取消" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="搜索" /><LineBreak />
+                                    <Run Text="Ctrl+F 当前范围 · Ctrl+Shift+F 全局 · Ctrl+0 切换范围 · Ctrl+1 仅文件 · Ctrl+2 仅目录，再按恢复全部" /><LineBreak />
+                                    <Run Text="↑ / ↓ 选择结果或标签 · Enter 前往或应用标签 · 结果区 Space 预览文件 · Esc 逐步关闭" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="独立预览" /><LineBreak />
+                                    <Run Text="Esc 退出 · 未锁定时画布 Space 退出，方向键按布局切换媒体 · 漫画 ← / → 翻页 · Ctrl+P 图片或漫画自动播放／暂停" /><LineBreak />
+                                    <Run Text="Enter 锁定或解锁视频、音频 · 锁定后 Space 播放／暂停，← / → 跳转 15 秒，音频 ↑ / ↓ 切曲 · 未锁定视频时间轴 ← / → 微调" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="视频作品沉浸模式" /><LineBreak />
+                                    <Run Text="Tab / Shift+Tab 切换视频和照片 · 总览 Space 或 Enter 进入双区 · Esc 逐层返回" /><LineBreak />
+                                    <Run Text="总览照片堆 ← / → 翻图，↓ 聚焦图片组 · 照片侧 ← / → 翻图，↑ 聚焦图片组，↓ 聚焦排序" /><LineBreak />
+                                    <Run Text="视频侧 Space 播放／暂停，画布 ← / → 跳转 15 秒、↓ 聚焦时间轴、↑ 聚焦播放设置 · 时间轴 ← / → 微调、↑ 回画布 · 设置按钮 ↓ 回画布" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="编辑、对话框与工作区" /><LineBreak />
+                                    <Run Text="Enter 提交名称、添加标签、打开所选最近工作区或执行默认动作 · 标签 ↑ / ↓ 选建议，Esc 完成" /><LineBreak />
+                                    <Run Text="Esc 取消编辑、关闭对话框或取消可中断的迁移 · Tab / Shift+Tab 移动控件焦点" />
+                                </TextBlock>
+                            </StackPanel>
+                        </ScrollViewer>
                     </StackPanel>
                 </StackPanel>
             </Border>

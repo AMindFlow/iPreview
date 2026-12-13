@@ -7,7 +7,6 @@ struct VideoTimeline<Control: Hashable>: View {
     let spacing: CGFloat
     @Binding var showsKeyboardFocus: Bool
     var allowsKeyboardFocus = true
-    var marksElapsedOnKeyboardFocus = false
     var seekLabel = "视频进度"
     var showsTimeLabels = true
     var keys: Set<KeyEquivalent> = []
@@ -30,9 +29,6 @@ struct VideoTimeline<Control: Hashable>: View {
                 ZStack(alignment: .trailing) {
                     Text(duration).hidden().accessibilityHidden(true)
                     Text(elapsed)
-                        .fontWeight(marksElapsedOnKeyboardFocus && drawsKeyboardFocus ? .bold : .regular)
-                        .foregroundStyle(marksElapsedOnKeyboardFocus && drawsKeyboardFocus
-                                         ? Color.accentColor : Color.primary)
                         .accessibilityLabel("播放位置 \(elapsed)")
                 }
                 .monospacedDigit()
@@ -95,7 +91,7 @@ struct VideoTimeline<Control: Hashable>: View {
                 .focused(focus, equals: control)
                 .onKeyPress(keys: keys, phases: [.down, .repeat], action: handleKey)
                 .overlay {
-                    if drawsKeyboardFocus, !marksElapsedOnKeyboardFocus {
+                    if drawsKeyboardFocus {
                         Capsule()
                             .strokeBorder(contrast == .increased ? Color.primary : Color.accentColor, lineWidth: 2)
                             .allowsHitTesting(false)
