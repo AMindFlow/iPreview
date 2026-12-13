@@ -38,23 +38,36 @@ internal sealed unsafe class NativeFileMetadata : IDisposable
         finally { context.Free(); }
     }
 
-    internal static byte[]? ReadVideoArtwork(FileStream file, string format)
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly struct VideoArtworkRange(ulong offset, ulong length)
     {
+        internal readonly ulong Offset = offset;
+        internal readonly ulong Length = length;
+    }
+
+    internal static IReadOnlyList<VideoArtworkRange> FindVideoArtwork(FileStream file, string format)
+    {
+        const int capacity = 8;
         const ulong maxArtworkBytes = 16 * 1024 * 1024;
         var fileSize = checked((ulong)file.Length);
         var context = GCHandle.Alloc(file);
         try
         {
-            var result = ip_video_artwork(format, fileSize, ReadCallback, GCHandle.ToIntPtr(context),
-                out var offset, out var length);
-            if (result != 0 || length == 0 || length > maxArtworkBytes ||
-                offset > fileSize || length > fileSize - offset)
-                return null;
+            VideoArtworkRange* ranges = stackalloc VideoArtworkRange[capacity];
+            var count = ip_video_artwork(format, fileSize, ReadCallback, GCHandle.ToIntPtr(context),
+                ranges, (nuint)capacity);
+            if (count > (nuint)capacity)
+                return [];
 
-            var artwork = new byte[(int)length];
-            file.Position = (long)offset;
-            file.ReadExactly(artwork);
-            return artwork;
+            var candidates = new List<VideoArtworkRange>((int)count);
+            for (var index = 0; index < (int)count; index++)
+            {
+                var range = ranges[index];
+                if (range.Length > 0 && range.Length <= maxArtworkBytes &&
+                    range.Offset <= fileSize && range.Length <= fileSize - range.Offset)
+                    candidates.Add(range);
+            }
+            return candidates;
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
@@ -170,8 +183,8 @@ internal sealed unsafe class NativeFileMetadata : IDisposable
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
-    private static extern int ip_video_artwork([MarshalAs(UnmanagedType.LPUTF8Str)] string format,
-        ulong size, ReadBytes read, IntPtr context, out ulong offset, out ulong length);
+    private static extern nuint ip_video_artwork([MarshalAs(UnmanagedType.LPUTF8Str)] string format,
+        ulong size, ReadBytes read, IntPtr context, VideoArtworkRange* ranges, nuint capacity);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]

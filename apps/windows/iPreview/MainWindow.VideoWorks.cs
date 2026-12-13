@@ -285,18 +285,31 @@ public sealed partial class MainWindow
 
         try
         {
-            var artwork = await Task.Run(() =>
+            using var source = await Task.Run(() => new FileStream(MediaFiles.OpenPath(video), new FileStreamOptions
             {
-                using var source = new FileStream(MediaFiles.OpenPath(video), FileMode.Open, FileAccess.Read, FileShare.Read);
-                return NativeFileMetadata.ReadVideoArtwork(source, extension[1..]);
-            }, cancellationToken);
-            if (artwork is null)
-                return null;
-
-            cancellationToken.ThrowIfCancellationRequested();
-            using var input = new MemoryStream(artwork, writable: false);
-            using var stream = input.AsRandomAccessStream();
-            return await DecodeCoverStream(stream, WorkCoverPixelWidth, cancellationToken);
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read,
+                Options = FileOptions.Asynchronous
+            }), cancellationToken);
+            var candidates = await Task.Run(() => NativeFileMetadata.FindVideoArtwork(source, extension[1..]),
+                cancellationToken);
+            foreach (var candidate in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var artwork = new byte[(int)candidate.Length];
+                    source.Position = (long)candidate.Offset;
+                    await source.ReadExactlyAsync(artwork, cancellationToken);
+                    using var input = new MemoryStream(artwork, writable: false);
+                    using var stream = input.AsRandomAccessStream();
+                    if (await DecodeCoverStream(stream, WorkCoverPixelWidth, cancellationToken) is { } cover)
+                        return cover;
+                }
+                catch (Exception error) when (MediaFailure(error) || error is NotSupportedException) { }
+            }
+            return null;
         }
         catch (Exception error) when (MediaFailure(error)) { return null; }
     }
