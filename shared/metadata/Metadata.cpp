@@ -872,7 +872,7 @@ public:
         : input(reader), capacity(std::min(maximum, candidates.size())) {}
 
     void movie(uint64_t size) {
-        for (uint64_t offset = 0; offset < size && accepts(0);) {
+        for (uint64_t offset = 0; offset < size;) {
             const auto atom = movieAtom(offset, size, true);
             offset += atom.length;
             if (atom.kind != "moov") continue;
@@ -880,6 +880,7 @@ public:
                 if (const auto meta = childAtom(*user, "meta")) movieArtwork(*meta);
             if (accepts(0))
                 if (const auto meta = childAtom(atom, "meta")) movieArtwork(*meta);
+            return;
         }
     }
 
