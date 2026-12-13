@@ -293,6 +293,8 @@ public sealed partial class MainWindow
 
     private void VideoWorkRootKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (HandlePlaybackSettingsEscape(args) || playbackSettingsMenu.IsOpen)
+            return;
         if (videoWorkSession is not { } session || args.Key is not (VirtualKey.Escape or VirtualKey.Tab) ||
             KeyIsDown(VirtualKey.Control) || KeyIsDown(VirtualKey.Menu) ||
             KeyIsDown(VirtualKey.LeftWindows) || KeyIsDown(VirtualKey.RightWindows) ||
@@ -448,6 +450,15 @@ public sealed partial class MainWindow
 
         var onCanvas = ReferenceEquals(focus, PreviewCanvas);
         var onTimeline = ReferenceEquals(focus, Timeline);
+        if (ReferenceEquals(focus, PlaybackSettingsButton))
+        {
+            if (args.Key == VirtualKey.Down)
+            {
+                args.Handled = true;
+                PreviewCanvas.Focus(FocusState.Keyboard);
+            }
+            return;
+        }
         switch (args.Key)
         {
             case VirtualKey.Space when onCanvas || onTimeline:
@@ -467,6 +478,10 @@ public sealed partial class MainWindow
             case VirtualKey.Up when onTimeline:
                 args.Handled = true;
                 PreviewCanvas.Focus(FocusState.Keyboard);
+                break;
+            case VirtualKey.Up when onCanvas && PlaybackSettingsButton.IsEnabled:
+                args.Handled = true;
+                PlaybackSettingsButton.Focus(FocusState.Keyboard);
                 break;
         }
     }

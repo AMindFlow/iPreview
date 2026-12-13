@@ -176,6 +176,35 @@ internal sealed class LibVlcVideoPlayback : IDisposable
     internal TimeSpan Duration => PlaybackTime(LibVlcNative.GetLength(player));
     internal TimeSpan Position => PlaybackTime(LibVlcNative.GetTime(player));
     internal bool CanSeek => LibVlcNative.IsSeekable(player) != 0;
+    internal int SubtitleCount => LibVlcNative.GetSubtitleCount(player);
+    internal int SelectedSubtitle => LibVlcNative.GetSubtitle(player);
+
+    internal List<(int Id, string Name)> ReadSubtitles()
+    {
+        List<(int, string)> tracks = [];
+        var descriptions = LibVlcNative.GetSubtitleDescriptions(player);
+        if (descriptions == 0)
+            return tracks;
+
+        try
+        {
+            for (var pointer = descriptions; pointer != 0;)
+            {
+                var description = Marshal.PtrToStructure<LibVlcNative.TrackDescription>(pointer);
+                if (description.Id >= 0)
+                    tracks.Add((description.Id, Marshal.PtrToStringUTF8(description.Name) ?? ""));
+                pointer = description.Next;
+            }
+        }
+        finally
+        {
+            LibVlcNative.ReleaseSubtitleDescriptions(descriptions);
+        }
+        return tracks;
+    }
+
+    internal void SetRate(double rate) => LibVlcNative.SetRate(player, (float)rate);
+    internal bool SelectSubtitle(int id) => LibVlcNative.SetSubtitle(player, id) == 0;
 
     private static TimeSpan PlaybackTime(long milliseconds) =>
         TimeSpan.FromTicks(Math.Clamp(milliseconds, 0, TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond) *

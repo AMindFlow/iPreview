@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
         Timeline.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(TimelinePointerCanceled), true);
         SetBrowseMode(browseMode);
         InitializeMediaSort();
+        InitializePlaybackSettings();
         DetailsList.ContainerContentChanging += MediaMetadataContainerChanging;
         Filmstrip.ContainerContentChanging += MediaMetadataContainerChanging;
         Gallery.ContainerContentChanging += MediaMetadataContainerChanging;
@@ -865,7 +866,7 @@ public sealed partial class MainWindow : Window
         previewTiles = items;
         previewSort.Order = default;
         PreviewSortButton.IsEnabled = items.Count > 1;
-        PreviewSortButton.Visibility = IndexLabel.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
+        IndexLabel.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
         VideoLock.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
         var closeName = work ? "返回作品总览" : "退出预览";
         AutomationProperties.SetName(PreviewCloseAction, closeName);
@@ -901,6 +902,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         previewClosing = true;
+        playbackSettingsMenu.Hide();
         CancelPreviewNeighborLoad();
         comicPageLoad?.Cancel();
         StopNativeVideoVerification();
@@ -941,6 +943,7 @@ public sealed partial class MainWindow : Window
         if (videoWorkSession is null)
             LibraryHost.IsEnabled = true;
         StopVideo();
+        ResetPlaybackSettings(video: false);
         ResetMusicPreview();
         if (!RestoreVideoWorkAfterMediaPreview() && !RestoreSearchAfterPreview(selectedId))
         {
@@ -1004,6 +1007,8 @@ public sealed partial class MainWindow : Window
 
     private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (HandlePlaybackSettingsEscape(args) || playbackSettingsMenu.IsOpen)
+            return;
         RenewImageControls();
         if (BrowsingVideoWork)
         {
@@ -1020,6 +1025,8 @@ public sealed partial class MainWindow : Window
         if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args))
             return;
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (ReferenceEquals(focus, PlaybackSettingsButton))
+            return;
         if (args.Key == VirtualKey.Enter && VideoControls.Visibility == Visibility.Visible)
         {
             if (ReferenceEquals(focus, PreviewCloseAction) || ReferenceEquals(focus, PreviewSortButton))
@@ -1071,6 +1078,7 @@ public sealed partial class MainWindow : Window
         var generation = ++previewGeneration;
         StopVideo();
         var tile = previewTiles[index];
+        ResetPlaybackSettings(tile.Media.IsVideo);
         if (tile.Media.IsAudio)
         {
             ResetPreviewCopyFeedback();
@@ -1157,6 +1165,10 @@ public sealed partial class MainWindow : Window
                 return;
             if (media.IsVideo)
             {
+                nativeVideoOpened = true;
+                if (!nativePausedByUser)
+                    ApplyNativePlaybackRate(mediaPlayer);
+                RefreshNativeSubtitles();
                 if (canFallback)
                     awaitingNativeVideo = (media, generation);
                 MainImage.Visibility = Visibility.Collapsed;
@@ -1193,7 +1205,9 @@ public sealed partial class MainWindow : Window
             VideoSurface.Visibility = Visibility.Visible;
         }
         videoSource = MediaSource.CreateFromStorageFile(file);
-        mediaPlayer.Source = videoSource;
+        nativeVideoItem = new MediaPlaybackItem(videoSource);
+        nativeVideoItem.TimedMetadataTracksChanged += NativeSubtitleTracksChanged;
+        mediaPlayer.Source = nativeVideoItem;
         mediaPlayer.Play();
         playbackClock.Start();
         if (canFallback)
@@ -1210,6 +1224,12 @@ public sealed partial class MainWindow : Window
         awaitingNativeVideo = null;
         nativePausedByUser = false;
         deferredNativeVideoRecovery = null;
+        nativeVideoOpened = false;
+        if (nativeVideoItem is { } item)
+        {
+            item.TimedMetadataTracksChanged -= NativeSubtitleTracksChanged;
+            nativeVideoItem = null;
+        }
         StopNativeVideoVerification();
         StopFallbackVideo();
         if (player is not { } active)
@@ -1238,6 +1258,8 @@ public sealed partial class MainWindow : Window
     private void ShowPreviewError(string title, string detail)
     {
         StopVideo();
+        PlaybackSettingsButton.IsEnabled = false;
+        playbackSettingsMenu.Hide();
         ClearComicImages();
         MainImage.Visibility = Visibility.Collapsed;
         PositionPreviewNeighbors();
@@ -1396,6 +1418,8 @@ public sealed partial class MainWindow : Window
         }
 
         active.Play();
+        if (nativeVideoOpened)
+            ApplyNativePlaybackRate(active);
         UpdateTime();
     }
 

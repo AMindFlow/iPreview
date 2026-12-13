@@ -1533,6 +1533,11 @@
                     </Button>
                     <Button x:Name="PreviewSortButton" Style="{StaticResource PreviewFlatButton}" HorizontalAlignment="Right"
                             AutomationProperties.Name="文件排序" ToolTipService.ToolTip="文件排序" />
+                    <Button x:Name="PlaybackSettingsButton" Style="{StaticResource PreviewFlatButton}"
+                            Visibility="Collapsed" HorizontalAlignment="Right" GotFocus="PlaybackSettingsFocused"
+                            AutomationProperties.Name="播放设置" ToolTipService.ToolTip="播放设置">
+                        <FontIcon Glyph="&#xE713;" FontSize="15" />
+                    </Button>
                     <Grid x:Name="PreviewFilename" HorizontalAlignment="Center" VerticalAlignment="Center"
                           DoubleTapped="CopyPreviewFilename" ToolTipService.ToolTip="双击复制文件名">
                         <TextBlock x:Name="PreviewTitle" TextTrimming="CharacterEllipsis" TextAlignment="Center"
