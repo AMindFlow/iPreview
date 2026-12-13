@@ -15,6 +15,8 @@ public sealed partial class MainWindow
     private sealed record SubtitleTrack(int Index, string Label, string Name, string Language, bool IsFallback);
 
     private static readonly double[] PlaybackRates = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10];
+    // Media Foundation can report faster rates as supported even when a local video stalls.
+    private const double MaximumNativePlaybackRate = 3;
     private static readonly SubtitleTrack SubtitlesOff = new(-1, "关闭字幕", "", "", false);
     private readonly MenuFlyout playbackSettingsMenu = new();
     private readonly MenuFlyoutSubItem playbackRateMenu = new() { Text = "倍速" };
@@ -45,7 +47,9 @@ public sealed partial class MainWindow
             {
                 var supported = SupportsPlaybackRate(rate);
                 var label = FormattableString.Invariant($"{rate:0.##}×");
-                if (!supported)
+                if (!supported && rate > MaximumNativePlaybackRate)
+                    label += "（需 LibVLC）";
+                else if (!supported)
                     label += "（此视频不支持）";
                 else if (fallbackVideo is not null && (rate < 0.25 || rate > 4))
                     label += "（无声）";
@@ -93,8 +97,9 @@ public sealed partial class MainWindow
     }
 
     private bool SupportsPlaybackRate(double rate) =>
-        fallbackVideo is not null || !nativeVideoOpened || player is not { } active ||
-        active.PlaybackSession.IsSupportedPlaybackRateRange(rate, rate);
+        fallbackVideo is not null || (rate <= MaximumNativePlaybackRate &&
+            (!nativeVideoOpened || player is not { } active ||
+             active.PlaybackSession.IsSupportedPlaybackRateRange(rate, rate)));
 
     private void ChoosePlaybackRate(double rate)
     {
