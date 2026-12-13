@@ -28,12 +28,25 @@ public sealed partial class MainWindow
 
     private void PresentWorkPhotoPile(VideoWorkSession session, int direction = 1)
     {
-        var photos = session.Groups[session.OverviewGroup].Items;
-        var count = Math.Min(WorkPrintFan.Length, photos.Count);
+        if (!session.HasPhotoGroups)
+        {
+            VideoWorkPrints.Children.Clear();
+            workPhotoCards.Clear();
+            return;
+        }
+
+        var group = session.Groups[session.OverviewGroup];
+        var photos = group.Items;
+        var cover = session.OverviewPhotoIndex < 0 ? group.Cover : null;
+        var coverCount = cover is null ? 0 : 1;
+        var firstPhoto = cover is null ? session.OverviewPhotoIndex : FirstPhotoFromCover(direction, photos.Count);
+        var count = Math.Min(WorkPrintFan.Length, photos.Count + coverCount);
         var cards = new WorkPhotoCard[count];
         for (var depth = 0; depth < count; depth++)
         {
-            var photo = photos[WorkPileIndex(session.OverviewPhotoIndex, direction * depth, photos.Count)];
+            var photo = depth == 0 && cover is not null
+                ? cover
+                : photos[WorkPileIndex(firstPhoto, direction * (depth - coverCount), photos.Count)];
             cards[depth] = workPhotoCards.Find(card => card.MediaId == photo.Id) ?? MakeWorkPhotoCard(photo);
             SetWorkPrintPose(cards[depth].Pose, depth);
         }
@@ -47,7 +60,12 @@ public sealed partial class MainWindow
         UpdateWorkPileName(session);
     }
 
+    private static int FirstPhotoFromCover(int direction, int count) => direction > 0 ? 0 : count - 1;
+
     private static int WorkPileIndex(int index, int offset, int count) => (index + offset + count) % count;
+
+    private static bool CanMoveWorkPile(VideoWorkSession session) => session.HasPhotoGroups &&
+        (session.OverviewPhotoIndex < 0 || session.Groups[session.OverviewGroup].Items.Count > 1);
 
     private WorkPhotoCard MakeWorkPhotoCard(Media photo)
     {
@@ -97,10 +115,13 @@ public sealed partial class MainWindow
 
     private void UpdateWorkPileName(VideoWorkSession session)
     {
-        var photos = session.Groups[session.OverviewGroup].Items;
+        var group = session.Groups[session.OverviewGroup];
+        var photos = group.Items;
         var index = session.OverviewPhotoIndex;
-        AutomationProperties.SetName(VideoWorkPhotoPile,
-            $"{session.Groups[session.OverviewGroup].Title}，{photos[index].FileName}，{index + 1} / {photos.Count}");
+        var name = index < 0
+            ? $"{group.Title}，图册封面"
+            : $"{group.Title}，{photos[index].FileName}，{index + 1} / {photos.Count}";
+        AutomationProperties.SetName(VideoWorkPhotoPile, name);
     }
 
     private void VideoWorkPileWheelChanged(object sender, PointerRoutedEventArgs args)
@@ -108,7 +129,7 @@ public sealed partial class MainWindow
         var pointer = args.GetCurrentPoint(VideoWorkPhotoPile).Properties;
         if (!pointer.IsHorizontalMouseWheel || pointer.MouseWheelDelta == 0 ||
             videoWorkSession is not { Browsing: false } session || workOpeningVisuals is not null ||
-            session.Groups[session.OverviewGroup].Items.Count < 2)
+            !CanMoveWorkPile(session))
             return;
 
         // WinUI reports horizontal wheel packets without gesture phases. Keep each burst
@@ -195,13 +216,15 @@ public sealed partial class MainWindow
     private void MoveWorkPile(int direction)
     {
         if (videoWorkSession is not { Browsing: false } session ||
-            workPhotoPeel is not null || session.Groups[session.OverviewGroup].Items.Count < 2)
+            workPhotoPeel is not null || !CanMoveWorkPile(session))
             return;
 
         if (workPhotoFanDirection != direction)
             PresentWorkPhotoPile(session, direction);
-        session.OverviewPhotoIndex = WorkPileIndex(session.OverviewPhotoIndex, direction,
-            session.Groups[session.OverviewGroup].Items.Count);
+        var count = session.Groups[session.OverviewGroup].Items.Count;
+        session.OverviewPhotoIndex = session.OverviewPhotoIndex < 0
+            ? FirstPhotoFromCover(direction, count)
+            : WorkPileIndex(session.OverviewPhotoIndex, direction, count);
         UpdateWorkPileName(session);
 
         if (!workMotionSettings.AnimationsEnabled)

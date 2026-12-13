@@ -11,14 +11,16 @@ namespace IPreview;
 
 public sealed partial class MainWindow
 {
-    private sealed record WorkGroup(string Title, IReadOnlyList<Media> Items);
+    private sealed record WorkGroup(string Title, IReadOnlyList<Media> Items, Media? Cover = null);
 
     private sealed class VideoWorkSession(IndexedVideoWork work, IReadOnlyList<WorkGroup> groups)
     {
         public IndexedVideoWork Work { get; } = work;
         public IReadOnlyList<WorkGroup> Groups { get; } = groups;
         public BitmapImage? VideoPoster { get; set; }
-        private readonly int[] overviewPhotoPositions = new int[groups.Count];
+        // A negative overview position presents the album cover before the first real photo.
+        private readonly int[] overviewPhotoPositions = groups.Select(group => group.Cover is null ? 0 : -1).ToArray();
+        public bool HasPhotoGroups => Groups.Count > 0;
         public bool OpeningFromPile { get; set; }
         public int OverviewGroup { get; set; }
         public int OverviewPhotoIndex
@@ -27,7 +29,7 @@ public sealed partial class MainWindow
             set => overviewPhotoPositions[OverviewGroup] = value;
         }
         public int PhotoGroup { get; set; } = -1;
-        public bool Browsing => PhotoGroup >= 0;
+        public bool Browsing { get; set; }
         public IReadOnlyList<Media> Photos { get; set; } = [];
         public int PhotoIndex { get; set; }
         public int PhotoGeneration { get; set; }
@@ -67,10 +69,10 @@ public sealed partial class MainWindow
         if (busy)
             return;
         List<WorkGroup> groups = [];
-        if (work.Samples.Count != 0)
-            groups.Add(new("官方样张", work.Samples));
+        if (work.BrowsableSamples.Count != 0)
+            groups.Add(new("官方样张", work.BrowsableSamples));
         groups.AddRange(work.PhotoSets.Select(book =>
-            new WorkGroup(book.Title, book.Photos)));
+            new WorkGroup(book.Title, book.Photos, book.Cover is { Available: true } cover ? cover : null)));
         var session = new VideoWorkSession(work, groups);
         videoWorkSession = session;
         VideoWorkTitle.Text = work.Title;
@@ -79,11 +81,14 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(VideoWorkTapeCaption, fileName);
         AutomationProperties.SetName(VideoWorkTape, fileName);
         _ = LoadWorkTapeCover(session);
+        VideoWorkPhotoOverview.Visibility = session.HasPhotoGroups ? Visibility.Visible : Visibility.Collapsed;
+        VideoWorkShowcase.ColumnDefinitions[1].Width = new(session.HasPhotoGroups ? 1 : 0, GridUnitType.Star);
+        VideoWorkShowcase.ColumnSpacing = session.HasPhotoGroups ? 16 : 0;
         VideoWorkSingleGroup.Visibility = groups.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
-        VideoWorkSingleGroup.Text = groups[0].Title;
+        VideoWorkSingleGroup.Text = groups.Count == 1 ? groups[0].Title : "";
         VideoWorkOverviewGroups.Visibility = groups.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         VideoWorkOverviewGroups.ItemsSource = groups.Select(group => group.Title).ToArray();
-        VideoWorkOverviewGroups.SelectedIndex = 0;
+        VideoWorkOverviewGroups.SelectedIndex = session.HasPhotoGroups ? 0 : -1;
         PresentWorkPhotoPile(session);
         LibraryView.IsHitTestVisible = false;
         LibraryHost.IsEnabled = false;
@@ -96,26 +101,36 @@ public sealed partial class MainWindow
 
     private void LayoutVideoWorkShowcase()
     {
-        var halfWidth = (VideoWorkShowcase.ActualWidth - VideoWorkShowcase.ColumnSpacing) / 2;
+        if (videoWorkSession is not { } session)
+            return;
+        var regionWidth = session.HasPhotoGroups
+            ? (VideoWorkShowcase.ActualWidth - VideoWorkShowcase.ColumnSpacing) / 2
+            : VideoWorkShowcase.ActualWidth;
         var regionHeight = VideoWorkShowcase.ActualHeight;
-        if (videoWorkSession is null || halfWidth <= 0 || regionHeight <= 0)
+        if (regionWidth <= 0 || regionHeight <= 0)
             return;
 
-        var targetArea = .40 * halfWidth * regionHeight;
-        var maxWidth = Math.Max(1, halfWidth - 40);
+        var targetArea = .40 * regionWidth * regionHeight;
+        var maxWidth = Math.Max(1, regionWidth - 40);
         // Both artwork slots sit between matching 28-point rows and 8-point gaps.
         var maxHeight = Math.Max(1, regionHeight - 88);
         var tapeScale = Math.Min(Math.Sqrt(targetArea / (WorkTapeWidth * WorkTapeHeight)),
             Math.Min(maxWidth / WorkTapeWidth, maxHeight / WorkTapeHeight));
-        var pileScale = Math.Min(Math.Sqrt(targetArea / (200 * 238)),
-            Math.Min(maxWidth / WorkPileWidth, maxHeight / WorkPileHeight));
         VideoWorkTapeArtwork.Width = WorkTapeWidth * tapeScale;
         VideoWorkTapeArtwork.Height = WorkTapeHeight * tapeScale;
+        if (!session.HasPhotoGroups)
+        {
+            VideoWorkTapeInward.X = 0;
+            return;
+        }
+
+        var pileScale = Math.Min(Math.Sqrt(targetArea / (200 * 238)),
+            Math.Min(maxWidth / WorkPileWidth, maxHeight / WorkPileHeight));
         VideoWorkPileArtwork.Width = WorkPileWidth * pileScale;
         VideoWorkPileArtwork.Height = WorkPileHeight * pileScale;
 
-        var innerSpace = (halfWidth - Math.Max(VideoWorkTapeArtwork.Width, VideoWorkPileArtwork.Width)) / 2;
-        var inward = Math.Clamp(innerSpace - 16, 0, halfWidth * .075);
+        var innerSpace = (regionWidth - Math.Max(VideoWorkTapeArtwork.Width, VideoWorkPileArtwork.Width)) / 2;
+        var inward = Math.Clamp(innerSpace - 16, 0, regionWidth * .075);
         VideoWorkTapeInward.X = inward;
         VideoWorkPileInward.X = -inward;
     }
@@ -185,7 +200,7 @@ public sealed partial class MainWindow
     {
         if (videoWorkSession is not { Browsing: false } session || workOpeningVisuals is not null)
             return;
-        session.OpeningFromPile = fromPile;
+        session.OpeningFromPile = fromPile && session.HasPhotoGroups;
         CancelWorkPhotoPeel();
         ResetWorkPileWheel();
         PresentWorkPhotoPile(session);
@@ -194,26 +209,32 @@ public sealed partial class MainWindow
 
     private void EnterVideoWork(VideoWorkSession session)
     {
-        var group = session.OverviewGroup;
-        session.Sort.Order = default;
-        WorkPhotoGroupPicker.ItemsSource = session.Groups.Select(item => item.Title).ToArray();
-        WorkPhotoGroupPicker.SelectedIndex = group;
-        session.PhotoGroup = group;
-        MediaSortMenu.Attach(WorkPhotoSortButton, () => session.Sort.Order, async order =>
+        if (session.HasPhotoGroups)
         {
-            if (session.Sort.Order == order)
-                return;
-            session.Sort.Order = order;
-            await ArrangeWorkPhotos(session);
-        });
-        WorkPhotoPane.Visibility = Visibility.Visible;
+            var group = session.OverviewGroup;
+            session.Sort.Order = default;
+            WorkPhotoGroupPicker.ItemsSource = session.Groups.Select(item => item.Title).ToArray();
+            WorkPhotoGroupPicker.SelectedIndex = group;
+            session.PhotoGroup = group;
+            MediaSortMenu.Attach(WorkPhotoSortButton, () => session.Sort.Order, async order =>
+            {
+                if (session.Sort.Order == order)
+                    return;
+                session.Sort.Order = order;
+                await ArrangeWorkPhotos(session);
+            });
+        }
+
+        session.Browsing = true;
+        WorkPhotoPane.Visibility = session.HasPhotoGroups ? Visibility.Visible : Visibility.Collapsed;
         LayoutWorkPhotoPane(PreviewWorkspace.ActualWidth);
 
         VideoWorkOverlay.Visibility = Visibility.Collapsed;
         OpenPreview([new Tile(session.Work.Video, 0)], 0, new(BrowseMode.Icons, 1), session.VideoPoster);
         FocusWorkPlaybackPane(session, video: !session.OpeningFromPile, FocusState.Programmatic);
         AnimateWorkArrival(PreviewStage, .55f);
-        ShowWorkPhotoGroup(session, opening: true);
+        if (session.HasPhotoGroups)
+            ShowWorkPhotoGroup(session, opening: true);
     }
 
     private static IEnumerable<Media> RankWorkTapeCovers(IEnumerable<(Media Media, uint Width, uint Height)> images) =>
@@ -239,7 +260,7 @@ public sealed partial class MainWindow
         try
         {
             List<(Media Media, uint Width, uint Height)> dimensions = [];
-            foreach (var candidate in session.Work.Samples.Where(item => item.Available))
+            foreach (var candidate in session.Work.TapeCoverCandidates.Where(item => item.Available))
             {
                 try
                 {
@@ -303,6 +324,8 @@ public sealed partial class MainWindow
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
         if (VideoWorkOverviewGroups.IsDropDownOpen || WorkPhotoGroupPicker.IsDropDownOpen ||
             focus is MenuFlyoutItemBase)
+            return;
+        if (args.Key == VirtualKey.Tab && !session.HasPhotoGroups)
             return;
 
         args.Handled = true;
@@ -502,7 +525,7 @@ public sealed partial class MainWindow
     private void ShowWorkPhotoGroup(VideoWorkSession session, bool opening = false)
     {
         session.Photos = session.Groups[session.PhotoGroup].Items;
-        session.PhotoIndex = opening ? session.OverviewPhotoIndex : 0;
+        session.PhotoIndex = opening ? Math.Max(0, session.OverviewPhotoIndex) : 0;
         WorkPhotoSortButton.IsEnabled = session.Photos.Count > 1;
         LoadWorkPhoto(session, opening);
     }
@@ -595,11 +618,11 @@ public sealed partial class MainWindow
 
     private void LayoutWorkPhotoPane(double width)
     {
-        var browsing = BrowsingVideoWork;
-        PreviewWorkspace.ColumnSpacing = browsing ? 12 : 0;
-        WorkPhotoColumn.Width = new(browsing ? 1 : 0, GridUnitType.Star);
+        var showsPhotos = videoWorkSession is { Browsing: true, HasPhotoGroups: true };
+        PreviewWorkspace.ColumnSpacing = showsPhotos ? 12 : 0;
+        WorkPhotoColumn.Width = new(showsPhotos ? 1 : 0, GridUnitType.Star);
 
-        var compact = browsing && width > 0 && width < 910;
+        var compact = showsPhotos && width > 0 && width < 910;
         VideoControlBar.ColumnSpacing = compact ? 2 : 7;
         VideoControlBar.Padding = compact ? new Thickness(4, 3, 4, 3) : new Thickness(10, 3, 10, 3);
         VideoBack.MinWidth = VideoForward.MinWidth = PlayPause.MinWidth = compact ? 32 : 44;
@@ -619,6 +642,7 @@ public sealed partial class MainWindow
         ResetWorkArrival(WorkPhotoImage);
         ResetWorkArrival(PreviewStage);
         StopWorkAura();
+        session.Browsing = false;
         session.PhotoGroup = -1;
         session.Photos = [];
         WorkPhotoPane.Visibility = Visibility.Collapsed;

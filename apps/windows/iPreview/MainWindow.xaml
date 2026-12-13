@@ -1500,7 +1500,8 @@
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.AccessibilityView="Raw" />
                     </Grid>
                 </Button>
-                <Grid Grid.Column="1" RowSpacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Grid x:Name="VideoWorkPhotoOverview" Grid.Column="1" RowSpacing="8"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Grid.RenderTransform>
                         <TranslateTransform x:Name="VideoWorkPileInward" />
                     </Grid.RenderTransform>
