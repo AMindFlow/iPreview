@@ -38,6 +38,31 @@ internal sealed unsafe class NativeFileMetadata : IDisposable
         finally { context.Free(); }
     }
 
+    internal static byte[]? ReadVideoArtwork(FileStream file, string format)
+    {
+        const ulong maxArtworkBytes = 16 * 1024 * 1024;
+        var fileSize = checked((ulong)file.Length);
+        var context = GCHandle.Alloc(file);
+        try
+        {
+            var result = ip_video_artwork(format, fileSize, ReadCallback, GCHandle.ToIntPtr(context),
+                out var offset, out var length);
+            if (result != 0 || length == 0 || length > maxArtworkBytes ||
+                offset > fileSize || length > fileSize - offset)
+                return null;
+
+            var artwork = new byte[(int)length];
+            file.Position = (long)offset;
+            file.ReadExactly(artwork);
+            return artwork;
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new IOException("无法载入媒体元信息组件。", error);
+        }
+        finally { context.Free(); }
+    }
+
     internal void Write(FileStream source, FileStream output, string title, string artist)
     {
         if (title.Contains('\0') || artist.Contains('\0'))
@@ -142,6 +167,11 @@ internal sealed unsafe class NativeFileMetadata : IDisposable
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static extern int ip_metadata_open([MarshalAs(UnmanagedType.LPUTF8Str)] string format,
         ulong size, ReadBytes read, IntPtr context, out Document metadata);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern int ip_video_artwork([MarshalAs(UnmanagedType.LPUTF8Str)] string format,
+        ulong size, ReadBytes read, IntPtr context, out ulong offset, out ulong length);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]

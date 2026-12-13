@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -5,6 +6,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
+using Windows.Media.Editing;
 using Windows.System;
 
 namespace IPreview;
@@ -44,6 +46,7 @@ public sealed partial class MainWindow
         }
     }
 
+    private const int WorkCoverPixelWidth = 540;
     private const double WorkTapeWidth = 196;
     private const double WorkTapeHeight = 332;
     private const double WorkPileWidth = 224;
@@ -256,48 +259,117 @@ public sealed partial class MainWindow
         var cancellation = request.Token;
         session.VideoPoster = ThumbnailOf(session.Work.Video.Id)?.Image;
         SetWorkTapeCover(null);
-        var posterTask = LoadWorkTapePoster(session, cancellation);
+        var posterTask = LoadWorkPlaybackPoster(session, cancellation);
         try
         {
-            List<(Media Media, uint Width, uint Height)> dimensions = [];
-            foreach (var candidate in session.Work.TapeCoverCandidates.Where(item => item.Available))
-            {
-                try
-                {
-                    var file = await OpenMediaFile(candidate, cancellation);
-                    using var stream = await file.OpenReadAsync().AsTask(cancellation);
-                    var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellation);
-                    dimensions.Add((candidate, decoder.OrientedPixelWidth, decoder.OrientedPixelHeight));
-                }
-                catch (Exception error) when (MediaFailure(error)) { }
-            }
-            foreach (var candidate in RankWorkTapeCovers(dimensions))
-            {
-                try
-                {
-                    var cover = await DecodeImage(candidate, 540, false, cancellationToken: cancellation);
-                    if (ReferenceEquals(videoWorkSession, session) && !cancellation.IsCancellationRequested)
-                        SetWorkTapeCover(cover);
-                    break;
-                }
-                catch (Exception error) when (MediaFailure(error)) { }
-            }
+            ImageSource? cover = await ReadWorkEmbeddedCover(session.Work.Video, cancellation);
+            cover ??= await ReadWorkLocalCover(session.Work, cancellation);
+            cover ??= await ReadWorkKeyframe(session.Work.Video, cancellation);
+            if (ReferenceEquals(videoWorkSession, session) && !cancellation.IsCancellationRequested)
+                SetWorkTapeCover(cover);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
         {
             await posterTask;
             if (ReferenceEquals(workTapeCoverRequest, request))
-            {
                 workTapeCoverRequest = null;
-                if (ReferenceEquals(videoWorkSession, session) && !cancellation.IsCancellationRequested &&
-                    VideoWorkTapeCover.ImageSource is null)
-                    SetWorkTapeCover(session.VideoPoster);
-            }
         }
     }
 
-    private async Task LoadWorkTapePoster(VideoWorkSession session, CancellationToken cancellation)
+    private static async Task<BitmapImage?> ReadWorkEmbeddedCover(Media video, CancellationToken cancellationToken)
+    {
+        var extension = Path.GetExtension(video.RelativePath).ToLowerInvariant();
+        if (!video.Available || extension is not (".mp4" or ".mov" or ".mkv" or ".webm"))
+            return null;
+
+        try
+        {
+            var artwork = await Task.Run(() =>
+            {
+                using var source = new FileStream(MediaFiles.OpenPath(video), FileMode.Open, FileAccess.Read, FileShare.Read);
+                return NativeFileMetadata.ReadVideoArtwork(source, extension[1..]);
+            }, cancellationToken);
+            if (artwork is null)
+                return null;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            using var input = new MemoryStream(artwork, writable: false);
+            using var stream = input.AsRandomAccessStream();
+            return await DecodeCoverStream(stream, WorkCoverPixelWidth, cancellationToken);
+        }
+        catch (Exception error) when (MediaFailure(error)) { return null; }
+    }
+
+    private static async Task<BitmapImage?> ReadWorkLocalCover(IndexedVideoWork work, CancellationToken cancellationToken)
+    {
+        List<(Media Media, uint Width, uint Height)> dimensions = [];
+        foreach (var candidate in work.TapeCoverCandidates.Where(item => item.Available))
+        {
+            try
+            {
+                var file = await OpenMediaFile(candidate, cancellationToken);
+                using var stream = await file.OpenReadAsync().AsTask(cancellationToken);
+                var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellationToken);
+                dimensions.Add((candidate, decoder.OrientedPixelWidth, decoder.OrientedPixelHeight));
+            }
+            catch (Exception error) when (MediaFailure(error)) { }
+        }
+        foreach (var candidate in RankWorkTapeCovers(dimensions))
+        {
+            if (await ReadCoverImage(candidate, WorkCoverPixelWidth, cancellationToken) is { } cover)
+                return cover;
+        }
+        return null;
+    }
+
+    private static async Task<ImageSource?> ReadWorkKeyframe(Media video, CancellationToken cancellationToken)
+    {
+        if (!video.Available)
+            return null;
+
+        using var nativeRequest = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        nativeRequest.CancelAfter(TimeSpan.FromSeconds(4));
+        var nativeToken = nativeRequest.Token;
+        try
+        {
+            var file = await OpenMediaFile(video, nativeToken);
+            var clip = await MediaClip.CreateFromFileAsync(file).AsTask(nativeToken);
+            var composition = new MediaComposition();
+            composition.Clips.Add(clip);
+            using var stream = await composition.GetThumbnailAsync(TimeSpan.Zero, WorkCoverPixelWidth, 0,
+                VideoFramePrecision.NearestKeyFrame).AsTask(nativeToken);
+            if (await DecodeCoverStream(stream, WorkCoverPixelWidth, nativeToken) is { } keyframe)
+                return keyframe;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+        catch (Exception error) when (MediaFailure(error) || error is NotSupportedException) { }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!LibVlcVideoPlayback.Supports(video.RelativePath))
+            return null;
+        try
+        {
+            var frame = await Task.Run(() => LibVlcVideoPlayback.ReadKeyframeAsync(MediaFiles.OpenPath(video),
+                cancellationToken), cancellationToken);
+            if (frame is not { } image)
+                return null;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var bitmap = new WriteableBitmap(image.Width, image.Height);
+            using var target = bitmap.PixelBuffer.AsStream();
+            target.Write(image.Pixels);
+            bitmap.Invalidate();
+            return bitmap;
+        }
+        catch (Exception error) when (MediaFailure(error) ||
+            error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
+    private async Task LoadWorkPlaybackPoster(VideoWorkSession session, CancellationToken cancellation)
     {
         if (session.VideoPoster is not null || !session.Work.Video.Available)
             return;
