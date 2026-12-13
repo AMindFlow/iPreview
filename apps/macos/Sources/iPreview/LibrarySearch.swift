@@ -197,6 +197,7 @@ struct LibrarySearchPanel: View {
                 .padding(.horizontal, 19)
                 .padding(.vertical, 16)
                 .zIndex(1)
+                .layoutPriority(1)
             Divider().padding(.horizontal, 14)
             if tagPrefix != nil {
                 suggestionList
@@ -215,6 +216,7 @@ struct LibrarySearchPanel: View {
             shortcutHints
                 .padding(.horizontal, 17)
                 .padding(.vertical, 10)
+                .layoutPriority(1)
         }
         .contentShape(.rect(cornerRadius: 25))
     }
@@ -298,7 +300,7 @@ struct LibrarySearchPanel: View {
                     .padding(7)
                 }
             }
-            .frame(height: CGFloat(max(1, min(suggestions.count, 5))) * 34 + 14)
+            .frame(minHeight: 48, maxHeight: CGFloat(max(1, min(suggestions.count, 5))) * 34 + 14)
             .onChange(of: selectedSuggestion) { _, index in
                 if let index { reader.scrollTo(index) }
             }
@@ -391,7 +393,7 @@ struct LibrarySearchPanel: View {
                 }
                 .padding(7)
             }
-            .frame(height: CGFloat(min(results.count, 5)) * 44 + CGFloat(groups.count) * 19 + 14)
+            .frame(minHeight: 48, maxHeight: CGFloat(min(results.count, 5)) * 44 + CGFloat(groups.count) * 19 + 14)
             .focusable()
             .focusEffectDisabled()
             .focused(focus, equals: .searchResults)
