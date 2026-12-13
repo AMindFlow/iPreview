@@ -29,7 +29,7 @@ enum MediaImages {
     }
 
     static func cassetteCover(for work: IndexedVideoWork) async -> CGImage? {
-        let ranked = work.samples.compactMap { media -> (url: URL, distance: Double, area: Double, name: String)? in
+        let ranked = work.tapeCoverCandidates.compactMap { media -> (url: URL, distance: Double, area: Double, name: String)? in
             guard !Task.isCancelled, let url = try? media.readableURL(),
                   let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

@@ -22,7 +22,7 @@ struct VideoWorkWorkspace: View {
     private var canSeek: Bool { video.duration > 0 && video.message == nil }
 
     init(work: IndexedVideoWork, video: VideoPlayback, albums: [VideoWorkPreviewSession.Album],
-         initialAlbum: Int, initialPhotoID: Int64, initialSelection: VideoWorkPreviewSession.Collectible,
+         initialAlbum: Int, initialPhotoID: Int64?, initialSelection: VideoWorkPreviewSession.Collectible,
          revision: Int) {
         self.work = work
         self.video = video
@@ -34,24 +34,13 @@ struct VideoWorkWorkspace: View {
     }
 
     var body: some View {
-        SortedMedia(request: MediaSortRequest(items: albums[selectedAlbum].photos, sort: sort, revision: revision)) { photos in
-            let position = photos.firstIndex { $0.id == selectedPhoto } ?? 0
-            VideoWorkColumns {
-                videoPane
-                    .modifier(WorkPaneFrame(active: pane == .video, reduceMotion: reduceMotion))
-                    .padding(.horizontal, 7)
-            } right: {
-                photoPane(photos, position: position)
-                    .modifier(WorkPaneFrame(active: pane == .photos, reduceMotion: reduceMotion))
-                    .padding(.horizontal, 7)
-            }
-            .background {
-                VideoWorkEvents { event in
-                    handle(event, photos: photos, position: position)
-                } onClick: { left in
-                    pane = left ? .video : .photos
+        Group {
+            if albums.isEmpty {
+                workspace(photos: [])
+            } else {
+                SortedMedia(request: MediaSortRequest(items: albums[selectedAlbum].photos, sort: sort, revision: revision)) {
+                    workspace(photos: $0)
                 }
-                .allowsHitTesting(false)
             }
         }
         .task {
@@ -59,6 +48,33 @@ struct VideoWorkWorkspace: View {
             if !Task.isCancelled { focus = pane == .video ? .video : .photos }
         }
         .accessibilityIdentifier("video-work-workspace")
+    }
+
+    private func workspace(photos: [Media]) -> some View {
+        let position = photos.firstIndex { $0.id == selectedPhoto } ?? 0
+        return Group {
+            if photos.isEmpty {
+                videoPane
+            } else {
+                VideoWorkColumns {
+                    videoPane
+                        .modifier(WorkPaneFrame(active: pane == .video, reduceMotion: reduceMotion))
+                        .padding(.horizontal, 7)
+                } right: {
+                    photoPane(photos, position: position)
+                        .modifier(WorkPaneFrame(active: pane == .photos, reduceMotion: reduceMotion))
+                        .padding(.horizontal, 7)
+                }
+            }
+        }
+        .background {
+            VideoWorkEvents { event in
+                handle(event, photos: photos, position: position)
+            } onClick: { left in
+                pane = photos.isEmpty || left ? .video : .photos
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private var videoPane: some View {
@@ -194,7 +210,7 @@ struct VideoWorkWorkspace: View {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = Int(event.keyCode)
         if key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
-            if !event.isARepeat {
+            if !photos.isEmpty && !event.isARepeat {
                 pane = pane == .video ? .photos : .video
                 focus = pane == .video ? .video : .photos
             }
