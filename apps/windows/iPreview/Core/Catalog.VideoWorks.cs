@@ -28,12 +28,23 @@ internal sealed partial class Catalog
             .ToLookup(image => image.Video);
         return works.Select(work =>
         {
+            var video = mediaById[work.Id];
+            var root = IndexedVideoWork.AlbumPath(video.RelativePath, work.Structure);
             var entries = images[work.Id];
             var samples = entries.Where(image => image.Role == "sample").Select(image => image.Media).ToArray();
-            var photoSets = entries.Where(image => image.Role != "sample").GroupBy(image => image.Set)
-                .Select(book => new IndexedVideoPhotoSet(book.FirstOrDefault(image => image.Role == "cover").Media,
-                    book.Where(image => image.Role == "photo").Select(image => image.Media).ToArray())).ToArray();
-            return new IndexedVideoWork(mediaById[work.Id], work.Structure, samples, photoSets);
+            var books = entries.Where(image => image.Role != "sample").GroupBy(image => image.Set).ToArray();
+            // Older compact works recorded their one root image as a sample.
+            var legacyCover = work.Structure == VideoWorkStructure.Compact && books.Length == 1 &&
+                samples.Length == 1 && samples[0].ParentRelativePath == root ? samples[0] : null;
+            var photoSets = books.Select(book =>
+            {
+                var photos = book.Where(image => image.Role == "photo").Select(image => image.Media).ToArray();
+                var parent = photos[0].ParentRelativePath;
+                var title = parent == root ? "同层图片" : SourceRename.SplitPath(parent).Leaf;
+                return new IndexedVideoPhotoSet(title, book.FirstOrDefault(image => image.Role == "cover").Media ?? legacyCover,
+                    photos);
+            }).ToArray();
+            return new IndexedVideoWork(video, work.Structure, samples, photoSets);
         }).ToList();
     }
 

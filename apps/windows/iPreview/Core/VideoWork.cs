@@ -47,26 +47,29 @@ internal sealed record VideoWork(string Root, VideoWorkStructure Structure, Scan
 
         if (rootVideos.Length != 0)
         {
-            if (photoFolders.Length == 0)
+            var rootImages = byParent[""].Where(media => media.IsImage).ToArray();
+            if (rootImages.Length == 0 && photoFolders.Length == 0)
                 return new VideoWorkRecognition.Unrecognized();
             if (rootVideos.Length != 1 || photoFolders.Length != directFolders.Length ||
                 nestedFolders.Any(group => group.Any(media => media.IsVideo)))
                 return new VideoWorkRecognition.Ambiguous();
 
-            var rootImages = byParent[""].Where(media => media.IsImage).ToArray();
-            var markedSamples = rootImages.Where(media => Stem(media) == SamplesName).ToArray();
-            if (markedSamples.Length > 1)
-                return new VideoWorkRecognition.Ambiguous();
-            var samples = markedSamples.Length == 0 && rootImages.Length == 1 ? rootImages : markedSamples;
             var legacyBook = photoFolders.SingleOrDefault(group => group.Key == LegacyBookContainer);
-            var usesLegacyCompactRoles = markedSamples.Length == 1 && legacyBook is not null &&
+            var usesLegacyCompactRoles = rootImages.Count(media => Stem(media) == SamplesName) == 1 &&
+                legacyBook is not null &&
                 !nestedFolders.Any(group => SourceRename.SplitPath(group.Key).Parent == LegacyBookContainer);
-            var folder = usesLegacyCompactRoles ? legacyBook :
-                photoFolders.Length == 1 && nestedFolders.Length == 0 ? photoFolders[0] : null;
-            if (folder is null)
+            if (!usesLegacyCompactRoles && (photoFolders.Length > 1 || nestedFolders.Length > 0))
                 return new VideoWorkRecognition.Ambiguous();
-            var book = new VideoPhotoSet(folder.Key, null, Sorted(folder));
-            return new VideoWorkRecognition.Recognized(new(root, VideoWorkStructure.Compact, rootVideos[0], samples, [book]));
+
+            var singleRootImage = rootImages.Length == 1 ? rootImages[0] : null;
+            List<VideoPhotoSet> compactPhotoSets = [];
+            if (rootImages.Length > 1)
+                compactPhotoSets.Add(new("", null, Sorted(rootImages)));
+            var folder = usesLegacyCompactRoles ? legacyBook : photoFolders.FirstOrDefault();
+            if (folder is not null)
+                compactPhotoSets.Add(new(folder.Key, singleRootImage, Sorted(folder)));
+            return new VideoWorkRecognition.Recognized(new(root, VideoWorkStructure.Compact, rootVideos[0],
+                compactPhotoSets.Count == 0 ? rootImages : [], compactPhotoSets));
         }
 
         var folderVideos = directFolders.SelectMany(group => group).Where(media => media.IsVideo).ToArray();
@@ -117,14 +120,14 @@ internal abstract record VideoWorkMembership
     public sealed record Image(string VideoPath, VideoWorkImageRole Role, int Set, int Position) : VideoWorkMembership;
 }
 
-internal sealed record IndexedVideoPhotoSet(Media? Cover, IReadOnlyList<Media> Photos)
-{
-    public string Title => Photos[0].RelativePath.Split('/')[^2];
-}
+internal sealed record IndexedVideoPhotoSet(string Title, Media? Cover, IReadOnlyList<Media> Photos);
 
 internal sealed record IndexedVideoWork(Media Video, VideoWorkStructure Structure,
     IReadOnlyList<Media> Samples, IReadOnlyList<IndexedVideoPhotoSet> PhotoSets)
 {
+    public IReadOnlyList<Media> BrowsableSamples => Structure == VideoWorkStructure.Complete ? Samples : [];
+    public IReadOnlyList<Media> TapeCoverCandidates =>
+        Structure == VideoWorkStructure.Complete || PhotoSets.Count == 0 ? Samples : [];
     public string RelativePath => AlbumPath(Video.RelativePath, Structure);
     public static string AlbumPath(string videoPath, VideoWorkStructure structure) =>
         string.Join('/', videoPath.Split('/').SkipLast(structure == VideoWorkStructure.Complete ? 2 : 1));

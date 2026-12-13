@@ -44,6 +44,7 @@ struct CatalogChecks {
         try checkVideoWorks()
         try await checkVideoWorkIndex()
         try await checkFlexibleVideoWorks()
+        try await checkCompactRootImages()
         try await checkLegacyVideoWorkRescan()
         try await checkLegacyWorkRolesWithExtraPictures()
         try await checkLegacyWorkAlbumOrganization()
@@ -253,14 +254,14 @@ struct CatalogChecks {
         let catalog = try Catalog(directory: fixtures.databaseDirectory)
         let cases: [(directory: String, layout: Layout, work: String, previous: [String], added: String)] = [
             ("Legacy Multi", .multiCreator, "Work", [
-                "Work/视频/movie.mp4", "Work/视频/幕后.jpg", "Work/官方样张/sample.jpg",
+                "Work/视频/movie.mp4", "Work/官方样张/sample.jpg",
                 "Maker/Album/keep.png",
             ], "Work/附加写真集/写真集/图片.png"),
             ("Legacy Creator", .creator, "", [
-                "视频/movie.mp4", "视频/幕后.jpg", "官方样张/sample.jpg",
+                "视频/movie.mp4", "官方样张/sample.jpg",
             ], "附加写真集/写真集/图片.png"),
             ("Legacy Flat", .flat, "", [
-                "movie.mp4", "官方样张.jpg", "keep.png",
+                "movie.mp4",
             ], "附加写真集/图片.png"),
         ]
 
@@ -274,15 +275,21 @@ struct CatalogChecks {
             let source = try required(before.sources.first { $0.path == inspection.root.path })
             let original = before.media.filter { $0.source.id == source.id }
             try verify(original.contains { $0.name == "movie.mp4" })
-            try verify(test.layout == .flat || original.contains { $0.name == "幕后.jpg" })
+            try verify(test.layout == .flat || original.contains { $0.name == "sample.jpg" })
             try verify(!before.videoWorks.contains { $0.video.source.id == source.id })
 
             try fixtures.file(test.directory + "/" + test.added)
+            if test.layout == .flat { try fixtures.file(test.directory + "/官方样张.jpg") }
             try await catalog.update(source: source, entries: SourceScanner.rescan(source))
             let rescanned = try await catalog.snapshot()
             let result = try required(rescanned.videoWorks.first { $0.video.source.id == source.id })
             try verify(result.relativePath == test.work && result.video.source.layout == test.layout)
-            try verify(result.samples.count == 1 && result.photoSets.first?.photos.count == 1)
+            try verify(result.photoSets.first?.photos.count == 1)
+            if test.layout == .flat {
+                try verify(result.samples.isEmpty && result.photoSets.first?.cover?.name == "官方样张.jpg")
+            } else {
+                try verify(result.samples.count == 1)
+            }
             let available = Dictionary(uniqueKeysWithValues: rescanned.media.filter {
                 $0.source.id == source.id && $0.existsInSource
             }.map { ($0.relativePath, $0.id) })
@@ -343,7 +350,7 @@ struct CatalogChecks {
         let flat = try required(initial.videoWorks.first { $0.structure == .compact })
         try verify(work.relativePath == "Maker/Complete" && work.samples.map(\.name) == ["样张.jpg"])
         try verify(work.photoSets.first?.cover?.name == "封面.jpg")
-        try verify(flat.relativePath.isEmpty && flat.photoSets.first?.cover == nil)
+        try verify(flat.relativePath.isEmpty && flat.photoSets.first?.cover?.name == "官方样张.jpg")
         for source in initial.sources {
             let scan = try SourceScanner.scan(source)
             try verify(scan.matches(initial, for: source))
@@ -454,19 +461,21 @@ struct CatalogChecks {
 
         let compactSample = fixtures.directory("CompactSample")
         guard case .recognized(let work) = try SourceScanner.inspectVideoWork(compactSample, dataDirectory: fixtures.databaseDirectory) else {
-            throw CheckFailure(location: "未识别带任意命名样张的简化作品")
+            throw CheckFailure(location: "未识别带任意命名子册封面的简化作品")
         }
-        try verify(work.samples.map(\.relativePath) == ["preview.png"])
+        try verify(work.samples.isEmpty && work.photoSets.first?.cover?.relativePath == "preview.png")
         try fixtures.file("CompactSample/extra.jpg")
         guard case .recognized(let twoImages) = try SourceScanner.inspectVideoWork(compactSample, dataDirectory: fixtures.databaseDirectory) else {
             throw CheckFailure(location: "根目录普通图片影响作品识别")
         }
-        try verify(twoImages.samples.isEmpty)
+        try verify(twoImages.samples.isEmpty && twoImages.photoSets.count == 2)
         try fixtures.file("CompactSample/官方样张.jpg")
         try fixtures.file("CompactSample/官方样张.png")
-        guard case .ambiguous = try SourceScanner.inspectVideoWork(compactSample, dataDirectory: fixtures.databaseDirectory) else {
-            throw CheckFailure(location: "多个样张标记应报告歧义")
+        guard case .recognized(let markedImages) = try SourceScanner.inspectVideoWork(compactSample, dataDirectory: fixtures.databaseDirectory) else {
+            throw CheckFailure(location: "同层图片的文件名不应阻止识别简化作品")
         }
+        try verify(Set(markedImages.photoSets[0].photos.map(\.relativePath)) ==
+                   ["extra.jpg", "preview.png", "官方样张.jpg", "官方样张.png"])
 
         let ordinary = try SourceScanner.inspect(fixtures.directory("Ordinary"), dataDirectory: fixtures.databaseDirectory)
         let ordinaryCandidate = try required(ordinary.candidates.first)
@@ -484,6 +493,70 @@ struct CatalogChecks {
         guard case .ambiguous = try SourceScanner.inspectVideoWork(coverOnly, dataDirectory: fixtures.databaseDirectory) else {
             throw CheckFailure(location: "只有专用封面且无照片的图册应报告歧义")
         }
+    }
+
+    static func checkCompactRootImages() async throws {
+        let fixtures = try Fixtures()
+        let cases: [(String, [String], [String], [String], String?)] = [
+            ("Tape", ["cover.jpg"], ["cover.jpg"], [], nil),
+            ("Covered", ["cover.jpg", "Book/page.jpg"], [], ["Book"], "cover.jpg"),
+            ("Root", ["2.jpg", "10.jpg", "官方样张.jpg"], [], ["同层图片"], nil),
+            ("Both", ["2.jpg", "10.jpg", "官方样张.jpg", "Book/page.jpg"], [], ["同层图片", "Book"], nil),
+        ]
+        let catalog = try Catalog(directory: fixtures.databaseDirectory)
+        for (name, images, _, _, _) in cases {
+            for path in ["main.mp4"] + images { try fixtures.file("Parent/\(name)/\(path)") }
+            let direct = try SourceScanner.inspect(fixtures.directory("Parent/\(name)"), dataDirectory: fixtures.databaseDirectory)
+            try await catalog.importSource(root: direct.root, candidate: required(direct.candidates.first))
+        }
+        let parent = try SourceScanner.inspect(fixtures.directory("Parent"), dataDirectory: fixtures.databaseDirectory)
+        try await catalog.importSource(root: parent.root, candidate: required(parent.candidates.first))
+
+        let snapshot = try await catalog.snapshot()
+        try verify(snapshot.videoWorks.count == cases.count * 2)
+        for (name, images, tape, titles, cover) in cases {
+            let works = snapshot.videoWorks.filter { $0.title == name }
+            try verify(works.count == 2)
+            for work in works {
+                try verify(work.structure == .compact && work.browsableSamples.isEmpty)
+                try verify(work.tapeCoverCandidates.map(\.name) == tape && work.photoSets.map(\.title) == titles)
+                try verify(work.photoSets.last?.cover?.name == cover)
+                try verify(work.photoSets.flatMap(\.photos).map(\.name) ==
+                           images.map { ($0 as NSString).lastPathComponent }.filter { $0 != "cover.jpg" })
+            }
+        }
+
+        let exportedFile = fixtures.directory("root-images.json")
+        try await catalog.portableBackup().encoded().write(to: exportedFile)
+        let backup = try PortableLibraryBackup.load(exportedFile)
+        let restoredData = fixtures.directory("Restore")
+        let restore = try Catalog(directory: restoredData)
+        let moved = fixtures.directory("Relocated")
+        try FileManager.default.copyItem(at: parent.root, to: moved)
+        // Map the separately registered direct sources to disjoint copies.
+        let directCopy = fixtures.directory("Relocated direct")
+        try FileManager.default.copyItem(at: parent.root, to: directCopy)
+        let mappings = Dictionary(uniqueKeysWithValues: snapshot.sources.map {
+            ($0.id, $0.path == parent.root.path ? moved :
+                directCopy.appendingPathComponent($0.name, isDirectory: true))
+        })
+        let preview = try backup.preview(mappings: mappings, dataDirectory: restoredData)
+        try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: restoredData)
+        let restored = try await restore.snapshot()
+        for work in snapshot.videoWorks {
+            let copy = try required(restored.videoWorks.first { $0.id == work.id })
+            try verify(copy.tapeCoverCandidates.map(\.id) == work.tapeCoverCandidates.map(\.id) &&
+                       copy.photoSets.map(\.title) == work.photoSets.map(\.title) &&
+                       copy.photoSets.map { $0.cover?.id } == work.photoSets.map { $0.cover?.id } &&
+                       copy.photoSets.map { $0.photos.map(\.id) } == work.photoSets.map { $0.photos.map(\.id) })
+        }
+
+        let tape = try required(snapshot.videoWorks.first { $0.title == "Tape" && $0.relativePath.isEmpty })
+        try fixtures.file("Parent/Tape/Book/photo.jpg")
+        try await catalog.update(source: tape.video.source, entries: SourceScanner.rescan(tape.video.source))
+        let rescanned = try await catalog.snapshot()
+        let withBook = try required(rescanned.videoWorks.first { $0.id == tape.id })
+        try verify(withBook.tapeCoverCandidates.isEmpty && withBook.photoSets.first?.cover?.id == tape.tapeCoverCandidates.first?.id)
     }
 
     static func checkLegacyWorkAlbumOrganization() async throws {
@@ -601,13 +674,16 @@ struct CatalogChecks {
         try verify(album.favorite && album.ratingHalf == 7 && album.tags.map(\.id) == [31] &&
                    album.configuredCoverIDs == [9, 10] && album.effectiveCoverIDs == [9, 10])
         try verify(work.video.id == 8 && work.samples.map(\.id) == [9] && work.photoSets.first?.photos.map(\.id) == [10])
+        try verify(work.tapeCoverCandidates.isEmpty && work.browsableSamples.isEmpty && work.photoSets.first?.cover?.id == 9)
 
         try await catalog.update(source: source, entries: SourceScanner.rescan(source))
         let rescanned = try await catalog.snapshot()
         let indexedTracks = rescanned.media.filter { $0.kind == .audio && $0.parentRelativePath == "Music" }
         try verify(Set(indexedTracks.map(\.relativePath)) == Set(tracks))
         try verify(indexedTracks.allSatisfy { $0.isAvailable && $0.id > 50 && $0.album == "Music" })
-        try verify(rescanned.videoWorks.first == work && rescanned.albums == migrated.albums)
+        let rescannedWork = try required(rescanned.videoWorks.first)
+        try verify(rescannedWork.video.id == work.video.id && rescannedWork.samples.isEmpty &&
+                   rescannedWork.photoSets == work.photoSets && rescanned.albums == migrated.albums)
         try verify(rescanned.media.first { $0.relativePath == "Work/sidecar.wav" }?.kind == .audio)
 
         let music = try SourceScanner.inspect(sourceURL.appendingPathComponent("Music"), dataDirectory: fixtures.databaseDirectory)
@@ -856,7 +932,7 @@ struct CatalogChecks {
             "Complete/附加写真集/写真集 2/封面.jpg", "Complete/附加写真集/写真集 2/图片.png",
             "Compact/影片.MOV", "Compact/官方样张.jpg", "Compact/其他.jpg",
             "Compact/附加写真集/图片 10.png", "Compact/附加写真集/图片 2.png",
-            "Ordinary/影片.mp4", "Ordinary/其他.jpg",
+            "Ordinary/影片.mp4",
         ] {
             try fixtures.file(path)
         }
@@ -881,9 +957,9 @@ struct CatalogChecks {
             throw CheckFailure(location: "简化作品目录无法识别")
         }
         try verify(flat.structure == .compact && flat.video.relativePath == "影片.MOV")
-        try verify(flat.samples.map(\.relativePath) == ["官方样张.jpg"])
-        try verify(flat.photoSets.count == 1 && flat.photoSets[0].cover == nil)
-        try verify(flat.photoSets[0].photos.map(\.relativePath) == ["附加写真集/图片 2.png", "附加写真集/图片 10.png"])
+        try verify(flat.samples.isEmpty && flat.photoSets.count == 2)
+        try verify(Set(flat.photoSets[0].photos.map(\.relativePath)) == ["官方样张.jpg", "其他.jpg"])
+        try verify(flat.photoSets[1].photos.map(\.relativePath) == ["附加写真集/图片 2.png", "附加写真集/图片 10.png"])
 
         let ordinary = fixtures.directory("Ordinary")
         guard case .unrecognized = try SourceScanner.inspectVideoWork(ordinary, dataDirectory: fixtures.databaseDirectory) else {
@@ -896,7 +972,7 @@ struct CatalogChecks {
         guard case .ambiguous = try SourceScanner.inspectVideoWork(compactRoot, dataDirectory: fixtures.databaseDirectory) else {
             throw CheckFailure(location: "额外层级中发现多个主视频时应报告歧义")
         }
-        try fixtures.file("Compact/第二个影片.mp4")
+        try fixtures.file("Compact/SAMPLE.mkv")
         guard case .ambiguous = try SourceScanner.inspectVideoWork(compactRoot, dataDirectory: fixtures.databaseDirectory) else {
             throw CheckFailure(location: "多个主视频应报告歧义")
         }
@@ -996,6 +1072,7 @@ struct CatalogChecks {
         var malformed = try required(JSONSerialization.jsonObject(with: exported) as? [String: Any])
         var tables = try required(malformed["tables"] as? [String: [[Any]]])
         let malformedFile = fixtures.directory("work-without-photos.json")
+        tables["video_work_images"] = []
         for name in ["3.flac", "4.mp4"] {
             tables["video_works"] = [[try required(byName[name]), "compact"]]
             malformed["tables"] = tables
@@ -1291,7 +1368,9 @@ struct CatalogChecks {
         try verify(cleanup.paths == [photo.relativePath] && cleanup.collectionReferences == 1)
         try await catalog.cleanMissing(cleanup)
         let cleaned = try await catalog.snapshot()
-        try verify(cleaned.videoWorks.isEmpty)
+        let coverOnly = try required(cleaned.videoWorks.first)
+        try verify(coverOnly.id == work.id && coverOnly.photoSets.isEmpty &&
+                   coverOnly.tapeCoverCandidates.first?.id == work.photoSets.first?.cover?.id)
         try verify(cleaned.media.contains { $0.id == work.video.id && $0.isAvailable })
         try verify(cleaned.media.contains { $0.name == "new.mp3" && $0.isAvailable })
         try verify(!cleaned.media.contains { $0.id == photo.id })
