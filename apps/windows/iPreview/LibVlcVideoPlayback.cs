@@ -203,7 +203,7 @@ internal sealed class LibVlcVideoPlayback : IDisposable
         return tracks;
     }
 
-    internal void SetRate(double rate) => LibVlcNative.SetRate(player, (float)rate);
+    internal bool SetRate(double rate) => LibVlcNative.SetRate(player, (float)rate) == 0;
     internal bool SelectSubtitle(int id) => LibVlcNative.SetSubtitle(player, id) == 0;
 
     private static TimeSpan PlaybackTime(long milliseconds) =>

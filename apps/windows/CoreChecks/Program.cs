@@ -24,6 +24,12 @@ seek.Reset();
 Check(seek.Observe(60, 4.2, playing: false) is null && seek.Target is null, "drop previous intent on media change");
 seek.RequestPosition(7, 5);
 Check(seek.Observe(60, 6.6, playing: false) is null && seek.Target is null, "recover from an unacknowledged seek");
+seek.RequestPosition(40, 7);
+seek.RequestPosition(25, 7.05);
+Check(seek.Observe(50, 7.1, playing: true, rate: 10) is null && seek.Target == 25,
+    "reject an old clock at high playback speed");
+Check(seek.Observe(40.9, 7.15, playing: true, rate: 10) == 25,
+    "advance a queued seek when high-speed playback has moved beyond the initial target");
 
 var list = new BrowseLayout(BrowseMode.List, 1);
 Check(list.NeighborOf(1, 3, BrowseDirection.Up) == 0 &&

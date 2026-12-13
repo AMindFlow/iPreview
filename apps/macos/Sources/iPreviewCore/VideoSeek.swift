@@ -27,12 +27,12 @@ public struct VideoSeek {
         return nil
     }
 
-    public mutating func observe(_ seconds: Double, at now: Double, playing: Bool) -> Request? {
+    public mutating func observe(_ seconds: Double, at now: Double, playing: Bool, rate: Double = 1) -> Request? {
         guard let active else { return nil }
         let age = now - active.started
         let delta = seconds - active.seconds
         let seekTolerance = 0.08
-        let ahead = playing ? min(age, 0.65) + seekTolerance : seekTolerance
+        let ahead = playing ? min(age, 0.65) * rate + seekTolerance : seekTolerance
         // A seek that an engine cannot complete must eventually return to its actual position.
         guard (-seekTolerance...ahead).contains(delta) || age >= 1.5 else { return nil }
         return complete(active, at: now)

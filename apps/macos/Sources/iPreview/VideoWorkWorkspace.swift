@@ -60,6 +60,9 @@ struct VideoWorkWorkspace: View {
             await Task.yield()
             if !Task.isCancelled { focus = pane == .video ? .video : .photos }
         }
+        .onChange(of: focus) { _, control in
+            if control != .timeline { timelineKeyboardFocus = false }
+        }
         .accessibilityIdentifier("video-work-workspace")
     }
 
@@ -90,7 +93,7 @@ struct VideoWorkWorkspace: View {
             .onTapGesture { focus = .video }
 
             VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 8,
-                          showsKeyboardFocus: $timelineKeyboardFocus)
+                          showsKeyboardFocus: $timelineKeyboardFocus, marksElapsedOnKeyboardFocus: true)
             videoButtons
         }
         .accessibilityIdentifier("video-work-player")
@@ -221,10 +224,12 @@ struct VideoWorkWorkspace: View {
                     timelineKeyboardFocus = true
                 }
             case kVK_UpArrow:
-                if focus == .timeline { focus = .video }
+                if focus == .timeline {
+                    timelineKeyboardFocus = false
+                    focus = .video
+                }
             case kVK_LeftArrow, kVK_RightArrow:
                 if canSeek {
-                    timelineKeyboardFocus = focus == .timeline
                     let step = focus == .timeline ? 0.25 : 15.0
                     video.seek(video.elapsed + (key == kVK_LeftArrow ? -step : step))
                 }

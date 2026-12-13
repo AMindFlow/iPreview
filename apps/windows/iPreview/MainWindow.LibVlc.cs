@@ -164,7 +164,8 @@ public sealed partial class MainWindow
                     Interlocked.Exchange(ref queued, 0);
                 }
             };
-            fallback.SetRate(playbackRate);
+            if (!fallback.SetRate(playbackRate))
+                playbackRate = 1;
             fallback.Play();
             playbackClock.Start();
         }
@@ -208,7 +209,7 @@ public sealed partial class MainWindow
         RefreshFallbackSubtitles(fallback, state);
         PlayPause.IsEnabled = fallbackBitmap is not null;
         UpdateVideoTime(state == LibVlcNative.State.Ended ? duration : fallback.Position,
-            duration, fallback.CanSeek, state == LibVlcNative.State.Playing);
+            duration, fallback.CanSeek, state == LibVlcNative.State.Playing, playbackRate);
     }
 
     private void ShowFallbackError(string? systemError, string detail)

@@ -2,14 +2,16 @@ import SwiftUI
 
 struct VideoPlaybackSettings: View {
     let video: VideoPlayback
-    private static let rates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+    private static let rates: [Float] = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10]
 
     var body: some View {
         Menu {
             Menu("倍速") {
                 Picker("倍速", selection: Binding(get: { video.rate }, set: { video.setRate($0) })) {
                     ForEach(Self.rates, id: \.self) { rate in
-                        Text("\(rate.formatted(.number.precision(.fractionLength(0...2))))×").tag(rate)
+                        Text(rateTitle(rate))
+                            .tag(rate)
+                            .disabled(!video.supportsRate(rate))
                     }
                 }
                 .pickerStyle(.inline)
@@ -41,5 +43,12 @@ struct VideoPlaybackSettings: View {
         .accessibilityLabel("播放设置")
         .accessibilityIdentifier("video-playback-settings")
         .help("播放设置")
+    }
+
+    private func rateTitle(_ rate: Float) -> String {
+        let title = "\(rate.formatted(.number.precision(.fractionLength(0...2))))×"
+        if !video.supportsRate(rate) { return title + "（此视频不支持）" }
+        if video.fallback != nil && (rate < 0.25 || rate > 4) { return title + "（无声）" }
+        return title
     }
 }

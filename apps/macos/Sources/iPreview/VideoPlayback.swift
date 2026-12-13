@@ -123,7 +123,7 @@ final class VideoPlayback {
         do {
             let fallback = try VLCPlayback(url: url)
             self.fallback = fallback
-            fallback.setRate(rate)
+            if !fallback.setRate(rate) { rate = 1 }
             fallbackClock = Task { @MainActor [weak self] in
                 var displayedPicture = false
                 var reachedEnd = false
@@ -152,7 +152,7 @@ final class VideoPlayback {
                     if length > 0 { self.duration = length }
                     let reported = state == .ended ? self.duration : position
                     if let next = self.videoSeek.observe(reported, at: ProcessInfo.processInfo.systemUptime,
-                                                         playing: state == .playing) {
+                                                         playing: state == .playing, rate: Double(self.rate)) {
                         fallback.seek(next.seconds)
                     }
                     self.updateElapsed(reported)
@@ -183,7 +183,15 @@ final class VideoPlayback {
         }
     }
 
+    func supportsRate(_ value: Float) -> Bool {
+        guard fallback == nil, let item = player.currentItem, item.status == .readyToPlay else { return true }
+        if value < 0.5 { return item.canPlaySlowForward }
+        if value > 2 { return item.canPlayFastForward }
+        return true
+    }
+
     func setRate(_ value: Float) {
+        guard supportsRate(value) else { return }
         if let fallback {
             guard fallback.setRate(value) else { return }
         } else {

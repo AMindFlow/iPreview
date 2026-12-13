@@ -783,7 +783,7 @@ private struct PreviewTitleBar: View {
         let media = session.media
         let clipboard = NSPasteboard.general
         clipboard.clearContents()
-        if clipboard.setString(media.name, forType: .string), media.kind == .image {
+        if clipboard.setString(media.name, forType: .string), media.kind == .image || media.kind == .video {
             feedback = CopyFeedback(mediaID: media.id)
         }
     }

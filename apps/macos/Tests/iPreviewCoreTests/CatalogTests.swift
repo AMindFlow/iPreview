@@ -186,6 +186,11 @@ struct CatalogChecks {
         _ = seek.request(7, at: 4)
         try verify(seek.complete(tail, at: 4.1) == nil && seek.target == 7)
         try verify(seek.observe(60, at: 5.6, playing: false) == nil && seek.target == nil)
+
+        _ = seek.request(40, at: 6)
+        _ = seek.request(25, at: 6.05)
+        try verify(seek.observe(50, at: 6.1, playing: true, rate: 10) == nil && seek.target == 25)
+        try verify(seek.observe(40.9, at: 6.15, playing: true, rate: 10)?.seconds == 25)
     }
 
     static func checkCatalogCompatibilityBackup() throws {

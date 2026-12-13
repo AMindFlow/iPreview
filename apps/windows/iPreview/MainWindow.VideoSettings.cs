@@ -14,7 +14,7 @@ public sealed partial class MainWindow
 {
     private sealed record SubtitleTrack(int Index, string Label, string Name, string Language, bool IsFallback);
 
-    private static readonly double[] PlaybackRates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    private static readonly double[] PlaybackRates = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10];
     private static readonly SubtitleTrack SubtitlesOff = new(-1, "关闭字幕", "", "", false);
     private readonly MenuFlyout playbackSettingsMenu = new();
     private readonly MenuFlyoutSubItem playbackRateMenu = new() { Text = "倍速" };
@@ -42,10 +42,17 @@ public sealed partial class MainWindow
             playbackRateMenu.Items.Clear();
             foreach (var rate in PlaybackRates)
             {
+                var supported = SupportsPlaybackRate(rate);
+                var label = FormattableString.Invariant($"{rate:0.##}×");
+                if (!supported)
+                    label += "（此视频不支持）";
+                else if (fallbackVideo is not null && (rate < 0.25 || rate > 4))
+                    label += "（无声）";
                 var item = new ToggleMenuFlyoutItem
                 {
-                    Text = FormattableString.Invariant($"{rate:0.##}×"),
-                    IsChecked = rate == playbackRate
+                    Text = label,
+                    IsChecked = rate == playbackRate,
+                    IsEnabled = supported
                 };
                 item.Click += (_, _) => ChoosePlaybackRate(rate);
                 playbackRateMenu.Items.Add(item);
@@ -83,12 +90,21 @@ public sealed partial class MainWindow
         PreviewSortButton.Visibility = video || BrowsingVideoWork ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private bool SupportsPlaybackRate(double rate) =>
+        fallbackVideo is not null || !nativeVideoOpened || player is not { } active ||
+        active.PlaybackSession.IsSupportedPlaybackRateRange(rate, rate);
+
     private void ChoosePlaybackRate(double rate)
     {
+        if (!SupportsPlaybackRate(rate))
+            return;
+        if (fallbackVideo is { } fallback && !fallback.SetRate(rate))
+        {
+            PreviewHint.Text = "此视频无法使用所选倍速。";
+            return;
+        }
         playbackRate = rate;
-        if (fallbackVideo is { } fallback)
-            fallback.SetRate(rate);
-        else if (nativeVideoOpened && !nativePausedByUser && player is { } active)
+        if (nativeVideoOpened && !nativePausedByUser && player is { } active)
             ApplyNativePlaybackRate(active);
     }
 

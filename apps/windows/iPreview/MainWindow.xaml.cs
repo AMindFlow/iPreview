@@ -989,7 +989,7 @@ public sealed partial class MainWindow : Window
         }
         if (musicPreview is null)
             SetPreviewVideoLock(previewVideoLocked);
-        if (tile.Media.IsImage)
+        if (tile.Media.IsImage || tile.Media.IsVideo)
         {
             PreviewTitle.Visibility = Visibility.Collapsed;
             PreviewCopyFeedback.Visibility = Visibility.Visible;
@@ -1289,15 +1289,15 @@ public sealed partial class MainWindow : Window
             // Let initial video setup settle before treating an advancing audio-only session as failed.
             if (RecoverIfNativeVideoMissing(session, playing && position >= TimeSpan.FromSeconds(1)))
                 return;
-            UpdateVideoTime(position, session.NaturalDuration, session.CanSeek, playing);
+            UpdateVideoTime(position, session.NaturalDuration, session.CanSeek, playing, session.PlaybackRate);
         }
     }
 
-    private void UpdateVideoTime(TimeSpan position, TimeSpan duration, bool canSeek, bool isPlaying)
+    private void UpdateVideoTime(TimeSpan position, TimeSpan duration, bool canSeek, bool isPlaying, double rate)
     {
         var enabled = canSeek && duration > TimeSpan.Zero;
         SetPreviewSeekEnabled(enabled);
-        if (enabled && videoSeek.Observe(position.TotalSeconds, SeekClock, isPlaying) is double next)
+        if (enabled && videoSeek.Observe(position.TotalSeconds, SeekClock, isPlaying, rate) is double next)
             SubmitVideoSeek(next);
         var seconds = timelineDraft ?? (timelinePointer is null ? videoSeek.Target ?? position.TotalSeconds : Timeline.Value);
         DisplayVideoTime(seconds, duration);
