@@ -502,12 +502,14 @@ public sealed partial class MainWindow
     {
         imageSlideState = state;
         ArmImageControls();
-        ImageSlideToggle.Content = state switch
+        var label = state switch
         {
             ImageSlideState.Playing => "暂停自动播放",
             ImageSlideState.Paused => "继续自动播放",
             _ => "开始自动播放"
         };
+        ImageSlideToggle.Content = label;
+        ToolTipService.SetToolTip(ImageSlideToggle, $"{label}（Ctrl+P）");
         ImageSlideStop.Visibility = state == ImageSlideState.Stopped ? Visibility.Collapsed : Visibility.Visible;
         RestartImageSlideClock();
     }

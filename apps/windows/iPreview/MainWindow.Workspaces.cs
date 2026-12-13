@@ -148,6 +148,7 @@ public sealed partial class MainWindow
         }
 
         var open = new Button { Content = "打开所选", IsEnabled = false };
+        ToolTipService.SetToolTip(open, "打开所选（Enter，最近打开列表）");
         var useDefault = WorkspaceXaml<Button>("Button Style=\"{StaticResource AccentButtonStyle}\"");
         useDefault.Content = "使用默认位置";
         var choose = new Button { Content = "选择目录…" };
@@ -207,7 +208,7 @@ public sealed partial class MainWindow
         choose.Click += async (_, _) => await PickOrOpen(choose, null);
         Root.SizeChanged += Resize;
         Resize(this, null);
-        try { await dialog.ShowAsync(); }
+        try { await dialog.ShowWithShortcutTipsAsync(); }
         finally { Root.SizeChanged -= Resize; }
 
         string? SelectedRecent() => (recent.SelectedItem as ListViewItem)?.Tag as string;
@@ -285,6 +286,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var cancel = new Button { Content = "取消迁移", Visibility = Visibility.Collapsed };
+        ToolTipService.SetToolTip(cancel, "取消迁移（Esc）");
         CancellationTokenSource? cancellation = null;
         cancel.Click += (_, _) => cancellation?.Cancel();
         body.Children.Add(status);

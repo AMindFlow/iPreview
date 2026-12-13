@@ -411,6 +411,9 @@ public sealed partial class MainWindow
     private void SetActiveWorkPane(bool video)
     {
         workVideoActive = video;
+        UpdateVideoShortcutTips();
+        ToolTipService.SetToolTip(WorkPhotoPrevious, video ? "上一张照片" : "上一张照片（←）");
+        ToolTipService.SetToolTip(WorkPhotoNext, video ? "下一张照片" : "下一张照片（→）");
         WorkVideoAura.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
         WorkPhotoAura.Visibility = video ? Visibility.Collapsed : Visibility.Visible;
         StartWorkAura();

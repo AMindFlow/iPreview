@@ -184,6 +184,7 @@ struct LibraryView: View {
                     SourceScanSummaryView(summary: summary)
                     Button("完成") { scanReportSource = nil }
                         .keyboardShortcut(.defaultAction)
+                        .help("完成（↩）")
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(24)
@@ -237,6 +238,7 @@ struct LibraryView: View {
         ), presenting: albumDeletion) { target in
             Button("取消", role: .cancel) { focusBrowser() }
                 .keyboardShortcut(.defaultAction)
+                .help("取消（↩）")
             Button("删除合集", role: .destructive) {
                 Task {
                     let albumID = target.album.id
@@ -255,6 +257,7 @@ struct LibraryView: View {
         ), presenting: sourceDeletion) { target in
             Button("取消", role: .cancel) { focusBrowser() }
                 .keyboardShortcut(.defaultAction)
+                .help("取消（↩）")
             Button("删除媒体源", role: .destructive) {
                 Task {
                     let source = target.source
@@ -273,6 +276,7 @@ struct LibraryView: View {
         ), presenting: mediaTrash) { confirmation in
             Button("取消", role: .cancel) {}
                 .keyboardShortcut(.defaultAction)
+                .help("取消（↩）")
             Button("移到废纸篓", role: .destructive) {
                 runMediaRemoval(confirmation.selection) { await model.trashMedia(confirmation.target) }
             }
@@ -679,7 +683,7 @@ struct LibraryView: View {
         .accessibilityLabel(title)
         .accessibilityValue(railFlyout == kind ? "已展开" : "")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .help(railFlyout == kind ? "" : kind == .themes ? "点击切换主题，悬停选择主题。" : "选择\(title)")
+        .help(railFlyout == kind ? "" : kind == .themes ? "切换主题，打开主题列表（→）" : "打开\(title)列表（→）")
         .accessibilityAction(named: Text("打开\(kind.title)列表")) {
             toggleRailFlyout(kind, keyboard: true)
         }
@@ -781,7 +785,7 @@ struct LibraryView: View {
     private func railAddAction(_ kind: LibrarySidebarFlyoutKind) -> LibrarySidebarFlyout.Row? {
         switch kind {
         case .sources:
-            return .init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder) {
+            return .init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder, shortcut: "⌘O") {
                 dismissRailFlyout()
                 chooseFolder()
             }
@@ -896,7 +900,7 @@ struct LibraryView: View {
                             .buttonStyle(LibraryIconButtonStyle())
                             .disabled(!canChooseFolder)
                             .accessibilityLabel("添加媒体源")
-                            .help("添加媒体源")
+                            .help("添加媒体源（⌘O）")
                     }
                     .padding(.horizontal, 11)
                     .frame(height: 32)
@@ -1108,7 +1112,7 @@ struct LibraryView: View {
                     .buttonStyle(.borderless)
                     .frame(height: 37)
                     .accessibilityLabel(parent.label)
-                    .help(parent.label)
+                    .help("\(parent.label)（Esc）")
                 }
                 if let album {
                     let media = scope.items.filter { SourceAlbumKey(media: $0) == album }
@@ -1288,6 +1292,7 @@ struct LibraryView: View {
             }
             .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
+            .help("取消（Esc）")
             .disabled(model.isWorking)
             Button("移除引用", role: .destructive) {
                 let mediaIDs = Array(removalSelection)
@@ -1380,6 +1385,7 @@ struct LibraryView: View {
                 Text("导入包含图片、视频或音频的文件夹。")
             } actions: {
                 Button("导入文件夹", action: chooseFolder)
+                    .help("导入文件夹（⌘O）")
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
             }

@@ -65,6 +65,7 @@ struct VideoWorkPhotoPile: View {
         .accessibilityLabel(session.album.title)
         .accessibilityValue("\(start + 1) / \(photos.count)，\(session.currentPhoto.name)")
         .accessibilityHint("左右方向键翻图，按空格进入沉浸浏览")
+        .help("打开沉浸浏览（空格），翻图（← / →）")
         .accessibilityIdentifier("video-work-photo-pile")
     }
 

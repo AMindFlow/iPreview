@@ -41,7 +41,7 @@ public sealed partial class MainWindow
             Title = $"{source.Name} · 扫描结果",
             Content = ScanDetails(summary),
             CloseButtonText = "完成"
-        }.ShowAsync();
+        }.ShowWithShortcutTipsAsync();
     }
 
     private void SourceRowLoaded(object sender, RoutedEventArgs args) => UpdateSourceRowMenu((Grid)sender);
@@ -171,7 +171,7 @@ public sealed partial class MainWindow
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary;
     }
 
     private void SourceRowUnloaded(object sender, RoutedEventArgs args)
@@ -257,7 +257,7 @@ public sealed partial class MainWindow
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            if (await dialog.ShowWithShortcutTipsAsync() != ContentDialogResult.Primary)
                 return;
             Database.DeleteSource(id, version);
             var wasCurrentSource = current.Source == id;

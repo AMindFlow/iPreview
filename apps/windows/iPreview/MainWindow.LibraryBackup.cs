@@ -109,7 +109,7 @@ public sealed partial class MainWindow
         dialog.CloseButtonText = "取消";
         dialog.PrimaryButtonText = "恢复";
         Render();
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? preview : null;
+        return await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary ? preview : null;
 
         void Render()
         {
@@ -404,7 +404,7 @@ public sealed partial class MainWindow
             }
         };
 
-        await dialog.ShowAsync();
+        await dialog.ShowWithShortcutTipsAsync();
         if (manualAction is not null)
             await manualAction();
 
@@ -459,7 +459,7 @@ public sealed partial class MainWindow
         var dialog = OrganizationDialog("旧资料库需要迁移", message);
         dialog.PrimaryButtonText = "备份旧库…";
         dialog.CloseButtonText = "关闭";
-        while (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        while (await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary)
         {
             try
             {

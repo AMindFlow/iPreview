@@ -371,7 +371,7 @@ public sealed partial class MainWindow
         try
         {
             Render();
-            await OrganizationDialog("选择专辑封面", panel).ShowAsync();
+            await OrganizationDialog("选择专辑封面", panel).ShowWithShortcutTipsAsync();
             if (changed)
                 RefreshSourceAlbumMetadata();
         }
@@ -432,6 +432,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(input, "标签名称");
         var add = new Button { Content = "添加", IsEnabled = false };
         var done = new Button { Content = "完成" };
+        ToolTipService.SetToolTip(add, "添加（Enter，标签输入框）");
+        ToolTipService.SetToolTip(done, "完成（Esc）");
         var row = new Grid { ColumnSpacing = 6 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -502,7 +504,7 @@ public sealed partial class MainWindow
         suggestions.ItemClick += (_, args) => AddTag((SourceAlbumTag)args.ClickedItem);
         add.Click += (_, _) => AddTag(suggestions.SelectedItem as SourceAlbumTag);
         done.Click += (_, _) => dialog.Hide();
-        await dialog.ShowAsync();
+        await dialog.ShowWithShortcutTipsAsync();
 
         void AddTag(SourceAlbumTag? tag)
         {
@@ -617,7 +619,7 @@ public sealed partial class MainWindow
         try
         {
             Render();
-            await OrganizationDialog("管理标签", panel).ShowAsync();
+            await OrganizationDialog("管理标签", panel).ShowWithShortcutTipsAsync();
             if (changed)
                 RefreshSourceAlbumMetadata();
         }

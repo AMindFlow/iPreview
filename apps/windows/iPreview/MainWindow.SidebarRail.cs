@@ -103,6 +103,7 @@ public sealed partial class MainWindow
             else
             {
                 var submenu = new MenuFlyout();
+                ToolTipService.SetToolTip(row, $"{entry.Label} · 展开专辑列表（→）");
                 submenu.Items.Add(SidebarRailSubmenuItem(flyout, entry, "打开媒体源", current.Source == entry.Source && current.Folder is null));
                 submenu.Items.Add(new MenuFlyoutSeparator());
                 foreach (var folder in folders)

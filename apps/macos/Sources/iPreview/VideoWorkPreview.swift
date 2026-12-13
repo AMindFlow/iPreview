@@ -219,6 +219,7 @@ private struct VideoWorkOverview: View {
                                 phases: [.down, .repeat]) { _ in .handled }
                     .accessibilityLabel(fileName)
                     .accessibilityHint("打开沉浸浏览并播放")
+                    .help("打开沉浸浏览并播放（空格）")
                     caption(fileName, selected: focused == .tape)
                         .truncationMode(.middle)
                         .frame(maxWidth: tapeWidth)

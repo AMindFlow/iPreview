@@ -528,7 +528,7 @@ public sealed partial class MainWindow : Window
                 PrimaryButtonText = "导入",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
-            }.ShowAsync();
+            }.ShowWithShortcutTipsAsync();
 
             if (result == ContentDialogResult.Primary)
             {
@@ -645,7 +645,7 @@ public sealed partial class MainWindow : Window
             IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(initial)
         };
         entry.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(entry.Text);
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? entry.Text.Trim() : null;
+        return await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary ? entry.Text.Trim() : null;
     }
 
     private async void CreateAlbum(object sender, RoutedEventArgs args)
@@ -682,7 +682,7 @@ public sealed partial class MainWindow : Window
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await dialog.ShowWithShortcutTipsAsync() != ContentDialogResult.Primary)
             return;
 
         try
@@ -1349,6 +1349,7 @@ public sealed partial class MainWindow : Window
         previewVideoLocked = locked;
         VideoLock.IsChecked = locked;
         VideoLock.Content = locked ? "已锁定" : "未锁定";
+        UpdateVideoShortcutTips();
 
         UpdatePreviewNavigation();
 
@@ -1372,6 +1373,16 @@ public sealed partial class MainWindow : Window
         };
         var lockHint = VideoControls.Visibility == Visibility.Visible ? "    Enter 锁定" : "";
         PreviewHint.Text = $"{navigation}    Space / Esc 退出{lockHint}";
+    }
+
+    private void UpdateVideoShortcutTips()
+    {
+        var videoKeysActive = BrowsingVideoWork ? workVideoActive : previewVideoLocked;
+        var seekContext = BrowsingVideoWork ? "，进度条未聚焦" : "";
+        var playContext = BrowsingVideoWork ? "，视频画布或进度条" : "";
+        ToolTipService.SetToolTip(VideoBack, videoKeysActive ? $"后退 15 秒（←{seekContext}）" : "后退 15 秒");
+        ToolTipService.SetToolTip(PlayPause, videoKeysActive ? $"播放或暂停（Space{playContext}）" : "播放或暂停");
+        ToolTipService.SetToolTip(VideoForward, videoKeysActive ? $"前进 15 秒（→{seekContext}）" : "前进 15 秒");
     }
 
     private void UpdatePreviewNavigation()

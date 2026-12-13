@@ -326,7 +326,7 @@ struct LibrarySearchPanel: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("0", modifiers: .command)
                 .accessibilityLabel("搜索域：\(domain.title)")
-                .help("在当前范围和全局之间切换")
+                .help("在当前范围和全局之间切换（⌘0）")
                 .disabled(isPreviewing)
                 scopeShortcut(.files, key: "1", label: "文件")
                 scopeShortcut(.directories, key: "2", label: "目录")
@@ -358,7 +358,7 @@ struct LibrarySearchPanel: View {
         .keyboardShortcut(key, modifiers: .command)
         .accessibilityLabel("仅搜索\(label)")
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help(isActive ? "再次按下以搜索全部" : "仅搜索\(label)")
+        .help("\(isActive ? "恢复搜索全部" : "仅搜索\(label)")（⌘\(String(key.character))）")
         .disabled(isPreviewing)
     }
 

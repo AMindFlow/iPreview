@@ -502,15 +502,15 @@ struct MediaPreview: View {
     private var navigation: some View {
         ZStack {
             HStack {
-                navigationButton(toward: .leftArrow, icon: "chevron.left", label: "左侧媒体")
+                navigationButton(toward: .leftArrow, icon: "chevron.left", label: "左侧媒体", shortcut: "←")
                 Spacer()
-                navigationButton(toward: .rightArrow, icon: "chevron.right", label: "右侧媒体")
+                navigationButton(toward: .rightArrow, icon: "chevron.right", label: "右侧媒体", shortcut: "→")
             }
             .padding(.horizontal, 3)
             VStack {
-                navigationButton(toward: .upArrow, icon: "chevron.up", label: "上方媒体")
+                navigationButton(toward: .upArrow, icon: "chevron.up", label: "上方媒体", shortcut: "↑")
                 Spacer()
-                navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体")
+                navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体", shortcut: "↓")
             }
             .padding(.top, 3)
             .padding(.bottom, 57)
@@ -518,7 +518,7 @@ struct MediaPreview: View {
     }
 
     @ViewBuilder
-    private func navigationButton(toward key: KeyEquivalent, icon: String, label: String) -> some View {
+    private func navigationButton(toward key: KeyEquivalent, icon: String, label: String, shortcut: String) -> some View {
         if let destination = neighbor(toward: key) {
             Button {
                 move(to: destination)
@@ -531,7 +531,7 @@ struct MediaPreview: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
-            .help(label)
+            .help("\(label)（\(shortcut)）")
         }
     }
 
@@ -604,6 +604,7 @@ struct MediaPreview: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(video.isPlaying ? "暂停视频" : "播放视频")
+            .help("\(video.isPlaying ? "暂停视频" : "播放视频")\(videoLocked ? "（空格）" : "")")
 
             skipButton(seconds: 15, icon: "goforward.15", label: "前进 15 秒")
 
@@ -640,7 +641,7 @@ struct MediaPreview: View {
         .buttonStyle(.plain)
         .disabled(video.duration <= 0)
         .accessibilityLabel(label)
-        .help(label)
+        .help(videoLocked ? "\(label)（\(seconds < 0 ? "←" : "→")）" : label)
     }
 }
 

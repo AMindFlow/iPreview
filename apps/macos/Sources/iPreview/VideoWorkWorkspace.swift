@@ -98,12 +98,14 @@ struct VideoWorkWorkspace: View {
 
     private var videoButtons: some View {
         HStack(spacing: 17) {
-            iconButton("后退 15 秒", symbol: "gobackward.15", disabled: !canSeek) {
+            iconButton("后退 15 秒", symbol: "gobackward.15", disabled: !canSeek,
+                       shortcut: pane == .video && focus != .timeline ? "←" : nil) {
                 video.seek(video.elapsed - 15)
             }
             iconButton(video.isPlaying ? "暂停视频" : "播放视频", symbol: video.isPlaying ? "pause.fill" : "play.fill",
-                       disabled: video.message != nil, action: video.toggle)
-            iconButton("前进 15 秒", symbol: "goforward.15", disabled: !canSeek) {
+                       disabled: video.message != nil, shortcut: pane == .video ? "空格" : nil, action: video.toggle)
+            iconButton("前进 15 秒", symbol: "goforward.15", disabled: !canSeek,
+                       shortcut: pane == .video && focus != .timeline ? "→" : nil) {
                 video.seek(video.elapsed + 15)
             }
         }
@@ -152,7 +154,8 @@ struct VideoWorkWorkspace: View {
             .accessibilityLabel("照片画布")
             .accessibilityIdentifier("video-work-photo")
             HStack(spacing: 8) {
-                iconButton("上一张", symbol: "chevron.left", disabled: position == 0) {
+                iconButton("上一张", symbol: "chevron.left", disabled: position == 0,
+                           shortcut: pane == .photos ? "←" : nil) {
                     movePhoto(-1, in: photos, position: position)
                 }
                 Text(photo.name)
@@ -161,7 +164,8 @@ struct VideoWorkWorkspace: View {
                 Text("\(position + 1) / \(photos.count)")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                iconButton("下一张", symbol: "chevron.right", disabled: position + 1 == photos.count) {
+                iconButton("下一张", symbol: "chevron.right", disabled: position + 1 == photos.count,
+                           shortcut: pane == .photos ? "→" : nil) {
                     movePhoto(1, in: photos, position: position)
                 }
             }
@@ -170,7 +174,8 @@ struct VideoWorkWorkspace: View {
         .accessibilityIdentifier("video-work-photos")
     }
 
-    private func iconButton(_ label: String, symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ label: String, symbol: String, disabled: Bool, shortcut: String?,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .frame(width: 25, height: 25)
@@ -179,7 +184,7 @@ struct VideoWorkWorkspace: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityLabel(label)
-        .help(label)
+        .help(shortcut.map { "\(label)（\($0)）" } ?? label)
     }
 
     private func movePhoto(_ step: Int, in photos: [Media], position: Int) {

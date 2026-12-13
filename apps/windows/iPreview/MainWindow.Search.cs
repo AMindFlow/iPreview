@@ -123,7 +123,7 @@ public sealed partial class MainWindow
         SearchInput.PlaceholderText = label;
         AutomationProperties.SetName(SearchInput, label);
         SearchDomain.Content = allSources ? "Ctrl+0 全局" : "Ctrl+0 当前范围";
-        ToolTipService.SetToolTip(SearchDomain, allSources ? "切换到当前范围" : "切换到全局");
+        ToolTipService.SetToolTip(SearchDomain, allSources ? "切换到当前范围（Ctrl+0）" : "切换到全局（Ctrl+0）");
         return RefreshSearch();
     }
 
