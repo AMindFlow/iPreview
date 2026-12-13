@@ -299,6 +299,7 @@ public sealed partial class MainWindow
             : new CollectionViewSource { Source = groups, IsSourceGrouped = true }.View;
         SearchResults.SelectedItem = searchHits.FirstOrDefault();
         SearchResults.Visibility = searchHits.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateSearchMatchesHeight();
     }
 
     private void SetTagSuggestions(List<SourceAlbumTag>? suggestions)
@@ -309,6 +310,14 @@ public sealed partial class MainWindow
         SearchTagSuggestions.ItemsSource = searchTagSuggestions;
         SearchTagSuggestions.SelectedIndex = -1;
         SearchTagSuggestions.Visibility = searchTagSuggestions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateSearchMatchesHeight();
+    }
+
+    private void UpdateSearchMatchesHeight()
+    {
+        SearchMatchesRow.Height = searchHits.Count > 0 || searchTagSuggestions.Count > 0
+            ? new GridLength(2, GridUnitType.Star)
+            : GridLength.Auto;
     }
 
     private async void ChooseTagSuggestion(object sender, ItemClickEventArgs args)

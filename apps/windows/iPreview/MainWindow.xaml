@@ -971,8 +971,9 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
+                        <RowDefinition x:Name="SearchMatchesRow" Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <Grid ColumnSpacing="9" MinHeight="40">
                         <Grid.ColumnDefinitions>
@@ -1161,7 +1162,8 @@
                         <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                         <TextBlock Text="全部快捷键" FontSize="12" FontWeight="SemiBold" Margin="2,0,0,0"
                                    AutomationProperties.HeadingLevel="Level2" />
-                        <ScrollViewer MaxHeight="114" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" IsTabStop="True"
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="4" MaxHeight="114" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" IsTabStop="True"
                                       AutomationProperties.Name="iPreview 全部快捷键" Margin="2,0,0,0">
                             <StackPanel Spacing="6" Padding="0,0,12,0">
                                 <StackPanel.Resources>
@@ -1193,8 +1195,7 @@
                                     <Run Text="Esc 取消编辑、关闭对话框或取消可中断的迁移 · Tab / Shift+Tab 移动控件焦点" />
                                 </TextBlock>
                             </StackPanel>
-                        </ScrollViewer>
-                    </StackPanel>
+                    </ScrollViewer>
                 </Grid>
             </Border>
         </Grid>
