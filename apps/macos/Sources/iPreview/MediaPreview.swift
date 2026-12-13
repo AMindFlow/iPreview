@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import iPreviewCore
 
+@MainActor
 @Observable
 final class PreviewSession {
     let originalItems: [Media]
@@ -9,6 +10,7 @@ final class PreviewSession {
     var sort = MediaSort()
     let selection: Int64
     let layout: BrowseLayout
+    let video = VideoPlayback()
     var index: Int
     private(set) var closingSelection: Int64?
     var presentedComicSelection: Int64?
@@ -132,7 +134,6 @@ struct MediaPreview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var expanded = false
     @ViewState private var closingThumbnail: PreviewThumbnail?
-    @ViewState private var video = VideoPlayback()
     @ViewState private var videoLocked = false
     @ViewState private var comic = false
     @ViewState private var coverSingle = true
@@ -154,6 +155,7 @@ struct MediaPreview: View {
     ]
 
     private var media: Media { session.media }
+    private var video: VideoPlayback { session.video }
 
     private var comicSpread: PhotoSpread? {
         guard comic, media.kind == .image else { return nil }
@@ -757,7 +759,11 @@ private struct PreviewTitleBar: View {
                 .padding(.leading, 12)
             }
             .overlay(alignment: .trailing) {
-                if session.media.kind != .audio {
+                if session.media.kind == .video {
+                    VideoPlaybackSettings(video: session.video)
+                        .disabled(session.closingSelection != nil)
+                        .padding(.trailing, 12)
+                } else if session.media.kind == .image {
                     MediaSortMenu(sort: $session.sort)
                         .disabled(session.items.count < 2 || session.closingSelection != nil)
                         .padding(.trailing, 12)

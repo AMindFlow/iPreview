@@ -65,11 +65,14 @@ struct VideoWorkWorkspace: View {
 
     private var videoPane: some View {
         VStack(spacing: 8) {
-            Text(work.video.name)
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 8) {
+                Text(work.video.name)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                VideoPlaybackSettings(video: video)
+            }
             ZStack {
                 Color.mediaSurface
                 if let message = video.message {

@@ -19,6 +19,7 @@ final class VLCPlayback {
     private let player: OpaquePointer
     private let media: OpaquePointer
     private var started = false
+    private var subtitleCount: CInt = 0
     private(set) var couldNotStart = false
 
     init(url: URL) throws {
@@ -67,6 +68,45 @@ final class VLCPlayback {
     var duration: Double { max(0, Double(runtime.getLength(player)) / 1000) }
     var elapsed: Double { max(0, Double(runtime.getTime(player)) / 1000) }
     var hasSelectedVideoTrack: Bool { runtime.getVideoTrack(player) >= 0 }
+    var selectedSubtitle: Int? {
+        let id = runtime.getSubtitle(player)
+        return id < 0 ? nil : Int(id)
+    }
+
+    func changedSubtitleTracks() -> [VideoSubtitleTrack]? {
+        let count = runtime.getSubtitleCount(player)
+        guard count != subtitleCount else { return nil }
+        subtitleCount = count
+        guard let descriptions = runtime.getSubtitleDescriptions(player) else { return [] }
+        defer { runtime.releaseDescriptions(descriptions) }
+
+        // libvlc_track_description_t holds an int followed by two aligned pointers.
+        let nameOffset = MemoryLayout<UnsafeRawPointer>.alignment
+        let nextOffset = nameOffset + MemoryLayout<UnsafeRawPointer>.size
+        var tracks: [VideoSubtitleTrack] = []
+        var node: UnsafeRawPointer? = descriptions
+        while let description = node {
+            let id = description.load(as: CInt.self)
+            if id >= 0 {
+                let name = description.load(fromByteOffset: nameOffset, as: UnsafePointer<CChar>?.self)
+                    .flatMap { String(validatingCString: $0) }
+                tracks.append(VideoSubtitleTrack(id: Int(id), name: name ?? "字幕 \(tracks.count + 1)"))
+            }
+            node = description.load(fromByteOffset: nextOffset, as: UnsafeRawPointer?.self)
+        }
+        return tracks
+    }
+
+    @discardableResult
+    func selectSubtitle(_ id: Int?) -> Bool {
+        runtime.setSubtitle(player, id.map(CInt.init) ?? -1) == 0
+    }
+
+    @discardableResult
+    func setRate(_ rate: Float) -> Bool {
+        runtime.setRate(player, rate) == 0
+    }
+
     var hasDisplayedPicture: Bool {
         // LibVLC 3's libvlc_media_stats_t has 15 four-byte fields.
         // i_displayed_pictures follows the input, demux and decoder counters at byte 32.
@@ -161,6 +201,12 @@ private final class VLCRuntime: @unchecked Sendable {
     let getTime: TimeQuery
     let setTime: @convention(c) (OpaquePointer, Int64) -> Void
     let getVideoTrack: @convention(c) (OpaquePointer) -> CInt
+    let setRate: @convention(c) (OpaquePointer, Float) -> CInt
+    let getSubtitle: @convention(c) (OpaquePointer) -> CInt
+    let getSubtitleCount: @convention(c) (OpaquePointer) -> CInt
+    let getSubtitleDescriptions: @convention(c) (OpaquePointer) -> UnsafeRawPointer?
+    let releaseDescriptions: @convention(c) (UnsafeRawPointer) -> Void
+    let setSubtitle: @convention(c) (OpaquePointer, CInt) -> CInt
 
     init() throws {
         // LibVLC otherwise scans plugin directories supplied by the parent process.
@@ -191,6 +237,12 @@ private final class VLCRuntime: @unchecked Sendable {
             getTime = try load("libvlc_media_player_get_time")
             setTime = try load("libvlc_media_player_set_time")
             getVideoTrack = try load("libvlc_video_get_track")
+            setRate = try load("libvlc_media_player_set_rate")
+            getSubtitle = try load("libvlc_video_get_spu")
+            getSubtitleCount = try load("libvlc_video_get_spu_count")
+            getSubtitleDescriptions = try load("libvlc_video_get_spu_description")
+            releaseDescriptions = try load("libvlc_track_description_list_release")
+            setSubtitle = try load("libvlc_video_set_spu")
         } catch {
             dlclose(library)
             throw error

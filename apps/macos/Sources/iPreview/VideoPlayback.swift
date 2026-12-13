@@ -4,6 +4,11 @@ import Observation
 import SwiftUI
 import iPreviewCore
 
+struct VideoSubtitleTrack: Identifiable, Equatable {
+    let id: Int
+    let name: String
+}
+
 @MainActor
 @Observable
 final class VideoPlayback {
@@ -13,7 +18,13 @@ final class VideoPlayback {
     private(set) var isPlaying = false
     private(set) var message: String?
     private(set) var fallback: VLCPlayback?
+    private(set) var rate: Float = 1
+    private(set) var subtitleTracks: [VideoSubtitleTrack] = []
+    private(set) var selectedSubtitle: Int?
 
+    private var nativeSubtitleGroup: AVMediaSelectionGroup?
+    private var subtitleTask: Task<Void, Never>?
+    private var requestedSubtitle: (track: VideoSubtitleTrack?, inFallback: Bool)?
     private var itemStatus: NSKeyValueObservation?
     private var playStatus: NSKeyValueObservation?
     private var timeObserver: Any?
@@ -36,6 +47,18 @@ final class VideoPlayback {
         session = id
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
+        player.defaultRate = rate
+        if kind == .video {
+            subtitleTask = Task { [weak self] in
+                let group = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+                guard !Task.isCancelled, let self, self.session == id, let group else { return }
+                self.nativeSubtitleGroup = group
+                self.subtitleTracks = group.options.enumerated().map { index, option in
+                    VideoSubtitleTrack(id: index, name: option.displayName)
+                }
+                self.updateNativeSubtitle(item)
+            }
+        }
         itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] current, _ in
             let status = current.status
             let duration = current.duration.seconds
@@ -75,6 +98,9 @@ final class VideoPlayback {
                 }
                 // Read the active player now, rather than applying a time delivered before a seek.
                 self.updateElapsed(self.player.currentTime().seconds)
+                if let item = self.player.currentItem {
+                    self.updateNativeSubtitle(item)
+                }
             }
         }
         player.play()
@@ -97,6 +123,7 @@ final class VideoPlayback {
         do {
             let fallback = try VLCPlayback(url: url)
             self.fallback = fallback
+            fallback.setRate(rate)
             fallbackClock = Task { @MainActor [weak self] in
                 var displayedPicture = false
                 var reachedEnd = false
@@ -130,6 +157,7 @@ final class VideoPlayback {
                     }
                     self.updateElapsed(reported)
                     self.isPlaying = state.isPlaying
+                    self.updateFallbackSubtitles(fallback)
                 }
             }
         } catch {
@@ -153,6 +181,57 @@ final class VideoPlayback {
             if duration > 0 && elapsed >= duration - 0.1 { seek(0) }
             player.play()
         }
+    }
+
+    func setRate(_ value: Float) {
+        if let fallback {
+            guard fallback.setRate(value) else { return }
+        } else {
+            player.defaultRate = value
+            if player.timeControlStatus != .paused { player.rate = value }
+        }
+        rate = value
+    }
+
+    func selectSubtitle(_ id: Int?) {
+        let track = subtitleTracks.first { $0.id == id }
+        guard id == nil || track != nil else { return }
+        if let fallback {
+            guard fallback.selectSubtitle(id) else { return }
+        } else if let item = player.currentItem, let group = nativeSubtitleGroup {
+            let option = id.map { group.options[$0] }
+            item.select(option, in: group)
+        } else {
+            return
+        }
+        requestedSubtitle = (track, fallback != nil)
+        selectedSubtitle = id
+    }
+
+    private func updateNativeSubtitle(_ item: AVPlayerItem) {
+        guard let group = nativeSubtitleGroup else { return }
+        let active = item.currentMediaSelection.selectedMediaOption(in: group)
+        let selected = group.options.firstIndex { $0 == active }
+        if selectedSubtitle != selected { selectedSubtitle = selected }
+    }
+
+    private func updateFallbackSubtitles(_ fallback: VLCPlayback) {
+        if let tracks = fallback.changedSubtitleTracks() {
+            subtitleTracks = tracks
+            if !tracks.isEmpty, let requestedSubtitle {
+                if let prior = requestedSubtitle.track {
+                    if let track = tracks.first(where: {
+                        requestedSubtitle.inFallback ? $0.id == prior.id : $0.name == prior.name
+                    }) {
+                        fallback.selectSubtitle(track.id)
+                    }
+                } else {
+                    fallback.selectSubtitle(nil)
+                }
+            }
+        }
+        let selected = fallback.selectedSubtitle
+        if selectedSubtitle != selected { selectedSubtitle = selected }
     }
 
     func prepareToClose() {
@@ -204,6 +283,8 @@ final class VideoPlayback {
         duration = 0
         isPlaying = false
         message = nil
+        rate = 1
+        requestedSubtitle = nil
     }
 
     private func stopNative() {
@@ -217,6 +298,11 @@ final class VideoPlayback {
         failureObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        subtitleTask?.cancel()
+        subtitleTask = nil
+        nativeSubtitleGroup = nil
+        subtitleTracks = []
+        selectedSubtitle = nil
     }
 
     private func stopFallback() {
@@ -225,6 +311,8 @@ final class VideoPlayback {
         fallbackClock = nil
         fallback?.stop()
         fallback = nil
+        subtitleTracks = []
+        selectedSubtitle = nil
     }
 
     private func showFailure(_ detail: String?, kind: MediaKind = .video) {
