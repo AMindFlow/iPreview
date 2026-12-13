@@ -682,8 +682,32 @@ class VideoArtwork {
     static constexpr uint32_t attachments = 0x1941a469;
     static constexpr uint32_t attachedFile = 0x61a7;
 
+    struct Candidate {
+        IPVideoArtworkRange range;
+        size_t rank;
+    };
+
     const Reader &input;
+    std::array<Candidate, 8> candidates{};
+    const size_t capacity;
+    size_t count = 0;
     unsigned elements = 0;
+
+    bool accepts(size_t rank) const {
+        return count < capacity || rank < candidates[count - 1].rank;
+    }
+
+    void add(ArtworkRange range, size_t rank, ArtworkImage type) {
+        if (!accepts(rank) || !matches(range, type)) return;
+        // Insert after equal ranks so equal-priority candidates retain on-disk order.
+        size_t position = count - (count == capacity ? 1 : 0);
+        while (position > 0 && candidates[position - 1].rank > rank) {
+            candidates[position] = candidates[position - 1];
+            --position;
+        }
+        candidates[position] = {{range.offset, range.length}, rank};
+        if (count < capacity) ++count;
+    }
 
     bool matches(ArtworkRange range, ArtworkImage type) const {
         if (range.length <= 8 || range.length > limit) return false;
@@ -728,24 +752,28 @@ class VideoArtwork {
         return std::nullopt;
     }
 
-    std::optional<ArtworkRange> movieArtwork(const Slice &meta) {
+    void movieArtwork(const Slice &meta) {
         require(meta.bodySize() >= 4);
         // ISO BMFF writes a FullBox preamble. QuickTime also permits a plain meta atom.
         const unsigned preamble = bigEndian({meta.body(), 4}) == 0 ? 4 : 0;
         const auto list = childAtom(meta, "ilst", preamble);
-        const auto covers = list ? childAtom(*list, "covr") : std::nullopt;
-        if (!covers) return std::nullopt;
-        const auto end = covers->offset + covers->length;
-        for (auto offset = covers->body(); offset < end;) {
-            const auto item = movieAtom(offset, end);
-            offset += item.length;
-            if (item.kind != "data" || item.bodySize() < 8) continue;
-            const auto type = bigEndian({item.body(), 4});
-            const ArtworkRange picture{item.body() + 8, item.bodySize() - 8};
-            if ((type == 13 && matches(picture, ArtworkImage::jpeg)) ||
-                (type == 14 && matches(picture, ArtworkImage::png))) return picture;
+        if (!list) return;
+        const auto listEnd = list->offset + list->length;
+        for (auto offset = list->body(); offset < listEnd && accepts(0);) {
+            const auto cover = movieAtom(offset, listEnd);
+            offset += cover.length;
+            if (cover.kind != "covr") continue;
+            const auto end = cover.offset + cover.length;
+            for (auto child = cover.body(); child < end && accepts(0);) {
+                const auto item = movieAtom(child, end);
+                child += item.length;
+                if (item.kind != "data" || item.bodySize() < 8) continue;
+                const auto type = bigEndian({item.body(), 4});
+                const ArtworkRange picture{item.body() + 8, item.bodySize() - 8};
+                if (type == 13) add(picture, 0, ArtworkImage::jpeg);
+                else if (type == 14) add(picture, 0, ArtworkImage::png);
+            }
         }
-        return std::nullopt;
     }
 
     // Element IDs retain the marker bit. Sizes use the remaining bits.
@@ -798,11 +826,9 @@ class VideoArtwork {
         return value;
     }
 
-    std::optional<ArtworkRange> attachmentArtwork(ArtworkRange list) {
+    void attachmentArtwork(ArtworkRange list) {
         constexpr std::array<std::string_view, 4> names{"cover", "cover_land", "small_cover", "small_cover_land"};
-        size_t bestRank = names.size();
-        std::optional<ArtworkRange> best;
-        for (auto offset = list.offset; offset < list.end() && bestRank != 0;) {
+        for (auto offset = list.offset; offset < list.end() && accepts(0);) {
             const auto file = element(offset, list.end());
             require(!file.unknownSize);
             offset = file.payload.end();
@@ -815,16 +841,12 @@ class VideoArtwork {
             if (!png && extension != "jpg" && extension != "jpeg") continue;
             const auto stem = std::string_view(name).substr(0, dot);
             const auto rank = static_cast<size_t>(std::find(names.begin(), names.end(), stem) - names.begin());
-            if (rank >= bestRank) continue;
+            if (rank >= names.size() || !accepts(rank)) continue;
             const auto mime = artworkString(ebmlField(file.payload, 0x4660)); // FileMediaType
             if (mime != (png ? "image/png" : "image/jpeg")) continue;
-            const auto picture = ebmlField(file.payload, 0x465c); // FileData
-            if (picture && matches(*picture, png ? ArtworkImage::png : ArtworkImage::jpeg)) {
-                best = picture;
-                bestRank = rank;
-            }
+            if (const auto picture = ebmlField(file.payload, 0x465c)) // FileData
+                add(*picture, rank, png ? ArtworkImage::png : ArtworkImage::jpeg);
         }
-        return best;
     }
 
     std::optional<ArtworkRange> indexedAttachments(ArtworkRange index, ArtworkRange segment) {
@@ -846,22 +868,22 @@ class VideoArtwork {
     }
 
 public:
-    explicit VideoArtwork(const Reader &reader) : input(reader) {}
+    VideoArtwork(const Reader &reader, size_t maximum)
+        : input(reader), capacity(std::min(maximum, candidates.size())) {}
 
-    std::optional<ArtworkRange> movie(uint64_t size) {
-        for (uint64_t offset = 0; offset < size;) {
+    void movie(uint64_t size) {
+        for (uint64_t offset = 0; offset < size && accepts(0);) {
             const auto atom = movieAtom(offset, size, true);
             offset += atom.length;
             if (atom.kind != "moov") continue;
             if (const auto user = childAtom(atom, "udta"))
-                if (const auto meta = childAtom(*user, "meta"))
-                    if (const auto cover = movieArtwork(*meta)) return cover;
-            if (const auto meta = childAtom(atom, "meta")) return movieArtwork(*meta);
+                if (const auto meta = childAtom(*user, "meta")) movieArtwork(*meta);
+            if (accepts(0))
+                if (const auto meta = childAtom(atom, "meta")) movieArtwork(*meta);
         }
-        return std::nullopt;
     }
 
-    std::optional<ArtworkRange> matroska(uint64_t size) {
+    void matroska(uint64_t size) {
         const auto header = element(0, size);
         require(header.id == ebmlHeader && !header.unknownSize);
         const auto type = artworkString(ebmlField(header.payload, 0x4282)); // DocType
@@ -883,7 +905,11 @@ public:
                     if (const auto target = indexedAttachments(child.payload, segment.payload)) return attachmentArtwork(*target);
             }
         }
-        return std::nullopt;
+    }
+
+    size_t write(IPVideoArtworkRange *ranges) const {
+        for (size_t index = 0; index < count; ++index) ranges[index] = candidates[index].range;
+        return count;
     }
 };
 
@@ -935,25 +961,19 @@ int ip_metadata_render(const IPMetadata *metadata, const char *title, const char
     }
 }
 
-int ip_video_artwork(const char *format, uint64_t size, IPMetadataRead read, void *context,
-                     uint64_t *offset, uint64_t *length) {
-    if (offset) *offset = 0;
-    if (length) *length = 0;
-    if (!format || !read || !offset || !length || offset == length) return static_cast<int>(Failure::unsupported);
+size_t ip_video_artwork(const char *format, uint64_t size, IPMetadataRead read, void *context,
+                        IPVideoArtworkRange *ranges, size_t capacity) {
+    if (!format || !read || !ranges || capacity == 0) return 0;
     try {
         const Reader input{read, context};
-        VideoArtwork parser(input);
+        VideoArtwork parser(input, capacity);
         const std::string_view extension(format);
-        std::optional<ArtworkRange> cover;
-        if (extension == "mp4" || extension == "mov") cover = parser.movie(size);
-        else if (extension == "mkv" || extension == "webm") cover = parser.matroska(size);
-        if (!cover) return static_cast<int>(Failure::unsupported);
-        *offset = cover->offset;
-        *length = cover->length;
+        if (extension == "mp4" || extension == "mov") parser.movie(size);
+        else if (extension == "mkv" || extension == "webm") parser.matroska(size);
+        return parser.write(ranges);
+    } catch (Failure) {
         return 0;
-    } catch (Failure error) {
-        return static_cast<int>(error);
     } catch (const std::bad_alloc &) {
-        return static_cast<int>(Failure::io);
+        return 0;
     }
 }
