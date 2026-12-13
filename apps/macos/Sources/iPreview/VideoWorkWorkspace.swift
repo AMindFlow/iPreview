@@ -230,6 +230,7 @@ struct VideoWorkWorkspace: View {
                 }
             case kVK_LeftArrow, kVK_RightArrow:
                 if canSeek {
+                    timelineKeyboardFocus = focus == .timeline
                     let step = focus == .timeline ? 0.25 : 15.0
                     video.seek(video.elapsed + (key == kVK_LeftArrow ? -step : step))
                 }
