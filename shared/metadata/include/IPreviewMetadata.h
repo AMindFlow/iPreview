@@ -30,6 +30,11 @@ IPREVIEW_METADATA_API int ip_metadata_render(const IPMetadata *metadata, const c
                                              IPMetadataRead read, void *input,
                                              IPMetadataWrite write, void *output);
 
+// Finds JPEG or PNG cover bytes in MP4/MOV metadata or a named Matroska attachment.
+// On failure both outputs are zero. A successful length is at most 16 MiB.
+IPREVIEW_METADATA_API int ip_video_artwork(const char *format, uint64_t size, IPMetadataRead read,
+                                          void *context, uint64_t *offset, uint64_t *length);
+
 #ifdef __cplusplus
 }
 #endif
