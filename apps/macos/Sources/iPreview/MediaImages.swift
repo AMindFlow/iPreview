@@ -31,7 +31,7 @@ enum MediaImages {
     static func cassetteCover(for work: IndexedVideoWork) async -> CGImage? {
         let videoURL = try? work.video.readableURL()
         if let videoURL {
-            if let bytes = EmbeddedVideoArtwork.read(at: videoURL), let cover = image(data: bytes, limit: 1200) {
+            if let cover = EmbeddedVideoArtwork.firstDecoded(at: videoURL, decode: { image(data: $0, limit: 1200) }) {
                 return cover
             }
             if let cover = await embeddedArtwork(at: videoURL, limit: 1200) { return cover }

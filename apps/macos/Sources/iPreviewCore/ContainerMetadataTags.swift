@@ -60,27 +60,28 @@ private final class MetadataOutput {
 }
 
 public enum EmbeddedVideoArtwork {
-    public static func read(at url: URL) -> Data? {
+    public static func firstDecoded<Image>(at url: URL, decode: (Data) -> Image?) -> Image? {
         let format = url.pathExtension.lowercased()
         guard ["mp4", "mov", "mkv", "webm"].contains(format),
               let file = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? file.close() }
         guard let size = try? file.seekToEnd() else { return nil }
         let input = MetadataInput(file)
-        var offset: UInt64 = 0
-        var length: UInt64 = 0
-        let result = withExtendedLifetime(input) {
-            ip_video_artwork(format, size, MetadataInput.read, Unmanaged.passUnretained(input).toOpaque(),
-                             &offset, &length)
+        var ranges = Array(repeating: IPVideoArtworkRange(), count: 8)
+        let count = withExtendedLifetime(input) {
+            ranges.withUnsafeMutableBufferPointer { buffer in
+                ip_video_artwork(format, size, MetadataInput.read, Unmanaged.passUnretained(input).toOpaque(),
+                                 buffer.baseAddress, buffer.count)
+            }
         }
-        guard result == 0, !Task.isCancelled else { return nil }
-        do {
-            try file.seek(toOffset: offset)
-            let bytes = try file.read(upToCount: Int(length))
-            return bytes?.count == Int(length) ? bytes : nil
-        } catch {
-            return nil
+        for range in ranges.prefix(count) {
+            guard !Task.isCancelled else { return nil }
+            let length = Int(range.length)
+            guard (try? file.seek(toOffset: range.offset)) != nil,
+                  let bytes = try? file.read(upToCount: length), bytes.count == length else { continue }
+            if let image = decode(bytes) { return image }
         }
+        return nil
     }
 }
 
