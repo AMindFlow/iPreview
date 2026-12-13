@@ -643,7 +643,7 @@ static void CheckAudioCatalogUpgrade(string work)
           "music migration preserves album organization and cover references");
     Check(videoWork.Video.Id == 8 && videoWork.Samples.Single().Id == 9 && videoWork.PhotoSets.Single().Photos.Single().Id == 10,
           "music migration preserves old work membership");
-    Check(videoWork.TapeCoverCandidates.Count == 0 && videoWork.BrowsableSamples.Count == 0 &&
+    Check(videoWork.TapeCoverCandidates.Single().Id == 9 && videoWork.BrowsableSamples.Count == 0 &&
           videoWork.PhotoSets.Single().Cover?.Id == 9, "the old compact sample supplies its book cover before rescan");
 
     catalog.Rescan(source.Id, MediaFiles.Scan(source.Path, source.Layout));
@@ -949,7 +949,7 @@ static void CheckCompactRootImages(string root)
     (string Name, string[] Images, string[] Tape, string[] Titles, string? Cover)[] cases =
     [
         ("Tape", ["cover.jpg"], ["cover.jpg"], [], null),
-        ("Covered", ["cover.jpg", "Book/page.jpg"], [], ["Book"], "cover.jpg"),
+        ("Covered", ["cover.jpg", "Book/page.jpg"], ["cover.jpg"], ["Book"], "cover.jpg"),
         ("Root", ["2.jpg", "10.jpg", "官方样张.jpg"], [], ["同层图片"], null),
         ("Both", ["2.jpg", "10.jpg", "官方样张.jpg", "Book/page.jpg"], [], ["同层图片", "Book"], null),
     ];
@@ -1019,7 +1019,7 @@ static void CheckCompactRootImages(string root)
     AddFile(tapeOnly.Video.Source.Path, "Book/photo.jpg");
     catalog.Rescan(tapeOnly.Video.Source.Id, MediaFiles.Scan(tapeOnly.Video.Source.Path, tapeOnly.Video.Source.Layout));
     var withBook = catalog.Read().VideoWorks.Single(work => work.Video.Id == tapeOnly.Video.Id);
-    Check(withBook.TapeCoverCandidates.Count == 0 &&
+    Check(withBook.TapeCoverCandidates.Select(item => item.Id).SequenceEqual(tapeOnly.TapeCoverCandidates.Select(item => item.Id)) &&
         withBook.PhotoSets.Single().Cover?.Id == tapeOnly.TapeCoverCandidates.Single().Id,
         "rescan keeps cover identity when the image moves to the new book");
 }

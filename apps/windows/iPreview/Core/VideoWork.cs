@@ -127,7 +127,8 @@ internal sealed record IndexedVideoWork(Media Video, VideoWorkStructure Structur
 {
     public IReadOnlyList<Media> BrowsableSamples => Structure == VideoWorkStructure.Complete ? Samples : [];
     public IReadOnlyList<Media> TapeCoverCandidates =>
-        Structure == VideoWorkStructure.Complete || PhotoSets.Count == 0 ? Samples : [];
+        Structure == VideoWorkStructure.Complete || PhotoSets.Count == 0 ? Samples :
+        PhotoSets.Count == 1 && PhotoSets[0].Cover is { } cover && cover.ParentRelativePath == RelativePath ? [cover] : [];
     public string RelativePath => AlbumPath(Video.RelativePath, Structure);
     public static string AlbumPath(string videoPath, VideoWorkStructure structure) =>
         string.Join('/', videoPath.Split('/').SkipLast(structure == VideoWorkStructure.Complete ? 2 : 1));

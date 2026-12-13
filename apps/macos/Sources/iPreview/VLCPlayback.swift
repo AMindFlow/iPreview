@@ -9,7 +9,7 @@ final class VLCPlayback {
         var isPlaying: Bool { self == .opening || self == .buffering || self == .playing }
     }
 
-    private static let runtime = Result { try VLCRuntime() }
+    private nonisolated static let runtime = Result { try VLCRuntime() }
     private static let releaseQueue = DispatchQueue(label: "iPreview.VLCRelease", qos: .userInitiated)
 
     let surface = Surface()
@@ -23,24 +23,9 @@ final class VLCPlayback {
     private(set) var couldNotStart = false
 
     init(url: URL) throws {
-        let demux: String
-        switch url.pathExtension.lowercased() {
-        case "mkv", "webm": demux = "mkv"
-        case "avi": demux = "avi"
-        default: throw VLCPlaybackError.unsupportedFormat
-        }
+        guard let demux = Self.demux(for: url) else { throw VLCPlaybackError.unsupportedFormat }
         let runtime = try Self.runtime.get()
-        let options = [
-            "--ignore-config", "--no-plugins-cache", "--no-metadata-network-access",
-            "--no-sub-autodetect-file", "--no-mkv-preload-local-dir", "--no-video-title-show",
-            "--no-media-library", "--stats",
-        ]
-        let allocated = options.map { strdup($0)! }
-        defer { allocated.forEach { free($0) } }
-        let arguments: [UnsafePointer<CChar>?] = allocated.map { UnsafePointer($0) }
-        guard let instance = arguments.withUnsafeBufferPointer({
-            runtime.create(Int32($0.count), $0.baseAddress)
-        }) else {
+        guard let instance = runtime.makeInstance(["--stats"]) else {
             throw VLCPlaybackError.initialization
         }
         guard let media = url.withUnsafeFileSystemRepresentation({ path in
@@ -62,6 +47,46 @@ final class VLCPlayback {
         // The player retains this media descriptor until it is released.
         self.media = media
         surface.onAttach = { [weak self] in self?.start() }
+    }
+
+    private nonisolated static func demux(for url: URL) -> String? {
+        switch url.pathExtension.lowercased() {
+        case "mkv", "webm": "mkv"
+        case "avi": "avi"
+        default: nil
+        }
+    }
+
+    nonisolated static func posterFrame(at url: URL, limit: Int) async -> CGImage? {
+        guard !Task.isCancelled, let demux = demux(for: url), let runtime = try? Self.runtime.get(),
+              let instance = runtime.makeInstance(["--no-audio", "--no-spu", "--avcodec-hw=none",
+                                                   "--avcodec-skip-frame=3", "--no-avcodec-hurry-up"]) else { return nil }
+        defer { runtime.release(instance) }
+        guard let media = url.withUnsafeFileSystemRepresentation({ path in
+            path.flatMap { runtime.createMedia(instance, $0) }
+        }) else { return nil }
+        defer { runtime.releaseMedia(media) }
+        ":demux=\(demux)".withCString { runtime.setMediaOption(media, $0) }
+        guard let player = runtime.createPlayer(media) else { return nil }
+
+        let capture = VLCFrameCapture(limit: limit)
+        defer {
+            runtime.stop(player)
+            runtime.releasePlayer(player)
+            withExtendedLifetime(capture) {}
+        }
+        runtime.setVideoCallbacks(player, VLCFrameCapture.lock, nil, VLCFrameCapture.display,
+                                  Unmanaged.passUnretained(capture).toOpaque())
+        runtime.setVideoFormat(player, VLCFrameCapture.setup, VLCFrameCapture.cleanup)
+        guard runtime.play(player) == 0 else { return nil }
+
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            if let frame = capture.frame { return frame }
+            if [State.ended.rawValue, State.failed.rawValue].contains(runtime.getState(player)) { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return Task.isCancelled ? nil : capture.frame
     }
 
     var state: State { State(rawValue: runtime.getState(player))! }
@@ -182,6 +207,11 @@ private enum VLCPlaybackError: Error {
 private final class VLCRuntime: @unchecked Sendable {
     typealias HandleAction = @convention(c) (OpaquePointer) -> Void
     typealias TimeQuery = @convention(c) (OpaquePointer) -> Int64
+    typealias FrameLock = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<UnsafeMutableRawPointer?>) -> UnsafeMutableRawPointer?
+    typealias FrameDisplay = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?) -> Void
+    typealias FrameSetup = @convention(c) (UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<CChar>,
+        UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<UInt32>) -> UInt32
+    typealias FrameCleanup = @convention(c) (UnsafeMutableRawPointer) -> Void
 
     private let library: UnsafeMutableRawPointer
     let create: @convention(c) (Int32, UnsafePointer<UnsafePointer<CChar>?>?) -> OpaquePointer?
@@ -193,6 +223,8 @@ private final class VLCRuntime: @unchecked Sendable {
     let createPlayer: @convention(c) (OpaquePointer) -> OpaquePointer?
     let releasePlayer: HandleAction
     let setSurface: @convention(c) (OpaquePointer, UnsafeMutableRawPointer?) -> Void
+    let setVideoCallbacks: @convention(c) (OpaquePointer, FrameLock, UnsafeRawPointer?, FrameDisplay, UnsafeMutableRawPointer) -> Void
+    let setVideoFormat: @convention(c) (OpaquePointer, FrameSetup, FrameCleanup) -> Void
     let play: @convention(c) (OpaquePointer) -> Int32
     let setPause: @convention(c) (OpaquePointer, Int32) -> Void
     let stop: HandleAction
@@ -229,6 +261,8 @@ private final class VLCRuntime: @unchecked Sendable {
             createPlayer = try load("libvlc_media_player_new_from_media")
             releasePlayer = try load("libvlc_media_player_release")
             setSurface = try load("libvlc_media_player_set_nsobject")
+            setVideoCallbacks = try load("libvlc_video_set_callbacks")
+            setVideoFormat = try load("libvlc_video_set_format_callbacks")
             play = try load("libvlc_media_player_play")
             setPause = try load("libvlc_media_player_set_pause")
             stop = try load("libvlc_media_player_stop")
@@ -250,5 +284,87 @@ private final class VLCRuntime: @unchecked Sendable {
         self.library = library
     }
 
+    func makeInstance(_ extraOptions: [String]) -> OpaquePointer? {
+        let options = [
+            "--ignore-config", "--no-plugins-cache", "--no-metadata-network-access",
+            "--no-sub-autodetect-file", "--no-mkv-preload-local-dir", "--no-video-title-show",
+            "--no-media-library",
+        ] + extraOptions
+        let allocated = options.map { strdup($0)! }
+        defer { allocated.forEach { free($0) } }
+        let arguments: [UnsafePointer<CChar>?] = allocated.map { UnsafePointer($0) }
+        return arguments.withUnsafeBufferPointer { create(Int32($0.count), $0.baseAddress) }
+    }
+
     deinit { dlclose(library) }
+}
+
+private final class VLCFrameCapture {
+    private final class Buffer {
+        let owner: VLCFrameCapture
+        let width: Int
+        let height: Int
+        let pitch: Int
+        let lines: Int
+        let data: UnsafeMutableRawPointer
+
+        init(owner: VLCFrameCapture, width: Int, height: Int) {
+            self.owner = owner
+            self.width = width
+            self.height = height
+            pitch = (width * 4 + 31) & ~31
+            lines = (height + 31) & ~31
+            data = .allocate(byteCount: pitch * lines, alignment: 32)
+        }
+
+        deinit { data.deallocate() }
+    }
+
+    private let limit: Int
+    private let gate = NSLock()
+    private var firstFrame: CGImage?
+
+    init(limit: Int) { self.limit = limit }
+
+    var frame: CGImage? { gate.withLock { firstFrame } }
+
+    static let setup: VLCRuntime.FrameSetup = { opaque, chroma, width, height, pitches, lines in
+        guard let context = opaque.pointee, width.pointee > 0, height.pointee > 0 else { return 0 }
+        let capture = Unmanaged<VLCFrameCapture>.fromOpaque(context).takeUnretainedValue()
+        let scale = min(1, Double(capture.limit) / Double(max(width.pointee, height.pointee)))
+        let buffer = Buffer(owner: capture, width: max(1, Int(Double(width.pointee) * scale)),
+                            height: max(1, Int(Double(height.pointee) * scale)))
+        opaque.pointee = Unmanaged.passRetained(buffer).toOpaque()
+        "RV32".withCString { _ = memcpy(chroma, $0, 4) }
+        width.pointee = UInt32(buffer.width)
+        height.pointee = UInt32(buffer.height)
+        pitches.pointee = UInt32(buffer.pitch)
+        lines.pointee = UInt32(buffer.lines)
+        return 1
+    }
+
+    static let lock: VLCRuntime.FrameLock = { opaque, planes in
+        planes.pointee = Unmanaged<Buffer>.fromOpaque(opaque).takeUnretainedValue().data
+        return opaque
+    }
+
+    static let display: VLCRuntime.FrameDisplay = { opaque, _ in
+        let buffer = Unmanaged<Buffer>.fromOpaque(opaque).takeUnretainedValue()
+        let capture = buffer.owner
+        capture.gate.withLock {
+            guard capture.firstFrame == nil else { return }
+            let bytes = Data(bytes: buffer.data, count: buffer.pitch * buffer.height)
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            guard let provider = CGDataProvider(data: bytes as CFData) else { return }
+            let format = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue))
+            capture.firstFrame = CGImage(width: buffer.width, height: buffer.height, bitsPerComponent: 8,
+                                         bitsPerPixel: 32, bytesPerRow: buffer.pitch, space: colorSpace,
+                                         bitmapInfo: format, provider: provider, decode: nil, shouldInterpolate: true,
+                                         intent: .defaultIntent)
+        }
+    }
+
+    static let cleanup: VLCRuntime.FrameCleanup = { opaque in
+        Unmanaged<Buffer>.fromOpaque(opaque).release()
+    }
 }

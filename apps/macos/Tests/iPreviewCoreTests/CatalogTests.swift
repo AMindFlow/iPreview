@@ -499,7 +499,7 @@ struct CatalogChecks {
         let fixtures = try Fixtures()
         let cases: [(String, [String], [String], [String], String?)] = [
             ("Tape", ["cover.jpg"], ["cover.jpg"], [], nil),
-            ("Covered", ["cover.jpg", "Book/page.jpg"], [], ["Book"], "cover.jpg"),
+            ("Covered", ["cover.jpg", "Book/page.jpg"], ["cover.jpg"], ["Book"], "cover.jpg"),
             ("Root", ["2.jpg", "10.jpg", "官方样张.jpg"], [], ["同层图片"], nil),
             ("Both", ["2.jpg", "10.jpg", "官方样张.jpg", "Book/page.jpg"], [], ["同层图片", "Book"], nil),
         ]
@@ -556,7 +556,8 @@ struct CatalogChecks {
         try await catalog.update(source: tape.video.source, entries: SourceScanner.rescan(tape.video.source))
         let rescanned = try await catalog.snapshot()
         let withBook = try required(rescanned.videoWorks.first { $0.id == tape.id })
-        try verify(withBook.tapeCoverCandidates.isEmpty && withBook.photoSets.first?.cover?.id == tape.tapeCoverCandidates.first?.id)
+        try verify(withBook.tapeCoverCandidates.map(\.id) == tape.tapeCoverCandidates.map(\.id) &&
+                   withBook.photoSets.first?.cover?.id == tape.tapeCoverCandidates.first?.id)
     }
 
     static func checkLegacyWorkAlbumOrganization() async throws {
@@ -674,7 +675,7 @@ struct CatalogChecks {
         try verify(album.favorite && album.ratingHalf == 7 && album.tags.map(\.id) == [31] &&
                    album.configuredCoverIDs == [9, 10] && album.effectiveCoverIDs == [9, 10])
         try verify(work.video.id == 8 && work.samples.map(\.id) == [9] && work.photoSets.first?.photos.map(\.id) == [10])
-        try verify(work.tapeCoverCandidates.isEmpty && work.browsableSamples.isEmpty && work.photoSets.first?.cover?.id == 9)
+        try verify(work.tapeCoverCandidates.map(\.id) == [9] && work.browsableSamples.isEmpty && work.photoSets.first?.cover?.id == 9)
 
         try await catalog.update(source: source, entries: SourceScanner.rescan(source))
         let rescanned = try await catalog.snapshot()

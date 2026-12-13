@@ -137,7 +137,14 @@ public struct IndexedVideoWork: Hashable, Identifiable, Sendable {
     public let photoSets: [PhotoSet]
 
     public var browsableSamples: [Media] { structure == .complete ? samples : [] }
-    public var tapeCoverCandidates: [Media] { structure == .complete || photoSets.isEmpty ? samples : [] }
+    public var tapeCoverCandidates: [Media] {
+        if structure == .complete || photoSets.isEmpty { return samples }
+        if photoSets.count == 1, let cover = photoSets[0].cover,
+           cover.parentRelativePath.utf8.elementsEqual(relativePath.utf8) {
+            return [cover]
+        }
+        return []
+    }
     public var id: Int64 { video.id }
     public var relativePath: String { Self.albumPath(for: video.relativePath, structure: structure) }
 

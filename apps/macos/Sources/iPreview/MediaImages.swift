@@ -29,6 +29,13 @@ enum MediaImages {
     }
 
     static func cassetteCover(for work: IndexedVideoWork) async -> CGImage? {
+        let videoURL = try? work.video.readableURL()
+        if let videoURL {
+            if let bytes = EmbeddedVideoArtwork.read(at: videoURL), let cover = image(data: bytes, limit: 1200) {
+                return cover
+            }
+            if let cover = await embeddedArtwork(at: videoURL, limit: 1200) { return cover }
+        }
         let ranked = work.tapeCoverCandidates.compactMap { media -> (url: URL, distance: Double, area: Double, name: String)? in
             guard !Task.isCancelled, let url = try? media.readableURL(),
                   let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -47,8 +54,23 @@ enum MediaImages {
             guard !Task.isCancelled else { return nil }
             if let image = image(at: candidate.url, limit: 1200) { return image }
         }
-        guard !Task.isCancelled else { return nil }
-        return await thumbnail(for: work.video, limit: 1200)
+        guard !Task.isCancelled, let videoURL else { return nil }
+        if let frame = await videoFrame(at: videoURL, time: CMTime(value: 1, timescale: 1), limit: 1200) {
+            return frame
+        }
+        return await VLCPlayback.posterFrame(at: videoURL, limit: 960)
+    }
+
+    static func embeddedArtwork(at url: URL, limit: Int) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
+        for item in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork) {
+            guard !Task.isCancelled else { return nil }
+            if let bytes = try? await item.load(.dataValue), let cover = image(data: bytes, limit: limit) {
+                return cover
+            }
+        }
+        return nil
     }
 
     static func thumbnail(for media: Media, limit: Int = 420) async -> CGImage? {
@@ -58,9 +80,15 @@ enum MediaImages {
             return image(at: url, limit: limit)
         }
 
+        return await videoFrame(at: url, time: .zero, limit: limit)
+    }
+
+    private static func videoFrame(at url: URL, time: CMTime, limit: Int) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: limit, height: limit)
+        if let frame = try? await generator.image(at: time) { return frame.image }
+        guard time != .zero, !Task.isCancelled else { return nil }
         return try? await generator.image(at: .zero).image
     }
 }
