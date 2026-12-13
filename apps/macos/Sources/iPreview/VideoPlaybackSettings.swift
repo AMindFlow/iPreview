@@ -7,7 +7,7 @@ struct VideoPlaybackSettings: View {
     var body: some View {
         Menu {
             Menu("倍速") {
-                Picker("倍速", selection: Binding(get: { video.rate }, set: video.setRate)) {
+                Picker("倍速", selection: Binding(get: { video.rate }, set: { video.setRate($0) })) {
                     ForEach(Self.rates, id: \.self) { rate in
                         Text("\(rate.formatted(.number.precision(.fractionLength(0...2))))×").tag(rate)
                     }
@@ -19,7 +19,7 @@ struct VideoPlaybackSettings: View {
                 Text("没有内嵌字幕")
             } else {
                 Menu("字幕") {
-                    Picker("字幕", selection: Binding(get: { video.selectedSubtitle }, set: video.selectSubtitle)) {
+                    Picker("字幕", selection: Binding(get: { video.selectedSubtitle }, set: { video.selectSubtitle($0) })) {
                         Text("关闭").tag(Int?.none)
                         ForEach(video.subtitleTracks) { track in
                             Text(track.name).tag(Optional(track.id))
