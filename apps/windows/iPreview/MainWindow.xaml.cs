@@ -86,7 +86,7 @@ public sealed partial class MainWindow : Window
         };
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(CommitTitleOnOutsideClick), true);
-        playbackClock.Tick += (_, _) => UpdateTime();
+        playbackClock.Tick += (_, _) => UpdateTime(clockTick: true);
         musicClock.Tick += (_, _) => RenderMusic();
         imageSlideClock.Tick += (_, _) => AdvanceImageSlideshow();
         ImageSlideSeconds.ValueChanged += SetCustomImageSlideInterval;
@@ -1166,8 +1166,6 @@ public sealed partial class MainWindow : Window
             if (media.IsVideo)
             {
                 nativeVideoOpened = true;
-                if (!nativePausedByUser)
-                    ApplyNativePlaybackRate(mediaPlayer);
                 RefreshNativeSubtitles();
                 if (canFallback)
                     awaitingNativeVideo = (media, generation);
@@ -1225,6 +1223,7 @@ public sealed partial class MainWindow : Window
         nativePausedByUser = false;
         deferredNativeVideoRecovery = null;
         nativeVideoOpened = false;
+        nativeRatePending = false;
         if (nativeVideoItem is { } item)
         {
             item.TimedMetadataTracksChanged -= NativeSubtitleTracksChanged;
@@ -1274,7 +1273,7 @@ public sealed partial class MainWindow : Window
             PreviewCanvas.Focus(FocusState.Programmatic);
     }
 
-    private void UpdateTime()
+    private void UpdateTime(bool clockTick = false)
     {
         if (fallbackVideo is { } fallback)
         {
@@ -1286,6 +1285,12 @@ public sealed partial class MainWindow : Window
             var session = active.PlaybackSession;
             var position = session.Position;
             var playing = !nativePausedByUser && session.PlaybackState == MediaPlaybackState.Playing;
+            if (clockTick && playing && nativeVideoOpened && nativeRatePending)
+            {
+                // Wait for playback to resume before changing the native pipeline's rate.
+                nativeRatePending = false;
+                ApplyNativePlaybackRate(active);
+            }
             // Let initial video setup settle before treating an advancing audio-only session as failed.
             if (RecoverIfNativeVideoMissing(session, playing && position >= TimeSpan.FromSeconds(1)))
                 return;
@@ -1429,8 +1434,6 @@ public sealed partial class MainWindow : Window
         }
 
         active.Play();
-        if (nativeVideoOpened)
-            ApplyNativePlaybackRate(active);
         UpdateTime();
     }
 

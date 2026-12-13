@@ -21,6 +21,7 @@ public sealed partial class MainWindow
     private readonly MenuFlyoutSubItem playbackSubtitleMenu = new() { Text = "字幕" };
     private MediaPlaybackItem? nativeVideoItem;
     private bool nativeVideoOpened;
+    private bool nativeRatePending;
     private double playbackRate = 1;
     private SubtitleTrack? requestedSubtitle;
     private IReadOnlyList<SubtitleTrack> subtitleTracks = [];
@@ -83,6 +84,7 @@ public sealed partial class MainWindow
     {
         playbackSettingsMenu.Hide();
         playbackRate = 1;
+        nativeRatePending = false;
         requestedSubtitle = null;
         BeginFallbackSubtitleDiscovery();
         PlaybackSettingsButton.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
@@ -104,8 +106,7 @@ public sealed partial class MainWindow
             return;
         }
         playbackRate = rate;
-        if (nativeVideoOpened && !nativePausedByUser && player is { } active)
-            ApplyNativePlaybackRate(active);
+        nativeRatePending = fallbackVideo is null;
     }
 
     private void ApplyNativePlaybackRate(MediaPlayer active)
