@@ -1184,7 +1184,7 @@
                                     <Run Text="Enter 锁定或解锁视频、音频 · 锁定后 Space 播放／暂停，← / → 跳转 15 秒，音频 ↑ / ↓ 切曲 · 未锁定视频时间轴 ← / → 微调" />
                                 </TextBlock>
                                 <TextBlock><Run FontWeight="SemiBold" Text="视频作品沉浸模式" /><LineBreak />
-                                    <Run Text="Tab / Shift+Tab 切换视频和照片 · 总览 Space 或 Enter 进入双区 · Esc 逐层返回" /><LineBreak />
+                                    <Run Text="总览 Space 或 Enter 进入播放 · 有图册时 Tab / Shift+Tab 切换视频和照片 · Esc 逐层返回" /><LineBreak />
                                     <Run Text="总览照片堆 ← / → 翻图，↓ 聚焦图片组 · 照片侧 ← / → 翻图，↑ 聚焦图片组，↓ 聚焦排序" /><LineBreak />
                                     <Run Text="视频侧 Space 播放／暂停，画布 ← / → 跳转 15 秒、↓ 聚焦时间轴、↑ 聚焦播放设置 · 时间轴 ← / → 微调、↑ 回画布 · 设置按钮 ↓ 回画布" />
                                 </TextBlock>
