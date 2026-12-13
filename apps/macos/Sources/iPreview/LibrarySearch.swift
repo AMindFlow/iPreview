@@ -330,16 +330,23 @@ struct LibrarySearchPanel: View {
                 .disabled(isPreviewing)
                 scopeShortcut(.files, key: "1", label: "文件")
                 scopeShortcut(.directories, key: "2", label: "目录")
-                Spacer()
-                Text(mode == .exact ? "Esc 退出精确匹配" : "输入 # 搜索标签 · @ 后按空格精确匹配")
-                    .foregroundStyle(.secondary)
             }
-            Text(tagPrefix != nil ? "↑ ↓ 选择    ↵ 应用标签"
-                 : mode == .exact ? "↑ ↓ 选择    ↵ 前往    空格预览" : "↑ ↓ 选择    ↵ 前往    空格预览    Esc 关闭")
+            Text("⌘F 当前范围 · ⇧⌘F 全局搜索 · 输入 # 搜索标签 · @ 后按空格精确匹配")
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 4)
+            Text(navigationHint)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 4)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+
+    private var navigationHint: String {
+        if tagStackPresentation.isExpanded { return "Esc 收起已选标签" }
+        let exit = mode == .exact ? "Esc 退出精确匹配" : "Esc 关闭"
+        if tagPrefix != nil { return "↑ / ↓ 选标签 · ↵ 应用 · \(exit)" }
+        return "↑ / ↓ 选结果 · ↵ 前往 · 结果区 空格预览所选文件 / Tab 回到输入框 · \(exit)"
     }
 
     private func scopeShortcut(_ target: Scope, key: KeyEquivalent, label: String) -> some View {

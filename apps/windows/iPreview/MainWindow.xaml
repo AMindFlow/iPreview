@@ -1123,38 +1123,32 @@
                         </ListView.ItemTemplate>
                     </ListView>
                     <StackPanel Spacing="6">
-                        <Grid ColumnSpacing="6">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
+                        <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="116" MaximumRowsOrColumns="3">
                             <ToggleButton x:Name="SearchFiles" Content="Ctrl+1 文件" Click="ResultKindClicked"
-                                          CornerRadius="12" MinHeight="28" Padding="8,3"
+                                          CornerRadius="12" MinHeight="28" Padding="8,3" Margin="0,0,6,3"
                                           AutomationProperties.Name="仅搜索文件" ToolTipService.ToolTip="切换文件筛选（Ctrl+1）">
                                 <ToggleButton.KeyboardAccelerators>
                                     <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="ResultKindShortcut" />
                                 </ToggleButton.KeyboardAccelerators>
                             </ToggleButton>
-                            <ToggleButton x:Name="SearchDirectories" Grid.Column="1" Content="Ctrl+2 目录"
-                                          CornerRadius="12" MinHeight="28" Padding="8,3"
+                            <ToggleButton x:Name="SearchDirectories" Content="Ctrl+2 目录"
+                                          CornerRadius="12" MinHeight="28" Padding="8,3" Margin="0,0,6,3"
                                           Click="ResultKindClicked" AutomationProperties.Name="仅搜索目录" ToolTipService.ToolTip="切换目录筛选（Ctrl+2）">
                                 <ToggleButton.KeyboardAccelerators>
                                     <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="ResultKindShortcut" />
                                 </ToggleButton.KeyboardAccelerators>
                             </ToggleButton>
-                            <Button x:Name="SearchDomain" Grid.Column="2" Content="Ctrl+0 全局"
-                                    CornerRadius="12" MinHeight="28" Padding="8,3" Click="SwitchSearchDomainClick"
+                            <Button x:Name="SearchDomain" Content="Ctrl+0 全局"
+                                    CornerRadius="12" MinHeight="28" Padding="8,3" Margin="0,0,6,3" Click="SwitchSearchDomainClick"
                                     AutomationProperties.Name="切换搜索范围">
                                 <Button.KeyboardAccelerators>
                                     <KeyboardAccelerator Key="Number0" Modifiers="Control" Invoked="SwitchSearchDomainShortcut" />
                                 </Button.KeyboardAccelerators>
                             </Button>
-                            <TextBlock x:Name="SearchExactHint" Grid.Column="3" Text="输入 # 搜索标签 · @ 后按空格精确匹配"
-                                       FontSize="12" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Grid>
+                        </VariableSizedWrapGrid>
+                        <TextBlock Text="Ctrl+F 当前范围 · Ctrl+Shift+F 全局搜索 · 输入 # 搜索标签 · @ 后按空格精确匹配"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
+                                   TextWrapping="Wrap" Margin="2,0,0,0" />
                         <TextBlock x:Name="SearchKeyHelp"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
                                    TextWrapping="Wrap" Margin="2,0,0,0" />
