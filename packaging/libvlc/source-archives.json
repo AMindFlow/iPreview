@@ -49,10 +49,10 @@
   },
   "gettext": {
     "archive": "gettext-0.26.tar.xz",
-    "url": "https://ftp.gnu.org/gnu/gettext/gettext-0.26.tar.xz"
+    "url": "https://ftpmirror.gnu.org/gnu/gettext/gettext-0.26.tar.xz"
   },
   "iconv": {
     "archive": "libiconv-1.17.tar.gz",
-    "url": "https://ftp.gnu.org/gnu/libiconv/libiconv-1.17.tar.gz"
+    "url": "https://ftpmirror.gnu.org/gnu/libiconv/libiconv-1.17.tar.gz"
   }
 }
