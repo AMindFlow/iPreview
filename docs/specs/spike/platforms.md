@@ -23,5 +23,5 @@
 
 - **要求** 将 `Microsoft.WindowsAppSDK` 2.6.5 元包替换为同版本 `Microsoft.WindowsAppSDK.WinUI` 组件包。保留 `SelfContained=true`、`WindowsAppSDKSelfContained=true` 和 Windows x64 ZIP；保留 WinUI 声明的传递依赖，不做 .NET 裁剪或 Native AOT。解压后无需网络和额外运行时即可运行。
 - **来源** [瘦身 #26](https://github.com/AMindFlow/iPreview/issues/26)、[候选 PR #27](https://github.com/AMindFlow/iPreview/pull/27)。
-- **验收** 用同一基线构建替换前后 Release，对比 ZIP 和解压后总字节数及缩减比例；核对 NuGet／产物中 Windows ML、AI、SDK 搜索、Widgets 去留，以及 XAML、PRI 和图标。在干净 Windows11 x64 断网环境记录系统版本、预装运行时及完整核心流程，验收通过后才合入。宿主机已有运行时的断网测试不能代替干净环境验证。交付真实 ZIP、SHA-256、提交和 PR 及结果，构建估值不作为实际结果。
-- **范围** 当前候选已做构建与依赖对照，干净环境验收尚未完成，仍属待验收项。标准安装器不自动包含此分支。
+- **验收** 用同一基线构建替换前后的 Release 包，比较 ZIP 和解压后的总字节数及缩减比例。核对 NuGet 依赖、Windows ML、AI、SDK 搜索、Widgets 的去留，以及 XAML、PRI 和图标。在未预装 iPreview 的受支持 Windows 11 x64 标准环境上断网解压运行，无需为 iPreview 安装额外运行时。记录系统版本、预装运行时、断网和进程模块路径，确认 iPreview 从解压目录加载 .NET、Windows App Runtime 和 WinUI。完成导入、搜索、媒体预览、键盘层级导航、文件与目录重命名、合集批量选片和重启后索引与引用恢复。交付实测 ZIP、SHA-256、提交、PR 和结果后合入。
+- **范围** Windows 自带组件和其他应用依赖的共享运行时属于系统基线。清除系统 Windows App Runtime 的验收项已关闭。瘦身候选已有构建与依赖对照，完整离线流程待在独立候选中验证。0.4.3 沿用完整 SDK 自包含发布。[系统包卸载说明](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/modern-inbox-store-apps-troubleshooting-guidance#use-powershell-to-remove-an-appx-package)
