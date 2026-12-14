@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 import ImageIO
 import iPreviewCore
@@ -55,15 +54,7 @@ struct AudioAlbum: Hashable, Sendable {
 enum AudioArtwork {
     static func embedded(in media: Media, limit: Int) async -> CGImage? {
         guard let url = try? media.readableURL() else { return nil }
-        let asset = AVURLAsset(url: url)
-        if let metadata = try? await asset.load(.commonMetadata) {
-            for item in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork) {
-                guard !Task.isCancelled else { return nil }
-                if let bytes = try? await item.load(.dataValue), let image = MediaImages.image(data: bytes, limit: limit) {
-                    return image
-                }
-            }
-        }
+        if let cover = await MediaImages.embeddedArtwork(at: url, limit: limit) { return cover }
         guard url.pathExtension.lowercased() == "flac" else { return nil }
         return try? flacArtwork(at: url, limit: limit)
     }

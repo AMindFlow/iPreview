@@ -79,6 +79,7 @@ private struct WorkspaceChooser: View {
             if !workspace.recent.isEmpty {
                 Divider()
                 Button("打开所选") { if let selection { open(selection) } }
+                    .help("打开所选（↩，最近打开列表）")
                     .disabled(selection.map { !workspace.isAvailable($0) } ?? true)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -107,6 +108,7 @@ private struct WorkspaceChooser: View {
                         Button("使用默认位置") { Task { await workspace.openDefault() } }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
+                            .help("使用默认位置（↩）")
                     }
                     Divider()
                     WorkspaceAction(title: "选择目录") {
@@ -201,6 +203,7 @@ struct WorkspaceSettingsPane: View {
                 if workspace.operation == .migrating {
                     Button("取消迁移") { workspace.cancelMigration() }
                         .keyboardShortcut(.cancelAction)
+                        .help("取消迁移（Esc）")
                 }
                 if workspace.compatibility != nil {
                     Button("备份旧库…") { WorkspacePicker.saveOldCatalog(in: workspace) }

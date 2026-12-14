@@ -35,7 +35,7 @@ internal sealed class LibVlcVideoPlayback : IDisposable
 
     internal Action? FrameReady { get; set; }
 
-    internal LibVlcVideoPlayback(string path)
+    internal LibVlcVideoPlayback(string path, bool keyframesOnly = false)
     {
         displayVideo = Display;
         var demux = DemuxFor(path) ?? throw new IOException("LibVLC 不支持此预览文件的后缀。");
@@ -45,6 +45,9 @@ internal sealed class LibVlcVideoPlayback : IDisposable
             "--no-sub-autodetect-file", "--no-mkv-preload-local-dir", "--no-video-title-show",
             "--avcodec-hw=none"
         ];
+        if (keyframesOnly)
+            arguments = [.. arguments, "--no-audio", "--no-spu", "--no-avcodec-hurry-up", "--avcodec-skip-frame=3"];
+
         var nativeArguments = new nint[arguments.Length];
         try
         {
@@ -88,6 +91,28 @@ internal sealed class LibVlcVideoPlayback : IDisposable
     }
 
     internal static bool Supports(string path) => DemuxFor(path) is not null;
+
+    internal static async Task<(int Width, int Height, byte[] Pixels)?> ReadKeyframeAsync(
+        string path, CancellationToken cancellationToken)
+    {
+        using var reader = new LibVlcVideoPlayback(path, keyframesOnly: true);
+        var available = new TaskCompletionSource<(int Width, int Height, byte[] Pixels)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        reader.FrameReady = () =>
+        {
+            if (!available.Task.IsCompleted)
+                reader.ReadFrame((width, height, pixels) => available.TrySetResult((width, height, (byte[])pixels.Clone())));
+        };
+        reader.Play();
+        try
+        {
+            return await available.Task.WaitAsync(TimeSpan.FromSeconds(4), cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+    }
 
     private static string? DemuxFor(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
@@ -176,6 +201,35 @@ internal sealed class LibVlcVideoPlayback : IDisposable
     internal TimeSpan Duration => PlaybackTime(LibVlcNative.GetLength(player));
     internal TimeSpan Position => PlaybackTime(LibVlcNative.GetTime(player));
     internal bool CanSeek => LibVlcNative.IsSeekable(player) != 0;
+    internal int SubtitleCount => LibVlcNative.GetSubtitleCount(player);
+    internal int SelectedSubtitle => LibVlcNative.GetSubtitle(player);
+
+    internal List<(int Id, string Name)> ReadSubtitles()
+    {
+        List<(int, string)> tracks = [];
+        var descriptions = LibVlcNative.GetSubtitleDescriptions(player);
+        if (descriptions == 0)
+            return tracks;
+
+        try
+        {
+            for (var pointer = descriptions; pointer != 0;)
+            {
+                var description = Marshal.PtrToStructure<LibVlcNative.TrackDescription>(pointer);
+                if (description.Id >= 0)
+                    tracks.Add((description.Id, Marshal.PtrToStringUTF8(description.Name) ?? ""));
+                pointer = description.Next;
+            }
+        }
+        finally
+        {
+            LibVlcNative.ReleaseSubtitleDescriptions(descriptions);
+        }
+        return tracks;
+    }
+
+    internal bool SetRate(double rate) => LibVlcNative.SetRate(player, (float)rate) == 0;
+    internal bool SelectSubtitle(int id) => LibVlcNative.SetSubtitle(player, id) == 0;
 
     private static TimeSpan PlaybackTime(long milliseconds) =>
         TimeSpan.FromTicks(Math.Clamp(milliseconds, 0, TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond) *

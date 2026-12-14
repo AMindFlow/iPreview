@@ -660,6 +660,260 @@ struct Movie final : Format {
     }
 };
 
+struct ArtworkRange {
+    uint64_t offset;
+    uint64_t length;
+    uint64_t end() const { return offset + length; }
+};
+
+enum class ArtworkImage { jpeg, png };
+
+struct EbmlElement {
+    uint32_t id;
+    ArtworkRange payload;
+    bool unknownSize;
+};
+
+class VideoArtwork {
+    static constexpr uint64_t limit = 16 * 1024 * 1024;
+    static constexpr uint32_t ebmlHeader = 0x1a45dfa3;
+    static constexpr uint32_t segmentID = 0x18538067;
+    static constexpr uint32_t seekHead = 0x114d9b74;
+    static constexpr uint32_t attachments = 0x1941a469;
+    static constexpr uint32_t attachedFile = 0x61a7;
+
+    struct Candidate {
+        IPVideoArtworkRange range;
+        size_t rank;
+    };
+
+    const Reader &input;
+    std::array<Candidate, 8> candidates{};
+    const size_t capacity;
+    size_t count = 0;
+    unsigned elements = 0;
+
+    bool accepts(size_t rank) const {
+        return count < capacity || rank < candidates[count - 1].rank;
+    }
+
+    void add(ArtworkRange range, size_t rank, ArtworkImage type) {
+        if (!accepts(rank) || !matches(range, type)) return;
+        // Insert after equal ranks so equal-priority candidates retain on-disk order.
+        size_t position = count - (count == capacity ? 1 : 0);
+        while (position > 0 && candidates[position - 1].rank > rank) {
+            candidates[position] = candidates[position - 1];
+            --position;
+        }
+        candidates[position] = {{range.offset, range.length}, rank};
+        if (count < capacity) ++count;
+    }
+
+    bool matches(ArtworkRange range, ArtworkImage type) const {
+        if (range.length <= 8 || range.length > limit) return false;
+        const auto header = input.bytes(range.offset, 8);
+        if (type == ArtworkImage::jpeg)
+            return header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff;
+        constexpr std::array<uint8_t, 8> png{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+        return std::equal(png.begin(), png.end(), header.begin());
+    }
+
+    uint64_t bigEndian(ArtworkRange range) const {
+        require(range.length > 0 && range.length <= 8);
+        uint64_t value = 0;
+        for (const auto byte : input.bytes(range.offset, range.length)) value = (value << 8) | byte;
+        return value;
+    }
+
+    Slice movieAtom(uint64_t offset, uint64_t end, bool topLevel = false) {
+        require(++elements <= 65536 && end - offset >= 8);
+        const auto prefix = input.bytes(offset, 8);
+        uint64_t length = integer(prefix.data());
+        unsigned header = 8;
+        if (length == 1) {
+            require(end - offset >= 16);
+            length = bigEndian({offset + 8, 8});
+            header = 16;
+        } else if (length == 0 && topLevel) {
+            length = end - offset;
+        }
+        require(length >= header && length <= end - offset);
+        return {code(prefix.data() + 4), offset, length, header};
+    }
+
+    std::optional<Slice> childAtom(const Slice &parent, std::string_view kind, unsigned skip = 0) {
+        require(parent.bodySize() >= skip);
+        const auto end = parent.offset + parent.length;
+        for (auto offset = parent.body() + skip; offset < end;) {
+            const auto child = movieAtom(offset, end);
+            if (child.kind == kind) return child;
+            offset += child.length;
+        }
+        return std::nullopt;
+    }
+
+    void movieArtwork(const Slice &meta) {
+        require(meta.bodySize() >= 4);
+        // ISO BMFF writes a FullBox preamble. QuickTime also permits a plain meta atom.
+        const unsigned preamble = bigEndian({meta.body(), 4}) == 0 ? 4 : 0;
+        const auto list = childAtom(meta, "ilst", preamble);
+        if (!list) return;
+        const auto listEnd = list->offset + list->length;
+        for (auto offset = list->body(); offset < listEnd && accepts(0);) {
+            const auto cover = movieAtom(offset, listEnd);
+            offset += cover.length;
+            if (cover.kind != "covr") continue;
+            const auto end = cover.offset + cover.length;
+            for (auto child = cover.body(); child < end && accepts(0);) {
+                const auto item = movieAtom(child, end);
+                child += item.length;
+                if (item.kind != "data" || item.bodySize() < 8) continue;
+                const auto type = bigEndian({item.body(), 4});
+                const ArtworkRange picture{item.body() + 8, item.bodySize() - 8};
+                if (type == 13) add(picture, 0, ArtworkImage::jpeg);
+                else if (type == 14) add(picture, 0, ArtworkImage::png);
+            }
+        }
+    }
+
+    // Element IDs retain the marker bit. Sizes use the remaining bits.
+    uint64_t vint(uint64_t &offset, uint64_t end, bool id) const {
+        require(offset < end);
+        const auto first = input.bytes(offset, 1)[0];
+        require(first != 0);
+        uint8_t marker = 0x80;
+        unsigned width = 1;
+        while ((first & marker) == 0) {
+            marker >>= 1;
+            ++width;
+        }
+        require(width <= (id ? 4 : 8) && width <= end - offset);
+        uint64_t value = id ? first : first & (marker - 1);
+        if (width > 1) {
+            const auto tail = input.bytes(offset + 1, width - 1);
+            for (auto byte : tail) value = (value << 8) | byte;
+        }
+        offset += width;
+        if (!id && value == (uint64_t{1} << (7 * width)) - 1) return UINT64_MAX;
+        return value;
+    }
+
+    EbmlElement element(uint64_t offset, uint64_t end) {
+        require(++elements <= 65536);
+        const auto id = static_cast<uint32_t>(vint(offset, end, true));
+        const auto size = vint(offset, end, false);
+        const auto unknown = size == UINT64_MAX;
+        require(unknown || size <= end - offset);
+        return {id, {offset, unknown ? end - offset : size}, unknown};
+    }
+
+    std::optional<ArtworkRange> ebmlField(ArtworkRange range, uint32_t id) {
+        for (auto offset = range.offset; offset < range.end();) {
+            const auto child = element(offset, range.end());
+            require(!child.unknownSize);
+            if (child.id == id) return child.payload;
+            offset = child.payload.end();
+        }
+        return std::nullopt;
+    }
+
+    std::string artworkString(const std::optional<ArtworkRange> &field) const {
+        if (!field || field->length > 32) return {};
+        const auto bytes = input.bytes(field->offset, field->length);
+        std::string value(bytes.begin(), bytes.end());
+        for (auto &letter : value)
+            if (letter >= 'A' && letter <= 'Z') letter += 'a' - 'A';
+        return value;
+    }
+
+    void attachmentArtwork(ArtworkRange list) {
+        constexpr std::array<std::string_view, 4> names{"cover", "cover_land", "small_cover", "small_cover_land"};
+        for (auto offset = list.offset; offset < list.end() && accepts(0);) {
+            const auto file = element(offset, list.end());
+            require(!file.unknownSize);
+            offset = file.payload.end();
+            if (file.id != attachedFile) continue;
+            const auto name = artworkString(ebmlField(file.payload, 0x466e)); // FileName
+            const auto dot = name.rfind('.');
+            if (dot == std::string::npos) continue;
+            const auto extension = std::string_view(name).substr(dot + 1);
+            const auto png = extension == "png";
+            if (!png && extension != "jpg" && extension != "jpeg") continue;
+            const auto stem = std::string_view(name).substr(0, dot);
+            const auto rank = static_cast<size_t>(std::find(names.begin(), names.end(), stem) - names.begin());
+            if (rank >= names.size() || !accepts(rank)) continue;
+            const auto mime = artworkString(ebmlField(file.payload, 0x4660)); // FileMediaType
+            if (mime != (png ? "image/png" : "image/jpeg")) continue;
+            if (const auto picture = ebmlField(file.payload, 0x465c)) // FileData
+                add(*picture, rank, png ? ArtworkImage::png : ArtworkImage::jpeg);
+        }
+    }
+
+    std::optional<ArtworkRange> indexedAttachments(ArtworkRange index, ArtworkRange segment) {
+        for (auto offset = index.offset; offset < index.end();) {
+            const auto entry = element(offset, index.end());
+            require(!entry.unknownSize);
+            offset = entry.payload.end();
+            if (entry.id != 0x4dbb) continue; // Seek
+            const auto id = ebmlField(entry.payload, 0x53ab); // SeekID
+            if (!id || id->length != 4 || bigEndian(*id) != attachments) continue;
+            const auto position = ebmlField(entry.payload, 0x53ac); // SeekPosition
+            if (!position) continue;
+            const auto relative = bigEndian(*position);
+            require(relative < segment.length);
+            const auto target = element(segment.offset + relative, segment.end());
+            if (target.id == attachments && !target.unknownSize) return target.payload;
+        }
+        return std::nullopt;
+    }
+
+public:
+    VideoArtwork(const Reader &reader, size_t maximum)
+        : input(reader), capacity(std::min(maximum, candidates.size())) {}
+
+    void movie(uint64_t size) {
+        for (uint64_t offset = 0; offset < size;) {
+            const auto atom = movieAtom(offset, size, true);
+            offset += atom.length;
+            if (atom.kind != "moov") continue;
+            if (const auto user = childAtom(atom, "udta"))
+                if (const auto meta = childAtom(*user, "meta")) movieArtwork(*meta);
+            if (accepts(0))
+                if (const auto meta = childAtom(atom, "meta")) movieArtwork(*meta);
+            return;
+        }
+    }
+
+    void matroska(uint64_t size) {
+        const auto header = element(0, size);
+        require(header.id == ebmlHeader && !header.unknownSize);
+        const auto type = artworkString(ebmlField(header.payload, 0x4282)); // DocType
+        require(type == "matroska" || type == "webm");
+        for (auto position = header.payload.end(); position < size;) {
+            const auto segment = element(position, size);
+            position = segment.payload.end();
+            if (segment.id != segmentID) {
+                require(!segment.unknownSize);
+                continue;
+            }
+            for (auto offset = segment.payload.offset; offset < segment.payload.end();) {
+                const auto child = element(offset, segment.payload.end());
+                // An unbounded Cluster can only be skipped safely using the SeekHead.
+                if (child.unknownSize) break;
+                offset = child.payload.end();
+                if (child.id == attachments) return attachmentArtwork(child.payload);
+                if (child.id == seekHead)
+                    if (const auto target = indexedAttachments(child.payload, segment.payload)) return attachmentArtwork(*target);
+            }
+        }
+    }
+
+    size_t write(IPVideoArtworkRange *ranges) const {
+        for (size_t index = 0; index < count; ++index) ranges[index] = candidates[index].range;
+        return count;
+    }
+};
+
 } // namespace
 
 struct IPMetadata {
@@ -705,5 +959,22 @@ int ip_metadata_render(const IPMetadata *metadata, const char *title, const char
         return static_cast<int>(error);
     } catch (const std::bad_alloc &) {
         return static_cast<int>(Failure::io);
+    }
+}
+
+size_t ip_video_artwork(const char *format, uint64_t size, IPMetadataRead read, void *context,
+                        IPVideoArtworkRange *ranges, size_t capacity) {
+    if (!format || !read || !ranges || capacity == 0) return 0;
+    try {
+        const Reader input{read, context};
+        VideoArtwork parser(input, capacity);
+        const std::string_view extension(format);
+        if (extension == "mp4" || extension == "mov") parser.movie(size);
+        else if (extension == "mkv" || extension == "webm") parser.matroska(size);
+        return parser.write(ranges);
+    } catch (Failure) {
+        return 0;
+    } catch (const std::bad_alloc &) {
+        return 0;
     }
 }

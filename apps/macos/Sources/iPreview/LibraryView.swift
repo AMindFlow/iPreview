@@ -23,6 +23,9 @@ struct LibraryView: View {
     @ViewState private var railHoverTask: Task<Void, Never>?
     @ViewState private var selected: Int64?
     @ViewState private var selectedFolder: LibraryPage?
+    @ViewState private var folderScroll = ScrollPosition()
+    @ViewState private var folderViewport = CGRect.zero
+    @ViewState private var folderCardSize = CGSize.zero
     @ViewState private var browseMode = MediaBrowseMode.list
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
@@ -181,6 +184,7 @@ struct LibraryView: View {
                     SourceScanSummaryView(summary: summary)
                     Button("完成") { scanReportSource = nil }
                         .keyboardShortcut(.defaultAction)
+                        .help("完成（↩）")
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(24)
@@ -234,6 +238,7 @@ struct LibraryView: View {
         ), presenting: albumDeletion) { target in
             Button("取消", role: .cancel) { focusBrowser() }
                 .keyboardShortcut(.defaultAction)
+                .help("取消（↩）")
             Button("删除合集", role: .destructive) {
                 Task {
                     let albumID = target.album.id
@@ -252,6 +257,7 @@ struct LibraryView: View {
         ), presenting: sourceDeletion) { target in
             Button("取消", role: .cancel) { focusBrowser() }
                 .keyboardShortcut(.defaultAction)
+                .help("取消（↩）")
             Button("删除媒体源", role: .destructive) {
                 Task {
                     let source = target.source
@@ -270,6 +276,7 @@ struct LibraryView: View {
         ), presenting: mediaTrash) { confirmation in
             Button("取消", role: .cancel) {}
                 .keyboardShortcut(.defaultAction)
+                .help("取消（↩）")
             Button("移到废纸篓", role: .destructive) {
                 runMediaRemoval(confirmation.selection) { await model.trashMedia(confirmation.target) }
             }
@@ -676,7 +683,7 @@ struct LibraryView: View {
         .accessibilityLabel(title)
         .accessibilityValue(railFlyout == kind ? "已展开" : "")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .help(railFlyout == kind ? "" : kind == .themes ? "点击切换主题，悬停选择主题。" : "选择\(title)")
+        .help(railFlyout == kind ? "" : kind == .themes ? "切换主题，打开主题列表（→）" : "打开\(title)列表（→）")
         .accessibilityAction(named: Text("打开\(kind.title)列表")) {
             toggleRailFlyout(kind, keyboard: true)
         }
@@ -693,7 +700,8 @@ struct LibraryView: View {
     }
 
     private func railPanel(_ kind: LibrarySidebarFlyoutKind) -> some View {
-        let panel = LibrarySidebarFlyout(kind: kind, rows: railRows(kind), takesKeyboardFocus: railFlyoutFocused,
+        let panel = LibrarySidebarFlyout(kind: kind, action: railAddAction(kind), rows: railRows(kind),
+                                         takesKeyboardFocus: railFlyoutFocused,
                                          dismiss: { dismissRailFlyout(returnFocus: true) },
                                          hover: updateRailPanelHover)
         return GeometryReader { geometry in
@@ -750,18 +758,9 @@ struct LibraryView: View {
                     }
                 }
             }
-            rows.append(.init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder) {
-                dismissRailFlyout()
-                chooseFolder()
-            })
             return rows
         case .albums:
-            let create = LibrarySidebarFlyout.Row(id: "create-album", title: "新建合集…", symbol: "plus",
-                                                  enabled: !model.isWorking) {
-                dismissRailFlyout()
-                creatingAlbum = true
-            }
-            return [create] + model.snapshot.albums.map { album in
+            return model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
@@ -780,6 +779,23 @@ struct LibraryView: View {
                     if hasKeyboardFocus && clicked { focusBrowser() }
                 }
             }
+        }
+    }
+
+    private func railAddAction(_ kind: LibrarySidebarFlyoutKind) -> LibrarySidebarFlyout.Row? {
+        switch kind {
+        case .sources:
+            return .init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder, shortcut: "⌘O") {
+                dismissRailFlyout()
+                chooseFolder()
+            }
+        case .albums:
+            return .init(id: "create-album", title: "新建合集…", symbol: "plus", enabled: !model.isWorking) {
+                dismissRailFlyout()
+                creatingAlbum = true
+            }
+        case .themes:
+            return nil
         }
     }
 
@@ -884,7 +900,7 @@ struct LibraryView: View {
                             .buttonStyle(LibraryIconButtonStyle())
                             .disabled(!canChooseFolder)
                             .accessibilityLabel("添加媒体源")
-                            .help("添加媒体源")
+                            .help("添加媒体源（⌘O）")
                     }
                     .padding(.horizontal, 11)
                     .frame(height: 32)
@@ -1096,7 +1112,7 @@ struct LibraryView: View {
                     .buttonStyle(.borderless)
                     .frame(height: 37)
                     .accessibilityLabel(parent.label)
-                    .help(parent.label)
+                    .help("\(parent.label)（Esc）")
                 }
                 if let album {
                     let media = scope.items.filter { SourceAlbumKey(media: $0) == album }
@@ -1276,6 +1292,7 @@ struct LibraryView: View {
             }
             .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
+            .help("取消（Esc）")
             .disabled(model.isWorking)
             Button("移除引用", role: .destructive) {
                 let mediaIDs = Array(removalSelection)
@@ -1368,11 +1385,15 @@ struct LibraryView: View {
                 Text("导入包含图片、视频或音频的文件夹。")
             } actions: {
                 Button("导入文件夹", action: chooseFolder)
+                    .help("导入文件夹（⌘O）")
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
             }
         }
     }
+
+    private static let folderRowSpacing: CGFloat = 18
+    private static let folderCoverAspect: CGFloat = 1.47
 
     private func folderGallery(_ folders: [LibraryFolder], sourceLayout: iPreviewCore.Layout?) -> some View {
         GeometryReader { geometry in
@@ -1380,13 +1401,20 @@ struct LibraryView: View {
             let layout = BrowseLayout.grid(columns: grid.count)
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVGrid(columns: grid, alignment: .leading, spacing: 18) {
+                    LazyVGrid(columns: grid, alignment: .leading, spacing: Self.folderRowSpacing) {
                         ForEach(folders) { folder in
                             folderCard(folder)
+                                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                                    if size != folderCardSize { folderCardSize = size }
+                                }
                         }
                     }
                     .padding(.horizontal, 24)
                     .padding(.bottom, 24)
+                }
+                .scrollPosition($folderScroll)
+                .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, viewport in
+                    folderViewport = viewport
                 }
                 .focusable()
                 .focusEffectDisabled()
@@ -1409,9 +1437,8 @@ struct LibraryView: View {
                         guard !press.modifiers.contains(.command) else { return .ignored }
                         if press.phase == .down { beginRename(SourceNameEdit(folder: folders[index])) }
                     } else if let destination = layout.neighbor(of: index, toward: press.key, count: folders.count) {
-                        let folder = folders[destination].page
-                        selectedFolder = folder
-                        reader.scrollTo(folder, anchor: .center)
+                        selectedFolder = folders[destination].page
+                        revealFolderCover(row: destination / grid.count)
                     }
                     return .handled
                 }
@@ -1420,9 +1447,23 @@ struct LibraryView: View {
                         reader.scrollTo(selectedFolder, anchor: .center)
                     } else {
                         selectedFolder = visibleFolders.first
+                        folderScroll.scrollTo(edge: .top)
                     }
                 }
             }
+        }
+    }
+
+    private func revealFolderCover(row: Int) {
+        guard folderViewport.height > 0, folderCardSize.height > 0 else { return }
+        // Grid rows have a fixed cover ratio and two single-line labels. An offscreen
+        // row has the same metrics even when SwiftUI has yet to instantiate its cards.
+        let top = CGFloat(row) * (folderCardSize.height + Self.folderRowSpacing)
+        let bottom = top + folderCardSize.width / Self.folderCoverAspect
+        if top < folderViewport.minY {
+            folderScroll.scrollTo(y: top)
+        } else if bottom > folderViewport.maxY {
+            folderScroll.scrollTo(y: bottom - folderViewport.height)
         }
     }
 
@@ -1431,7 +1472,7 @@ struct LibraryView: View {
         return Button { navigate(folder.page) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 folderArtwork(folder)
-                    .aspectRatio(1.47, contentMode: .fit)
+                    .aspectRatio(Self.folderCoverAspect, contentMode: .fit)
                     .clipShape(.rect(cornerRadius: 12))
                     .overlay {
                         RoundedRectangle(cornerRadius: 12)
@@ -1439,11 +1480,11 @@ struct LibraryView: View {
                     }
                 Text(folder.name)
                     .font(.callout.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(1, reservesSpace: true)
                 Text(folder.caption)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(1, reservesSpace: true)
             }
             .foregroundStyle(Color.libraryInk)
             .contentShape(Rectangle())
@@ -1793,6 +1834,7 @@ struct LibraryView: View {
 
     private func navigate(_ page: LibraryPage, selecting folder: LibraryPage? = nil, selectingMedia mediaID: Int64? = nil) {
         pendingSourceShortcuts.removeAll()
+        if self.page != page { folderScroll = ScrollPosition() }
         self.page = page
         removalSelection = nil
         selected = mediaID

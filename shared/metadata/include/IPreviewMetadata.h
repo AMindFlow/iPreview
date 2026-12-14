@@ -30,6 +30,16 @@ IPREVIEW_METADATA_API int ip_metadata_render(const IPMetadata *metadata, const c
                                              IPMetadataRead read, void *input,
                                              IPMetadataWrite write, void *output);
 
+typedef struct {
+    uint64_t offset;
+    uint64_t length;
+} IPVideoArtworkRange;
+
+// Returns up to eight JPEG or PNG cover ranges in priority order, or zero on absence or failure.
+// Each range is at most 16 MiB. The caller can try the next range if image decoding fails.
+IPREVIEW_METADATA_API size_t ip_video_artwork(const char *format, uint64_t size, IPMetadataRead read,
+                                             void *context, IPVideoArtworkRange *ranges, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

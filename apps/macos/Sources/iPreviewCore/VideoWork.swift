@@ -59,20 +59,26 @@ public struct VideoWork: Sendable {
         let videos = entries.filter { $0.kind == .video }
 
         if let video = rootVideos.first {
-            guard !photoFolders.isEmpty else { return .unrecognized }
-            guard videos.count == 1 else { return .ambiguous }
             let rootImages = atRoot.filter { $0.kind == .image }
-            let markedSamples = rootImages.filter { stem($0) == samplesName }
-            guard markedSamples.count <= 1 else { return .ambiguous }
-            let samples = markedSamples.isEmpty && rootImages.count == 1 ? rootImages : markedSamples
-            let usesLegacyRoles = !markedSamples.isEmpty && photoFolders[legacyBookContainer] != nil
+            guard !rootImages.isEmpty || !photoFolders.isEmpty else { return .unrecognized }
+            guard videos.count == 1 else { return .ambiguous }
+            let usesLegacyRoles = rootImages.filter { stem($0) == samplesName }.count == 1
+                && photoFolders[legacyBookContainer] != nil
                 && !bookPaths.contains { ($0 as NSString).deletingLastPathComponent == legacyBookContainer }
-            let folder = usesLegacyRoles ? legacyBookContainer : photoFolders.first?.key
-            guard usesLegacyRoles || (photoFolders.count == 1 && bookPaths.isEmpty),
-                  let folder, let photos = photoFolders[folder] else { return .ambiguous }
-            let book = PhotoSet(relativePath: folder, cover: nil, photos: sorted(photos))
+            guard usesLegacyRoles || (photoFolders.count <= 1 && bookPaths.isEmpty) else { return .ambiguous }
+
+            let singleRootImage = rootImages.count == 1 ? rootImages[0] : nil
+            var photoSets: [PhotoSet] = []
+            if rootImages.count > 1 {
+                photoSets.append(PhotoSet(relativePath: "", cover: nil, photos: sorted(rootImages)))
+            }
+            if let folder = usesLegacyRoles ? legacyBookContainer : photoFolders.first?.key,
+               let photos = photoFolders[folder] {
+                photoSets.append(PhotoSet(relativePath: folder, cover: singleRootImage, photos: sorted(photos)))
+            }
             return .recognized(VideoWork(root: root, structure: .compact, video: video,
-                                         samples: samples, photoSets: [book], videoFolderImages: []))
+                                         samples: photoSets.isEmpty ? rootImages : [],
+                                         photoSets: photoSets, videoFolderImages: []))
         }
 
         guard !bookPaths.isEmpty, let video = videos.first else { return .unrecognized }
@@ -120,10 +126,9 @@ enum VideoWorkMembership: Equatable, Sendable {
 
 public struct IndexedVideoWork: Hashable, Identifiable, Sendable {
     public struct PhotoSet: Hashable, Sendable {
+        public let title: String
         public let cover: Media?
         public let photos: [Media]
-
-        public var title: String { photos[0].components.dropLast().last! }
     }
 
     public let video: Media
@@ -131,6 +136,15 @@ public struct IndexedVideoWork: Hashable, Identifiable, Sendable {
     public let samples: [Media]
     public let photoSets: [PhotoSet]
 
+    public var browsableSamples: [Media] { structure == .complete ? samples : [] }
+    public var tapeCoverCandidates: [Media] {
+        if structure == .complete || photoSets.isEmpty { return samples }
+        if photoSets.count == 1, let cover = photoSets[0].cover,
+           cover.parentRelativePath.utf8.elementsEqual(relativePath.utf8) {
+            return [cover]
+        }
+        return []
+    }
     public var id: Int64 { video.id }
     public var relativePath: String { Self.albumPath(for: video.relativePath, structure: structure) }
 

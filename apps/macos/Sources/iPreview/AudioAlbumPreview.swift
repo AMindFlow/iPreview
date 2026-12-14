@@ -210,16 +210,17 @@ struct AudioAlbumPreview: View {
             }
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
-                    AudioTransportButton(label: "上一首", icon: "backward.end.fill") { moveTrack(by: -1) }
+                    AudioTransportButton(label: "上一首", icon: "backward.end.fill", shortcut: locked ? "↑" : nil) { moveTrack(by: -1) }
                         .disabled(audio.neighbor(by: -1) == nil)
                     AudioTransportButton(label: playback.isPlaying ? "暂停" : "播放",
-                                         icon: playback.isPlaying ? "pause.fill" : "play.fill", action: toggle)
+                                         icon: playback.isPlaying ? "pause.fill" : "play.fill",
+                                         shortcut: locked ? "空格" : nil, action: toggle)
                     AudioTransportButton(label: "停止", icon: "stop.fill") {
                         audio.stopTrack()
                         focus = .deck
                     }
                     .disabled(playback.player.currentItem == nil && playback.message == nil && playback.elapsed == 0)
-                    AudioTransportButton(label: "下一首", icon: "forward.end.fill") { moveTrack(by: 1) }
+                    AudioTransportButton(label: "下一首", icon: "forward.end.fill", shortcut: locked ? "↓" : nil) { moveTrack(by: 1) }
                         .disabled(audio.neighbor(by: 1) == nil)
                 }
 

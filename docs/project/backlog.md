@@ -6,14 +6,15 @@
 | --- | --- | --- | --- |
 | [LIB-004](../specs/official/library.md#lib-004-多工作区) | 0.4.2 已实现，补走查 | 首启、切换、清理登记及迁移。 | 补 Windows 标准包干净首启和双端完整迁移 UI。见[核验结果](releases/0.4.2.md#候选验收结果)。 |
 | [ALB-007](../specs/official/virtual-albums.md#alb-007-移除当前合集中的单项引用) | 0.4.2 已实现，补走查 | 从当前虚拟合集移除单项引用。 | 补 Windows 单项移除后的重启与跨合集 UI 核对。见[核验结果](releases/0.4.2.md#候选验收结果)。 |
-| [LIB-006](../specs/official/library.md#lib-006-两种视频作品结构) | 自动获取待确认 | 双端已接入本地作品目录及其随附样张。 | 外部样张提供方和自动获取方式待用户调研后确认。 |
+| [LIB-006](../specs/official/library.md#lib-006-两种视频作品结构) | 本地结构已验收，自动获取延后 | 双端已接入本地作品目录及其随附样张。免费候选未能覆盖可核实的片方样张。 | 外部样张自动获取另行排期，见[调研与验收](releases/0.4.3.md)。 |
+| [UI-009](../specs/spike/appearance.md#ui-009-自定义键盘快捷键) | 待设计 | 查看与修改全应用快捷键、冲突提示、恢复默认。 | 设计各平台的改键与冲突处理。[#137](https://github.com/AMindFlow/iPreview/issues/137) |
 | [LIB-008](../specs/official/library.md#lib-008-单项连续重命名与系统回收) | 0.4.1 候选核验 | 连续单项重命名和系统回收，见[0.4.1 版本登记](releases/0.4.1.md)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
 | [META-001](../specs/official/metadata.md#独立音频) | 0.4.1 候选核验 | 0.4.0 已提供视频元信息。0.4.1 补齐[独立音频](../specs/official/metadata.md#独立音频)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
 | [META-002](../specs/official/metadata.md#m4aflacwavmp4-与-mov-写回) | 0.4.2 已实现，补走查 | M4A、FLAC、WAV、MP4、MOV 的标题和艺人写回已通过共享组件验证。 | 补双端逐格式面板写回、历史和恢复。见[核验结果](releases/0.4.2.md#候选验收结果)。 |
 | [PLAT-001](../specs/spike/platforms.md#plat-001-ios-原生体验) | 待排期 | iOS 原生导入与触屏预览范围。 | 先确认媒体和来源，再独立构建与 iOS 实机验收。 |
 | [PLAT-002](../specs/spike/platforms.md#plat-002-旧版浏览器与局域网工作流) | 待产品与权限决定 | 是否保留浏览器／局域网入口、认证、移动端编辑及边界。 | 当前桌面应用不开放服务；决定后再验收可信／未授权设备。 |
 | [PLAT-003](../specs/spike/platforms.md#plat-003-旧版桌面安装与升级体验) | 部分完成 | 新原生 DMG／EXE 由 PLAT-005 覆盖；旧 Electron/Squirrel 数据发现、兼容升级与自动升级尚未交付。 | 依赖受支持旧版本确认，旧库数据迁移与恢复见 [LIB-005](../specs/official/library.md#lib-005-旧库迁移备份与恢复)。 |
-| [PLAT-004](../specs/spike/platforms.md#plat-004-windows-组件包瘦身) | 独立候选待验收 | [PR #27](https://github.com/AMindFlow/iPreview/pull/27)已完成同基线包体和依赖对照。0.2.0 沿用主线自包含基线。 | [#26](https://github.com/AMindFlow/iPreview/issues/26)继续跟踪干净 Windows 11 x64 离线实机，记录预装状态并通过完整流程后独立合入。 |
+| [PLAT-004](../specs/spike/platforms.md#plat-004-windows-组件包瘦身) | 独立候选待验收 | [PR #27](https://github.com/AMindFlow/iPreview/pull/27)已完成同基线包体和依赖对照。0.4.3 沿用完整 SDK 自包含基线。 | [#26](https://github.com/AMindFlow/iPreview/issues/26)跟踪标准 Windows 11 x64 的离线核心流程、应用目录运行时加载验证及实包对照。 |
 
 ## 已实现规格的验证余项
 

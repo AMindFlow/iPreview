@@ -29,7 +29,7 @@ public sealed partial class MainWindow
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close,
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            if (await dialog.ShowWithShortcutTipsAsync() != ContentDialogResult.Primary)
                 return;
 
             Database.TrashMedia(target, WinRT.Interop.WindowNative.GetWindowHandle(this));

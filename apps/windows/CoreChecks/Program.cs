@@ -24,6 +24,12 @@ seek.Reset();
 Check(seek.Observe(60, 4.2, playing: false) is null && seek.Target is null, "drop previous intent on media change");
 seek.RequestPosition(7, 5);
 Check(seek.Observe(60, 6.6, playing: false) is null && seek.Target is null, "recover from an unacknowledged seek");
+seek.RequestPosition(40, 7);
+seek.RequestPosition(25, 7.05);
+Check(seek.Observe(50, 7.1, playing: true, rate: 10) is null && seek.Target == 25,
+    "reject an old clock at high playback speed");
+Check(seek.Observe(40.9, 7.15, playing: true, rate: 10) == 25,
+    "advance a queued seek when high-speed playback has moved beyond the initial target");
 
 var list = new BrowseLayout(BrowseMode.List, 1);
 Check(list.NeighborOf(1, 3, BrowseDirection.Up) == 0 &&
@@ -263,6 +269,7 @@ try
     CheckSourceDeletion(work);
     CheckVideoWorks(work);
     CheckStructuralVideoWorks(work);
+    CheckCompactRootImages(work);
     if (OperatingSystem.IsWindows())
         CheckUnreadableWorkLookahead(work);
     CheckVideoWorkIndex(work);
@@ -636,6 +643,8 @@ static void CheckAudioCatalogUpgrade(string work)
           "music migration preserves album organization and cover references");
     Check(videoWork.Video.Id == 8 && videoWork.Samples.Single().Id == 9 && videoWork.PhotoSets.Single().Photos.Single().Id == 10,
           "music migration preserves old work membership");
+    Check(videoWork.TapeCoverCandidates.Single().Id == 9 && videoWork.BrowsableSamples.Count == 0 &&
+          videoWork.PhotoSets.Single().Cover?.Id == 9, "the old compact sample supplies its book cover before rescan");
 
     catalog.Rescan(source.Id, MediaFiles.Scan(source.Path, source.Layout));
     var rescanned = catalog.Read();
@@ -644,8 +653,8 @@ static void CheckAudioCatalogUpgrade(string work)
     Check(indexedTracks.Select(item => item.RelativePath).ToHashSet().SetEquals(tracks) &&
           indexedTracks.All(item => item.Available && !item.IsImage && !item.IsVideo && item.Id > 50),
           "rescan indexes the four audio formats in the directory without reusing historical IDs");
-    Check(updatedWork.Video.Id == 8 && updatedWork.Samples.Single().Id == 9 &&
-          updatedWork.PhotoSets.Single().Photos.Single().Id == 10 &&
+    Check(updatedWork.Video.Id == 8 && updatedWork.Samples.Count == 0 &&
+          updatedWork.PhotoSets.Single().Cover?.Id == 9 && updatedWork.PhotoSets.Single().Photos.Single().Id == 10 &&
           rescanned.Media.Single(item => item.RelativePath == "Work/sidecar.wav").IsAudio, "audio remains distinct from video work artwork");
     var flat = MediaFiles.Probe(Path.Combine(source.Path, "Music")).Options[Layout.Flat];
     Check(flat.Count(item => item.Kind == MediaKind.Audio) == 4, "flat audio album import");
@@ -814,7 +823,7 @@ static void CheckVideoWorks(string root)
         "Complete/附加写真集/写真集 2/封面.jpg", "Complete/附加写真集/写真集 2/图片.png",
         "Compact/影片.MOV", "Compact/官方样张.jpg", "Compact/其他.jpg",
         "Compact/附加写真集/图片 10.png", "Compact/附加写真集/图片 2.png",
-        "Ordinary/影片.mp4", "Ordinary/其他.jpg",
+        "Ordinary/影片.mp4",
     })
         AddFile(root, path);
 
@@ -834,8 +843,10 @@ static void CheckVideoWorks(string root)
     if (MediaFiles.ProbeVideoWork(compactRoot) is not VideoWorkRecognition.Recognized(var flat))
         throw new InvalidOperationException("Core check failed: compact video work");
     Check(flat.Structure == VideoWorkStructure.Compact && flat.Video.RelativePath == "影片.MOV", "compact work video");
-    Check(flat.Samples.Select(media => media.RelativePath).SequenceEqual(["官方样张.jpg"]), "compact work samples");
-    var compactBook = flat.PhotoSets.Single();
+    Check(flat.Samples.Count == 0 && flat.PhotoSets.Count == 2 &&
+        flat.PhotoSets[0].Photos.Select(media => media.RelativePath).ToHashSet().SetEquals(["官方样张.jpg", "其他.jpg"]),
+        "the compact root group includes all same-level images");
+    var compactBook = flat.PhotoSets[1];
     Check(compactBook.Cover is null && compactBook.Photos.Select(media => media.RelativePath)
         .SequenceEqual(["附加写真集/图片 2.png", "附加写真集/图片 10.png"]), "compact work flat photo set");
 
@@ -844,7 +855,7 @@ static void CheckVideoWorks(string root)
         MediaFiles.Probe(ordinary).Options.Keys.Single() == Layout.Flat, "ordinary videos remain in the generic album");
     AddFile(compactRoot, "Other/Album/second.mp4");
     Check(MediaFiles.ProbeVideoWork(compactRoot) is VideoWorkRecognition.Ambiguous, "ambiguous nested video");
-    AddFile(compactRoot, "第二个影片.mp4");
+    AddFile(compactRoot, "SAMPLE.mkv");
     Check(MediaFiles.ProbeVideoWork(compactRoot) is VideoWorkRecognition.Ambiguous, "ambiguous main video");
     AddFile(completeRoot, "附加写真集/写真集 2/封面.png");
     Check(MediaFiles.ProbeVideoWork(completeRoot) is VideoWorkRecognition.Ambiguous, "ambiguous photo set cover");
@@ -911,7 +922,7 @@ static void CheckStructuralVideoWorks(string root)
         updated.PhotoSets.Single().Photos.Select(photo => photo.FileName).SequenceEqual(["1.png", "2.png", "10.png"]),
         "rescan keeps a sample-free work and refreshes its picture group");
     Check(rescanned.VideoWorks.Single(work => work.Video.Id == many.Video.Id)
-        .Samples.Single().FileName == "alphabetical.jpg", "rescan adds a single optional root sample");
+        .PhotoSets.Single().Cover?.FileName == "alphabetical.jpg", "rescan adds a single root image as a book cover");
     var available = rescanned.Media.Where(item => item.Present).ToDictionary(item => item.RelativePath, item => item.Id);
     Check(snapshot.Media.All(item => available.TryGetValue(item.RelativePath, out var id) && id == item.Id),
         "rescan preserves work, ordinary media and their identities");
@@ -931,6 +942,86 @@ static void CheckStructuralVideoWorks(string root)
     AddFile(ordinary, "movie.mp4");
     Check(MediaFiles.ProbeVideoWork(ordinary) is VideoWorkRecognition.Ambiguous,
         "a root video with competing photo folders is ambiguous");
+}
+
+static void CheckCompactRootImages(string root)
+{
+    (string Name, string[] Images, string[] Tape, string[] Titles, string? Cover)[] cases =
+    [
+        ("Tape", ["cover.jpg"], ["cover.jpg"], [], null),
+        ("Covered", ["cover.jpg", "Book/page.jpg"], ["cover.jpg"], ["Book"], "cover.jpg"),
+        ("Root", ["2.jpg", "10.jpg", "官方样张.jpg"], [], ["同层图片"], null),
+        ("Both", ["2.jpg", "10.jpg", "官方样张.jpg", "Book/page.jpg"], [], ["同层图片", "Book"], null),
+    ];
+    var parent = Path.Combine(root, "compact-root-works");
+    using var catalog = new Catalog(Path.Combine(root, "compact-root-index"));
+    foreach (var (name, images, _, _, _) in cases)
+    {
+        var work = Path.Combine(parent, name);
+        AddFile(work, "main.mp4");
+        foreach (var path in images)
+            AddFile(work, path);
+        var direct = MediaFiles.Probe(work);
+        catalog.Import(direct.Path, Layout.Flat, direct.Options[Layout.Flat]);
+    }
+    var probe = MediaFiles.Probe(parent);
+    var parentId = catalog.Import(probe.Path, Layout.Creator, probe.Options[Layout.Creator]);
+    var snapshot = catalog.Read();
+    Check(snapshot.VideoWorks.Count == cases.Length * 2, "all compact work shapes import directly and from their parent");
+    foreach (var (name, images, tape, titles, cover) in cases)
+    {
+        var works = snapshot.VideoWorks.Where(work => work.Title == name).ToArray();
+        Check(works.Length == 2, "both source layouts keep the same work title");
+        foreach (var work in works)
+        {
+            Check(work.Structure == VideoWorkStructure.Compact && work.BrowsableSamples.Count == 0 &&
+                work.TapeCoverCandidates.Select(item => item.FileName).SequenceEqual(tape) &&
+                work.PhotoSets.Select(book => book.Title).SequenceEqual(titles) &&
+                work.PhotoSets.LastOrDefault()?.Cover?.FileName == cover &&
+                work.PhotoSets.SelectMany(book => book.Photos).Select(photo => photo.FileName)
+                    .SequenceEqual(images.Select(file => Path.GetFileName(file)).Where(file => file != "cover.jpg")),
+                $"compact work {name} keeps the tape, book cover and members in their respective roles");
+        }
+    }
+
+    var backup = Path.Combine(root, "compact-root-works.json");
+    catalog.ExportPortableLibrary(backup);
+    using var restore = new Catalog(Path.Combine(root, "compact-root-restored"));
+    var movedParent = Path.Combine(root, "compact-root-relocated");
+    var movedDirect = Path.Combine(root, "compact-root-relocated-direct");
+    foreach (var (name, images, _, _, _) in cases)
+    {
+        foreach (var moved in new[] { movedParent, movedDirect })
+        {
+            var work = Path.Combine(moved, name);
+            AddFile(work, "main.mp4");
+            foreach (var path in images)
+                AddFile(work, path);
+        }
+    }
+    var mappings = snapshot.Sources.Values.ToDictionary(source => source.Id,
+        source => source.Id == parentId ? movedParent : Path.Combine(movedDirect, source.Name));
+    var preview = restore.PreviewPortableRestore(PortableLibrary.Read(backup), mappings);
+    restore.RestorePortableLibrary(preview);
+    var restored = restore.Read();
+    foreach (var work in snapshot.VideoWorks)
+    {
+        var copy = restored.VideoWorks.Single(item => item.Video.Id == work.Video.Id);
+        Check(copy.TapeCoverCandidates.Select(item => item.Id).SequenceEqual(work.TapeCoverCandidates.Select(item => item.Id)) &&
+            copy.PhotoSets.Select(book => book.Title).SequenceEqual(work.PhotoSets.Select(book => book.Title)) &&
+            copy.PhotoSets.Select(book => book.Cover?.Id).SequenceEqual(work.PhotoSets.Select(book => book.Cover?.Id)) &&
+            copy.PhotoSets.SelectMany(book => book.Photos).Select(photo => photo.Id)
+                .SequenceEqual(work.PhotoSets.SelectMany(book => book.Photos).Select(photo => photo.Id)),
+            "compact cover and member relationships survive portable restore with new source paths");
+    }
+
+    var tapeOnly = snapshot.VideoWorks.Single(work => work.Title == "Tape" && work.RelativePath == "");
+    AddFile(tapeOnly.Video.Source.Path, "Book/photo.jpg");
+    catalog.Rescan(tapeOnly.Video.Source.Id, MediaFiles.Scan(tapeOnly.Video.Source.Path, tapeOnly.Video.Source.Layout));
+    var withBook = catalog.Read().VideoWorks.Single(work => work.Video.Id == tapeOnly.Video.Id);
+    Check(withBook.TapeCoverCandidates.Select(item => item.Id).SequenceEqual(tapeOnly.TapeCoverCandidates.Select(item => item.Id)) &&
+        withBook.PhotoSets.Single().Cover?.Id == tapeOnly.TapeCoverCandidates.Single().Id,
+        "rescan keeps cover identity when the image moves to the new book");
 }
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -965,13 +1056,13 @@ static void CheckLegacyVideoWorkRescan(string root)
     (string Directory, Layout Layout, string Work, string[] Previous, string Added)[] cases =
     [
         ("Legacy Multi", Layout.MultiCreator, "Work",
-            ["Work/视频/movie.mp4", "Work/视频/幕后.jpg", "Work/官方样张/sample.jpg", "Maker/Album/keep.png"],
+            ["Work/视频/movie.mp4", "Work/官方样张/sample.jpg", "Maker/Album/keep.png"],
             "Work/附加写真集/写真集/图片.png"),
         ("Legacy Creator", Layout.Creator, "",
-            ["视频/movie.mp4", "视频/幕后.jpg", "官方样张/sample.jpg"],
+            ["视频/movie.mp4", "官方样张/sample.jpg"],
             "附加写真集/写真集/图片.png"),
         ("Legacy Flat", Layout.Flat, "",
-            ["movie.mp4", "官方样张.jpg", "keep.png"], "附加写真集/图片.png")
+            ["movie.mp4"], "附加写真集/图片.png")
     ];
 
     foreach (var test in cases)
@@ -987,11 +1078,18 @@ static void CheckLegacyVideoWorkRescan(string root)
             before.VideoWorks.All(work => work.Video.Source.Id != source), "legacy media exists before work recognition");
 
         AddFile(path, test.Added);
+        if (test.Layout == Layout.Flat)
+            AddFile(path, "官方样张.jpg");
         catalog.Rescan(source, MediaFiles.Scan(path, test.Layout));
         var rescanned = catalog.Read();
         var result = rescanned.VideoWorks.Single(work => work.Video.Source.Id == source);
         Check(result.RelativePath == test.Work && result.Video.Source.Layout == test.Layout, "rescan recognizes work without changing layout");
-        Check(result.Samples.Count == 1 && result.PhotoSets.Single().Photos.Count == 1, "rescan indexes all work roles");
+        Check(result.PhotoSets.Single().Photos.Count == 1, "rescan indexes each work's photo group");
+        if (test.Layout == Layout.Flat)
+            Check(result.Samples.Count == 0 && result.PhotoSets.Single().Cover?.FileName == "官方样张.jpg",
+                "legacy flat rescan assigns the root picture to the new book");
+        else
+            Check(result.Samples.Count == 1, "legacy complete rescan preserves official samples");
         var available = rescanned.Media.Where(item => item.Source.Id == source && item.Present)
             .ToDictionary(item => item.RelativePath, item => item.Id);
         Check(original.All(item => available.TryGetValue(item.RelativePath, out var id) && id == item.Id),
@@ -1060,7 +1158,8 @@ static void CheckVideoWorkIndex(string root)
     var flat = snapshot.VideoWorks.Single(work => work.Structure == VideoWorkStructure.Compact);
     Check(nested.RelativePath == "Maker/Complete" && nested.Samples.Single().FileName == "样张.jpg" &&
         nested.PhotoSets.Single().Cover?.FileName == "封面.jpg", "nested work and its roles survive restart");
-    Check(flat.RelativePath.Length == 0 && flat.PhotoSets.Single().Cover is null, "compact flat photo set survives restart");
+    Check(flat.RelativePath.Length == 0 && flat.PhotoSets.Single().Cover?.FileName == "官方样张.jpg",
+        "the compact book and its cover survive restart");
 
     var completeAlbum = SourceAlbumKey.FromMedia(nested.Video);
     var compactAlbum = SourceAlbumKey.FromMedia(flat.Video);

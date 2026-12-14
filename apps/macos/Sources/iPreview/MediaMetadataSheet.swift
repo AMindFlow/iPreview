@@ -78,6 +78,7 @@ struct MediaMetadataSheet: View {
                         Task { await loadHistoryAvailability() }
                     }
                     .keyboardShortcut(.defaultAction)
+                    .help("返回（↩）")
                 } else if let edit {
                     Spacer()
                     Button("取消") {
@@ -86,6 +87,7 @@ struct MediaMetadataSheet: View {
                     }
                     Button("保存到源文件") { Task { await save(edit) } }
                         .keyboardShortcut(.defaultAction)
+                        .help("保存到源文件（↩）")
                 } else {
                     if let latestHistory, supportsEditing {
                         revealMp3Backup(latestHistory)
@@ -97,6 +99,7 @@ struct MediaMetadataSheet: View {
                     }
                     Button("关闭") { dismiss() }
                         .keyboardShortcut(.defaultAction)
+                        .help("关闭（↩）")
                 }
             }
             .disabled(working)

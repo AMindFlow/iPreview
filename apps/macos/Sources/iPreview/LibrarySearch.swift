@@ -197,6 +197,7 @@ struct LibrarySearchPanel: View {
                 .padding(.horizontal, 19)
                 .padding(.vertical, 16)
                 .zIndex(1)
+                .layoutPriority(1)
             Divider().padding(.horizontal, 14)
             if tagPrefix != nil {
                 suggestionList
@@ -215,6 +216,7 @@ struct LibrarySearchPanel: View {
             shortcutHints
                 .padding(.horizontal, 17)
                 .padding(.vertical, 10)
+                .layoutPriority(1)
         }
         .contentShape(.rect(cornerRadius: 25))
     }
@@ -298,7 +300,7 @@ struct LibrarySearchPanel: View {
                     .padding(7)
                 }
             }
-            .frame(height: CGFloat(max(1, min(suggestions.count, 5))) * 34 + 14)
+            .frame(minHeight: 48, maxHeight: CGFloat(max(1, min(suggestions.count, 5))) * 34 + 14)
             .onChange(of: selectedSuggestion) { _, index in
                 if let index { reader.scrollTo(index) }
             }
@@ -326,20 +328,29 @@ struct LibrarySearchPanel: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("0", modifiers: .command)
                 .accessibilityLabel("搜索域：\(domain.title)")
-                .help("在当前范围和全局之间切换")
+                .help("在当前范围和全局之间切换（⌘0）")
                 .disabled(isPreviewing)
                 scopeShortcut(.files, key: "1", label: "文件")
                 scopeShortcut(.directories, key: "2", label: "目录")
-                Spacer()
-                Text(mode == .exact ? "Esc 退出精确匹配" : "输入 # 搜索标签 · @ 后按空格精确匹配")
-                    .foregroundStyle(.secondary)
             }
-            Text(tagPrefix != nil ? "↑ ↓ 选择    ↵ 应用标签"
-                 : mode == .exact ? "↑ ↓ 选择    ↵ 前往    空格预览" : "↑ ↓ 选择    ↵ 前往    空格预览    Esc 关闭")
+            Text("输入 # 搜索标签 · @ 后按空格精确匹配")
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 4)
+            Text(navigationHint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 4)
+            Divider()
+            ApplicationShortcutGuide()
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+
+    private var navigationHint: String {
+        if tagStackPresentation.isExpanded { return "Esc 收起已选标签" }
+        let exit = mode == .exact ? "Esc 退出精确匹配" : "Esc 关闭"
+        if tagPrefix != nil { return "↑ / ↓ 选标签 · ↵ 应用 · \(exit)" }
+        return "↑ / ↓ 选结果 · ↵ 前往 · 结果区 空格预览所选文件 / Tab 回到输入框 · \(exit)"
     }
 
     private func scopeShortcut(_ target: Scope, key: KeyEquivalent, label: String) -> some View {
@@ -358,7 +369,7 @@ struct LibrarySearchPanel: View {
         .keyboardShortcut(key, modifiers: .command)
         .accessibilityLabel("仅搜索\(label)")
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help(isActive ? "再次按下以搜索全部" : "仅搜索\(label)")
+        .help("\(isActive ? "恢复搜索全部" : "仅搜索\(label)")（⌘\(String(key.character))）")
         .disabled(isPreviewing)
     }
 
@@ -382,7 +393,7 @@ struct LibrarySearchPanel: View {
                 }
                 .padding(7)
             }
-            .frame(height: CGFloat(min(results.count, 5)) * 44 + CGFloat(groups.count) * 19 + 14)
+            .frame(minHeight: 48, maxHeight: CGFloat(min(results.count, 5)) * 44 + CGFloat(groups.count) * 19 + 14)
             .focusable()
             .focusEffectDisabled()
             .focused(focus, equals: .searchResults)
