@@ -49,6 +49,8 @@ struct VideoWorkPhotoPile: View {
         .buttonStyle(.plain)
         .focusable()
         .focusEffectDisabled()
+        // Do not let Button activate the old Space binding after the preview monitors decline it.
+        .onKeyPress(.space, phases: [.down, .repeat]) { _ in .handled }
         .background {
             if !session.browsing && canFlip {
                 HorizontalTrackpadWheel(onMove: move, onEnd: finish)

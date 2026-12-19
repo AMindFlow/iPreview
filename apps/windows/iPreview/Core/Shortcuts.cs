@@ -36,7 +36,7 @@ internal sealed class Shortcuts
     private const string Media = "独立预览";
     private const string Immersive = "视频作品沉浸模式";
     public const string Editing = "编辑、对话框与工作区";
-    public const string Native = "Enter 提交名称或执行默认动作 · Esc 取消编辑或关闭对话框 · Tab / Shift+Tab 移动控件焦点";
+    public const string Native = "系统与编辑保留键包括 Alt+Tab 切换应用、Alt+F4 关闭窗口、Ctrl+C 复制和 Ctrl+V 粘贴 · Enter 提交名称或执行默认动作 · Esc 取消编辑或关闭对话框 · Tab / Shift+Tab 移动控件焦点";
     private const ShortcutScene Browsers = Library | Selection;
     private const ShortcutScene AllPreview = Preview | Locked | Timeline;
 

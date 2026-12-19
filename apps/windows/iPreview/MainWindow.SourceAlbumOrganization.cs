@@ -471,8 +471,13 @@ public sealed partial class MainWindow
         input.TextCompositionEnded += (_, _) => composing = false;
         dialog.PreviewKeyDown += (_, args) =>
         {
-            if (composing || Resolve(args, ShortcutScene.Tags) != Shortcut.FinishTags)
+            if (composing) return;
+            if (Resolve(args, ShortcutScene.Tags) != Shortcut.FinishTags)
+            {
+                // This dialog has its own Finish action. Do not also close it via the replaced Escape.
+                if (Chord(args) == "Esc") args.Handled = true;
                 return;
+            }
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 dialog.Hide();

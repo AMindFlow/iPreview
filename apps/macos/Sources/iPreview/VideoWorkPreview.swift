@@ -242,7 +242,8 @@ private struct VideoWorkOverview: View {
                 .focusable()
                 .focusEffectDisabled()
                 .focused($focused, equals: .tape)
-                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow],
+                // PreviewEvents already dispatched the current bindings, including any reassigned Space.
+                .onKeyPress(keys: [.space, .leftArrow, .rightArrow, .upArrow, .downArrow],
                             phases: [.down, .repeat]) { _ in .handled }
                 .accessibilityLabel(fileName)
                 .accessibilityHint("打开沉浸浏览并播放")

@@ -27,6 +27,11 @@ struct ShortcutChecks {
         precondition(store.assign(KeyboardShortcut("2"), to: .browseList) == nil)
         precondition(store.assign(KeyboardShortcut("2"), to: .browseGallery)?.contains("列表视图") == true)
 
+        let buttonKey = KeyboardShortcut("j", modifiers: [])
+        precondition(store.assign(buttonKey, to: .railReturn) == nil)
+        precondition(store.assign(buttonKey, to: .railSpace) != nil)
+        precondition(store.assign(buttonKey, to: .immersiveSpace) == nil)
+
         let playback = KeyboardShortcut("k", modifiers: [])
         for action: ShortcutAction in [.previewPlay, .previewDismiss, .workPlay, .workNextPhoto, .pileNext] {
             precondition(store.assign(playback, to: action) == nil)

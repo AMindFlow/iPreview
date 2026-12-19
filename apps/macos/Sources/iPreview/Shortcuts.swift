@@ -13,8 +13,7 @@ enum ShortcutGroup: String, CaseIterable {
 
     var fixedKeys: String? {
         switch self {
-        case .browse: "简洁侧栏按钮也可用 ↩ 或空格打开列表"
-        case .edit: "编辑名称时 ↩ 提交、Esc 取消 · 对话框 ↩ 确认、Esc 关闭或取消 · Tab / ⇧Tab 移动控件焦点"
+        case .edit: "系统与编辑保留键包括 ⌘Tab 切换应用、⌘Q 退出、⌘C 复制和 ⌘V 粘贴 · 编辑名称时 ↩ 提交、Esc 取消 · 对话框 ↩ 确认、Esc 关闭或取消 · Tab / ⇧Tab 移动控件焦点"
         default: nil
         }
     }
@@ -27,6 +26,7 @@ enum ShortcutAction: String, CaseIterable {
     case searchLocal, searchGlobal, searchScope, searchFiles, searchFolders
     case searchUp, searchDown, searchConfirm, searchPreview, searchInput, searchExit
     case browseLeft, browseRight, browseUp, browseDown, browseOpen, browseBack, rename
+    case railReturn, railSpace, immersiveReturn, immersiveSpace
     case railExpand, railClose, railDismiss, railUp, railDown, removalToggle, removalCancel
     case previewExit, previewDismiss, previewLeft, previewRight, previewUp, previewDown, slideshow
     case previewLock, previewCanvas, previewCanvasBack, previewPlay, previewBackward, previewForward
@@ -78,6 +78,10 @@ enum ShortcutAction: String, CaseIterable {
         case .browseOpen: .init(.browse, "打开所选目录、作品或媒体", .space)
         case .browseBack: .init(.browse, "返回上一级", .escape)
         case .rename: .init(.browse, "重命名所选真实文件或目录", .return)
+        case .railReturn: .init(.browse, "简洁侧栏按钮打开列表", .return)
+        case .railSpace: .init(.browse, "简洁侧栏按钮打开列表（备用）", .space)
+        case .immersiveReturn: .init(.browse, "聚焦沉浸模式按钮时打开", .return)
+        case .immersiveSpace: .init(.browse, "聚焦沉浸模式按钮时打开（备用）", .space)
         case .railExpand: .init(.browse, "简洁侧栏展开列表", .rightArrow)
         case .railClose: .init(.browse, "简洁侧栏收起列表", .leftArrow)
         case .railDismiss: .init(.browse, "关闭侧栏浮层", .escape)
@@ -131,7 +135,7 @@ enum ShortcutAction: String, CaseIterable {
     }
 
     private enum Context {
-        case browser, removal, sidebar, search, rating, tag, workspace
+        case browser, removal, sidebar, immersiveButton, search, rating, tag, workspace
         case unlocked, locked, audioUnlocked, audioLocked, background, overview, photos, video
     }
 
@@ -139,12 +143,13 @@ enum ShortcutAction: String, CaseIterable {
     private var contexts: Set<Context> {
         switch self {
         case .settings, .importFolder, .toggleSidebar, .metadata, .searchLocal, .searchGlobal: []
-        case .browseList, .browseGallery, .browseIcons: [.browser, .removal, .sidebar, .rating, .background]
-        case .immersive, .undo, .redo, .removeMedia: [.browser, .sidebar, .rating, .background]
+        case .browseList, .browseGallery, .browseIcons: [.browser, .removal, .sidebar, .immersiveButton, .rating, .background]
+        case .immersive, .undo, .redo, .removeMedia: [.browser, .sidebar, .immersiveButton, .rating, .background]
         case .browseLeft, .browseRight, .browseUp, .browseDown: [.browser, .removal]
         case .browseOpen, .browseBack, .rename: [.browser]
         case .removalToggle, .removalCancel: [.removal]
-        case .railExpand, .railClose, .railDismiss, .railUp, .railDown: [.sidebar]
+        case .immersiveReturn, .immersiveSpace: [.immersiveButton]
+        case .railReturn, .railSpace, .railExpand, .railClose, .railDismiss, .railUp, .railDown: [.sidebar]
         case .searchScope, .searchFiles, .searchFolders, .searchUp, .searchDown, .searchConfirm,
              .searchPreview, .searchInput, .searchExit: [.search]
         case .previewExit, .previewLock, .slideshow: [.unlocked, .locked, .audioLocked, .audioUnlocked]

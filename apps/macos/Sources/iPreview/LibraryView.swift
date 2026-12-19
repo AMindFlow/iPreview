@@ -686,13 +686,13 @@ struct LibraryView: View {
         .accessibilityLabel(title)
         .accessibilityValue(railFlyout == kind ? "已展开" : "")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .help(railFlyout == kind ? "" : kind == .themes ? "切换主题，打开主题列表（\(ShortcutAction.railExpand.label)）" : "打开\(title)列表（\(ShortcutAction.railExpand.label)）")
+        .help(railFlyout == kind ? "" : railHelp(title, kind: kind))
         .accessibilityAction(named: Text("打开\(kind.title)列表")) {
             toggleRailFlyout(kind, keyboard: true)
         }
         .onKeyPress(phases: .down) { press in
-            guard ShortcutAction.railExpand.matches(press)
-                || (press.modifiers.isEmpty && (press.key == .return || press.key == .space)) else { return .ignored }
+            guard ShortcutAction.railExpand.matches(press) || ShortcutAction.railReturn.matches(press)
+                || ShortcutAction.railSpace.matches(press) else { return unusedButtonKey(press) }
             toggleRailFlyout(kind, keyboard: true)
             return .handled
         }
@@ -802,6 +802,11 @@ struct LibraryView: View {
         case .themes:
             return nil
         }
+    }
+
+    private func railHelp(_ title: String, kind: LibrarySidebarFlyoutKind) -> String {
+        let action = kind == .themes ? "切换主题，打开主题列表" : "打开\(title)列表"
+        return "\(action)（\(ShortcutAction.railExpand.label) / \(ShortcutAction.railReturn.label) / \(ShortcutAction.railSpace.label)）"
     }
 
     private func toggleRailFlyout(_ kind: LibrarySidebarFlyoutKind, keyboard: Bool) {
@@ -1200,10 +1205,12 @@ struct LibraryView: View {
                             openVideoWork(work)
                         }
                         .buttonStyle(.borderless)
-                        .help("沉浸模式（\(ShortcutAction.immersive.label)）")
+                        .help("沉浸模式（\(ShortcutAction.immersive.label)，按钮聚焦时 \(ShortcutAction.immersiveReturn.label) / \(ShortcutAction.immersiveSpace.label)）")
                         .disabled(model.isWorking)
                         .focusable()
-                        .onKeyPress(keys: [.return, .space]) { _ in
+                        .onKeyPress(phases: .down) { press in
+                            guard ShortcutAction.immersiveReturn.matches(press)
+                                || ShortcutAction.immersiveSpace.matches(press) else { return unusedButtonKey(press) }
                             openVideoWork(work)
                             return .handled
                         }
@@ -1878,6 +1885,11 @@ struct LibraryView: View {
                 navigate(destination, selectingMedia: item.id)
             }
         }
+    }
+
+    // A focused Button would otherwise still activate on its original keys after a rebind.
+    private func unusedButtonKey(_ press: KeyPress) -> KeyPress.Result {
+        press.modifiers.isEmpty && (press.key == .space || press.key == .return) ? .handled : .ignored
     }
 
     private func browseDirection(_ press: KeyPress) -> KeyEquivalent? {
