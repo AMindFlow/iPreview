@@ -6,6 +6,7 @@ iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流�
 - [PRE-013 视频播放设置](../specs/spike/preview.md#pre-013-视频播放设置) · [#135](https://github.com/AMindFlow/iPreview/issues/135)。
 - [UI-008 按钮快捷键提示](../specs/spike/appearance.md#ui-008-按钮快捷键提示) · [#134](https://github.com/AMindFlow/iPreview/issues/134)。
 - [UI-009 自定义键盘快捷键](../specs/spike/appearance.md#ui-009-自定义键盘快捷键) · [#137](https://github.com/AMindFlow/iPreview/issues/137)，待设计。
+- [PLAT-003 旧版桌面安装与升级体验](../specs/superseded/platforms.md#plat-003-旧版桌面安装与升级体验)，用户已撤回。
 - [原始需求快照](requirements-original.md)保存用户提供的最初文档；其中路径与旧产品名称属于原文。下表逐项映射原始范围。
 - [一期验收登记册](releases/0.1.0.md)登记已交付功能、后续细化及 PR，实际行为由 `official/` 规格定义。
 - [未完成需求](backlog.md)单独登记部分完成、待实施、待决策和待验收项，使用原规格编号追踪。
