@@ -85,15 +85,17 @@ struct LibrarySidebarFlyout: View {
                 }
             }
         }
-        .onKeyPress(keys: [.leftArrow, .escape]) { _ in
-            dismiss()
-            return .handled
-        }
-        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+        .onKeyPress { press in
+            if ShortcutAction.railClose.matches(press) || ShortcutAction.railDismiss.matches(press) {
+                dismiss()
+                return .handled
+            }
+            let down = ShortcutAction.railDown.matches(press)
+            guard down || ShortcutAction.railUp.matches(press) else { return .ignored }
             let selectable = selectableRows
             guard !selectable.isEmpty else { return .ignored }
-            let current = selectable.firstIndex { $0.id == focusedRow } ?? (press.key == .downArrow ? -1 : selectable.count)
-            focusedRow = selectable[min(max(0, current + (press.key == .downArrow ? 1 : -1)), selectable.count - 1)].id
+            let current = selectable.firstIndex { $0.id == focusedRow } ?? (down ? -1 : selectable.count)
+            focusedRow = selectable[min(max(0, current + (down ? 1 : -1)), selectable.count - 1)].id
             return .handled
         }
     }

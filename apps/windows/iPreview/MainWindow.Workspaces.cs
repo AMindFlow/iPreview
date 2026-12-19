@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
-using Windows.System;
 using Pickers = Microsoft.Windows.Storage.Pickers;
 
 namespace IPreview;
@@ -148,7 +147,7 @@ public sealed partial class MainWindow
         }
 
         var open = new Button { Content = "打开所选", IsEnabled = false };
-        ToolTipService.SetToolTip(open, "打开所选（Enter，最近打开列表）");
+        ToolTipService.SetToolTip(open, $"打开所选（{shortcuts[Shortcut.OpenRecent]}，最近打开列表）");
         var useDefault = WorkspaceXaml<Button>("Button Style=\"{StaticResource AccentButtonStyle}\"");
         useDefault.Content = "使用默认位置";
         var choose = new Button { Content = "选择目录…" };
@@ -195,9 +194,9 @@ public sealed partial class MainWindow
         else
             SetWorkspaceFeedback(feedback, "无法打开工作区", error, InfoBarSeverity.Warning);
         recent.SelectionChanged += (_, _) => UpdateRecentAction();
-        recent.KeyDown += (_, args) =>
+        recent.PreviewKeyDown += (_, args) =>
         {
-            if (args.Key == VirtualKey.Enter && open.IsEnabled)
+            if (Resolve(args, ShortcutScene.Recent) == Shortcut.OpenRecent && open.IsEnabled)
             {
                 args.Handled = true;
                 _ = PickOrOpen(open, SelectedRecent(), allowCreation: false);
@@ -286,7 +285,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var cancel = new Button { Content = "取消迁移", Visibility = Visibility.Collapsed };
-        ToolTipService.SetToolTip(cancel, "取消迁移（Esc）");
+        ToolTipService.SetToolTip(cancel, $"取消迁移（{shortcuts[Shortcut.CancelMigration]}）");
         CancellationTokenSource? cancellation = null;
         cancel.Click += (_, _) => cancellation?.Cancel();
         body.Children.Add(status);
@@ -295,7 +294,7 @@ public sealed partial class MainWindow
         body.Children.Add(cancel);
         body.KeyDown += (_, args) =>
         {
-            if (args.Key != VirtualKey.Escape || cancellation is null || !cancel.IsEnabled)
+            if (Resolve(args, ShortcutScene.Migration) != Shortcut.CancelMigration || cancellation is null || !cancel.IsEnabled)
                 return;
             args.Handled = true;
             cancellation.Cancel();

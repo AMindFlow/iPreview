@@ -35,7 +35,7 @@ enum LibraryBackupPicker {
 }
 
 struct LibrarySettingsSheet: View {
-    enum Page { case general, backup, workspace }
+    enum Page { case general, shortcuts, backup, workspace }
     let model: LibraryModel
     let workspace: WorkspaceSession
     @Binding var page: Page
@@ -51,6 +51,7 @@ struct LibrarySettingsSheet: View {
                 Text("设置").font(.title2.bold())
                 VStack(alignment: .leading, spacing: 4) {
                     pageButton(.general, title: "常规", symbol: "gearshape")
+                    pageButton(.shortcuts, title: "快捷键", symbol: "keyboard")
                     pageButton(.backup, title: "备份", symbol: "externaldrive")
                     if !workspace.isIsolated {
                         pageButton(.workspace, title: "工作区", symbol: "folder")
@@ -67,6 +68,8 @@ struct LibrarySettingsSheet: View {
             Group {
                 if page == .general {
                     general
+                } else if page == .shortcuts {
+                    ShortcutSettings()
                 } else if page == .workspace {
                     VStack(spacing: 0) {
                         WorkspaceSettingsPane(workspace: workspace)

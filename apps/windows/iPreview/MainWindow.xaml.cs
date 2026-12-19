@@ -75,6 +75,7 @@ public sealed partial class MainWindow : Window
         InitializeTitleBar();
         InitializeSidebar();
         RestoreTheme();
+        RestoreShortcuts();
         RestoreSidebarPreference();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 760));
         Root.Loaded += OpenCatalog;
@@ -238,14 +239,10 @@ public sealed partial class MainWindow : Window
 
     private async void SourceFoldersKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        var direction = args.Key switch
-        {
-            VirtualKey.Left => BrowseDirection.Left,
-            VirtualKey.Right => BrowseDirection.Right,
-            VirtualKey.Up => BrowseDirection.Up,
-            VirtualKey.Down => BrowseDirection.Down,
-            _ => (BrowseDirection?)null
-        };
+        var action = Resolve(args, ShortcutScene.Library);
+        var direction = BrowseArrow(action);
+        if (action == Shortcut.None && IsBrowserKey(args))
+            args.Handled = true;
         if (direction is { } toward)
         {
             args.Handled = true;
@@ -256,19 +253,19 @@ public sealed partial class MainWindow : Window
                 SelectSourceFolder(destination, columns);
             return;
         }
-        if (args.Key == VirtualKey.Escape)
+        if (action == Shortcut.Parent)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 NavigateToSourceParent();
             return;
         }
-        if (args.Key is not (VirtualKey.Enter or VirtualKey.Space))
+        if (action is not (Shortcut.Rename or Shortcut.Open))
             return;
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown && SourceFolders.SelectedItem is Navigation target)
         {
-            if (args.Key == VirtualKey.Space)
+            if (action == Shortcut.Open)
             {
                 if (WorkAt(target) is { } work)
                     OpenVideoWork(work);
@@ -810,29 +807,71 @@ public sealed partial class MainWindow : Window
 
     private void PreviewDoubleTapped(object sender, DoubleTappedRoutedEventArgs args) => OpenPreview();
 
+    // Avoid native ListView/GridView activation on a replaced, unmodified key.
+    private static bool IsBrowserKey(KeyRoutedEventArgs args) =>
+        Chord(args) is "↑" or "↓" or "←" or "→" or "Space" or "Enter";
+
+    private static BrowseDirection? BrowseArrow(Shortcut action) => action switch
+    {
+        Shortcut.BrowseLeft or Shortcut.PreviewLeft => BrowseDirection.Left,
+        Shortcut.BrowseRight or Shortcut.PreviewRight => BrowseDirection.Right,
+        Shortcut.BrowseUp or Shortcut.PreviewUp => BrowseDirection.Up,
+        Shortcut.BrowseDown or Shortcut.PreviewDown => BrowseDirection.Down,
+        _ => null
+    };
+
     private async void GalleryKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (SelectingAlbumMembers)
+        var action = Resolve(args, SelectingAlbumMembers ? ShortcutScene.Selection : ShortcutScene.Library);
+        var browser = ActiveMediaBrowser;
+        var focused = FocusManager.GetFocusedElement(Root.XamlRoot) as Microsoft.UI.Xaml.Controls.Primitives.SelectorItem;
+        var index = focused is null ? browser.SelectedIndex : browser.IndexFromContainer(focused);
+        if (BrowseArrow(action) is { } arrow)
         {
-            if (args.Key == VirtualKey.Enter || (args.Key == VirtualKey.Space && args.KeyStatus.WasKeyDown))
-                args.Handled = true;
+            // Preserve native ListView/GridView navigation unless the user recorded a replacement.
+            if (IsBrowserKey(args))
+                return;
+            args.Handled = true;
+            if (new BrowseLayout(browseMode, Columns).NeighborOf(Math.Max(0, index), tiles.Count, arrow) is int next)
+            {
+                if (!SelectingAlbumMembers) browser.SelectedIndex = next;
+                FocusBrowserItem(browser, tiles[next], FocusState.Keyboard);
+            }
             return;
         }
-        if (args.Key == VirtualKey.Delete && current.Album is long album)
+        if (action == Shortcut.None && IsBrowserKey(args))
+            args.Handled = true;
+        if (SelectingAlbumMembers)
+        {
+            if (action == Shortcut.Mark)
+            {
+                if (args.Key == VirtualKey.Space && !args.KeyStatus.WasKeyDown)
+                    return;
+                args.Handled = true;
+                if (!args.KeyStatus.WasKeyDown && index >= 0 && index < tiles.Count)
+                {
+                    var tile = tiles[index];
+                    if (browser.SelectedItems.Contains(tile)) browser.SelectedItems.Remove(tile);
+                    else browser.SelectedItems.Add(tile);
+                }
+            }
+            return;
+        }
+        if (action == Shortcut.Remove && current.Album is long album)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown && Selection is { } member)
                 RemoveAlbumMember(album, member.Media.Id);
             return;
         }
-        if (args.Key == VirtualKey.Escape && VisibleSource is not null && current.Folder is not null)
+        if (action == Shortcut.Parent && VisibleSource is not null && current.Folder is not null)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 NavigateToSourceParent();
             return;
         }
-        if (args.Key == VirtualKey.Enter)
+        if (action == Shortcut.Rename)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown && Selection is { } tile)
@@ -840,7 +879,7 @@ public sealed partial class MainWindow : Window
                     isDirectory: false, expectedMediaId: tile.Media.Id);
             return;
         }
-        if (args.Key != VirtualKey.Space)
+        if (action != Shortcut.Open)
             return;
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown)
@@ -870,7 +909,7 @@ public sealed partial class MainWindow : Window
         VideoLock.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
         var closeName = work ? "返回作品总览" : "退出预览";
         AutomationProperties.SetName(PreviewCloseAction, closeName);
-        ToolTipService.SetToolTip(PreviewCloseAction, closeName + "（Esc）");
+        ToolTipService.SetToolTip(PreviewCloseAction, $"{closeName}（{shortcuts[work ? Shortcut.LeaveWork : Shortcut.Exit]}）");
         previewLayout = layout;
         PreviewOverlay.XYFocusKeyboardNavigation = work
             ? XYFocusKeyboardNavigationMode.Disabled : XYFocusKeyboardNavigationMode.Auto;
@@ -1015,19 +1054,24 @@ public sealed partial class MainWindow : Window
             WorkWorkspaceKeyDown(args);
             return;
         }
-        if (args.Key == VirtualKey.Escape)
+        var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (focus is TextBox || IsWithin(focus as DependencyObject, ImageSlideSeconds))
+            return;
+        var scene = previewVideoLocked || musicLocked ? ShortcutScene.Locked :
+            ReferenceEquals(focus, Timeline) ? ShortcutScene.Timeline : ShortcutScene.Preview;
+        var action = Resolve(args, scene);
+        if (action == Shortcut.Exit)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 ClosePreview();
             return;
         }
-        if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args))
+        if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args, action))
             return;
-        var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
         if (ReferenceEquals(focus, PlaybackSettingsButton))
             return;
-        if (args.Key == VirtualKey.Enter && VideoControls.Visibility == Visibility.Visible)
+        if (action == Shortcut.Lock && VideoControls.Visibility == Visibility.Visible)
         {
             if (ReferenceEquals(focus, PreviewCloseAction) || ReferenceEquals(focus, PreviewSortButton))
                 return;
@@ -1036,40 +1080,52 @@ public sealed partial class MainWindow : Window
                 ChangePreviewVideoLock(!previewVideoLocked);
             return;
         }
-        if (previewVideoLocked && args.Key is VirtualKey.Space or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down)
+        if (scene == ShortcutScene.Timeline)
+        {
+            HandleTimelineShortcut(args, action);
+            return;
+        }
+        if (previewVideoLocked && action is Shortcut.Play or Shortcut.Back or Shortcut.Forward or Shortcut.PreviousTrack or Shortcut.NextTrack)
         {
             args.Handled = true;
             if (args.KeyStatus.WasKeyDown)
                 return;
-            if (args.Key == VirtualKey.Space)
+            if (action == Shortcut.Play)
                 ToggleVideo();
-            else if (args.Key == VirtualKey.Left)
+            else if (action == Shortcut.Back)
                 SeekVideoBy(-VideoSeekInterval);
-            else if (args.Key == VirtualKey.Right)
+            else if (action == Shortcut.Forward)
                 SeekVideoBy(VideoSeekInterval);
             return;
         }
+        if (previewVideoLocked && ReferenceEquals(focus, Timeline) && args.Key is VirtualKey.Left or VirtualKey.Right)
+            args.Handled = true;
         if (!ReferenceEquals(focus, PreviewCanvas))
             return;
-        if (args.Key == VirtualKey.Space)
+        if (action == Shortcut.CloseCanvas)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 ClosePreview();
             return;
         }
-        BrowseDirection? direction = args.Key switch
-        {
-            VirtualKey.Left => BrowseDirection.Left,
-            VirtualKey.Right => BrowseDirection.Right,
-            VirtualKey.Up => BrowseDirection.Up,
-            VirtualKey.Down => BrowseDirection.Down,
-            _ => null
-        };
-        if (direction is not { } arrow)
+        if (BrowseArrow(action) is not { } arrow)
             return;
         args.Handled = true;
         MovePreview(arrow);
+    }
+
+    private void HandleTimelineShortcut(KeyRoutedEventArgs args, Shortcut action)
+    {
+        if (action is Shortcut.FineBack or Shortcut.FineForward or Shortcut.WorkFineBack or Shortcut.WorkFineForward)
+        {
+            args.Handled = true;
+            var backward = action is Shortcut.FineBack or Shortcut.WorkFineBack;
+            Timeline.Value = Math.Clamp(Timeline.Value + (backward ? -Timeline.SmallChange : Timeline.SmallChange),
+                Timeline.Minimum, Timeline.Maximum);
+        }
+        else if (args.Key is VirtualKey.Left or VirtualKey.Right)
+            args.Handled = true;
     }
 
     private async void ShowPreview(int index, BitmapImage? poster, bool? turningForward = null)
@@ -1360,24 +1416,30 @@ public sealed partial class MainWindow : Window
 
         if (locked)
         {
-            PreviewHint.Text = "← / → 跳转 15 秒    Space 播放或暂停    Enter 解锁    Esc 退出";
+            PreviewHint.Text = $"{shortcuts[Shortcut.Back]} / {shortcuts[Shortcut.Forward]} 跳转 15 秒    {shortcuts[Shortcut.Play]} 播放或暂停    {shortcuts[Shortcut.Lock]} 解锁    {shortcuts[Shortcut.Exit]} 退出";
             return;
         }
         if (BrowsingVideoWork)
         {
             PreviewHint.Text = VideoControls.Visibility == Visibility.Visible
-                ? "← / → 跳转 15 秒    Space 播放或暂停    Esc 返回"
+                ? $"{shortcuts[Shortcut.WorkBack]} / {shortcuts[Shortcut.WorkForward]} 跳转 15 秒    {shortcuts[Shortcut.WorkPlay]} 播放或暂停    {shortcuts[Shortcut.LeaveWork]} 返回"
                 : "";
             return;
         }
-        var navigation = ComicReadingActive ? "← / → 翻页" : previewLayout.Mode switch
+        var lockHint = VideoControls.Visibility == Visibility.Visible ? $"    {shortcuts[Shortcut.Lock]} 锁定" : "";
+        PreviewHint.Text = $"{PreviewNavigationHint()}    {shortcuts[Shortcut.CloseCanvas]} / {shortcuts[Shortcut.Exit]} 退出{lockHint}";
+    }
+
+    private string PreviewNavigationHint()
+    {
+        var horizontal = $"{shortcuts[Shortcut.PreviewLeft]} / {shortcuts[Shortcut.PreviewRight]}";
+        var vertical = $"{shortcuts[Shortcut.PreviewUp]} / {shortcuts[Shortcut.PreviewDown]}";
+        return ComicReadingActive ? $"{horizontal} 翻页" : previewLayout.Mode switch
         {
-            BrowseMode.List => "↑ / ↓ 切换媒体",
-            BrowseMode.Gallery => "← / → 切换媒体",
-            _ => "方向键 切换媒体"
+            BrowseMode.List => $"{vertical} 切换媒体",
+            BrowseMode.Gallery => $"{horizontal} 切换媒体",
+            _ => $"{horizontal} / {vertical} 切换媒体"
         };
-        var lockHint = VideoControls.Visibility == Visibility.Visible ? "    Enter 锁定" : "";
-        PreviewHint.Text = $"{navigation}    Space / Esc 退出{lockHint}";
     }
 
     private void UpdateVideoShortcutTips()
@@ -1385,9 +1447,9 @@ public sealed partial class MainWindow : Window
         var videoKeysActive = BrowsingVideoWork ? workVideoActive : previewVideoLocked;
         var seekContext = BrowsingVideoWork ? "，进度条未聚焦" : "";
         var playContext = BrowsingVideoWork ? "，视频画布或进度条" : "";
-        ToolTipService.SetToolTip(VideoBack, videoKeysActive ? $"后退 15 秒（←{seekContext}）" : "后退 15 秒");
-        ToolTipService.SetToolTip(PlayPause, videoKeysActive ? $"播放或暂停（Space{playContext}）" : "播放或暂停");
-        ToolTipService.SetToolTip(VideoForward, videoKeysActive ? $"前进 15 秒（→{seekContext}）" : "前进 15 秒");
+        ToolTipService.SetToolTip(VideoBack, videoKeysActive ? $"后退 15 秒（{shortcuts[BrowsingVideoWork ? Shortcut.WorkBack : Shortcut.Back]}{seekContext}）" : "后退 15 秒");
+        ToolTipService.SetToolTip(PlayPause, videoKeysActive ? $"播放或暂停（{shortcuts[BrowsingVideoWork ? Shortcut.WorkPlay : Shortcut.Play]}{playContext}）" : "播放或暂停");
+        ToolTipService.SetToolTip(VideoForward, videoKeysActive ? $"前进 15 秒（{shortcuts[BrowsingVideoWork ? Shortcut.WorkForward : Shortcut.Forward]}{seekContext}）" : "前进 15 秒");
     }
 
     private void UpdatePreviewNavigation()

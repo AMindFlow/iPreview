@@ -108,10 +108,11 @@ private struct AlbumRatingOptions: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("评分选项")
-        .help("打开评分选项（↩）")
+        .help("打开评分选项（\(ShortcutAction.ratingConfirm.label)）")
         .accessibilityValue(ratingTitle)
         .onHover { anchorHovered = $0 }
-        .onKeyPress(.return) {
+        .onKeyPress(phases: .down) { press in
+            guard ShortcutAction.ratingConfirm.matches(press) else { return .ignored }
             togglePinned()
             return .handled
         }
@@ -136,11 +137,16 @@ private struct AlbumRatingOptions: View {
                 await Task.yield()
                 if !Task.isCancelled { choice = .zero }
             }
-            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                choice = press.key == .downArrow && canClear ? .clear : .zero
+            .onKeyPress { press in
+                if ShortcutAction.ratingClose.matches(press) {
+                    close()
+                    return .handled
+                }
+                let down = ShortcutAction.ratingDown.matches(press)
+                guard down || ShortcutAction.ratingUp.matches(press) else { return .ignored }
+                choice = down && canClear ? .clear : .zero
                 return .handled
             }
-            .onExitCommand(perform: close)
         }
         .task(id: anchorHovered || optionsHovered) {
             if anchorHovered || optionsHovered {
@@ -194,8 +200,9 @@ private struct AlbumRatingOptions: View {
             else if hoveredChoice == choice { hoveredChoice = nil }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help("\(title)（↩）")
-        .onKeyPress(.return) {
+        .help("\(title)（\(ShortcutAction.ratingConfirm.label)）")
+        .onKeyPress(phases: .down) { press in
+            guard ShortcutAction.ratingConfirm.matches(press) else { return .ignored }
             guard choice != .clear || canClear else { return .ignored }
             apply()
             return .handled

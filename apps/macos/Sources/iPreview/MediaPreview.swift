@@ -125,6 +125,16 @@ extension View {
     }
 }
 
+extension ShortcutAction {
+    @MainActor static func previewDirection(for event: NSEvent, timelineFocused: Bool = false) -> KeyEquivalent? {
+        if !timelineFocused, previewLeft.matches(event) { return .leftArrow }
+        if !timelineFocused, previewRight.matches(event) { return .rightArrow }
+        if previewUp.matches(event) { return .upArrow }
+        if previewDown.matches(event) { return .downArrow }
+        return nil
+    }
+}
+
 struct MediaPreview: View {
     let session: PreviewSession
     let thumbnail: (Int64) -> PreviewThumbnail?
@@ -148,11 +158,6 @@ struct MediaPreview: View {
     @FocusState private var focus: Focus?
 
     private enum Focus: Hashable { case canvas }
-    private static let keypadEnter = KeyEquivalent("\u{3}")
-    private static let backTab = KeyEquivalent("\u{19}")
-    private static let previewKeys: Set<KeyEquivalent> = [
-        .escape, .space, .return, keypadEnter, .tab, backTab, .leftArrow, .rightArrow, .upArrow, .downArrow,
-    ]
 
     private var media: Media { session.media }
     private var video: VideoPlayback { session.video }
@@ -315,7 +320,7 @@ struct MediaPreview: View {
             .focusable()
             .focusEffectDisabled()
             .focused($focus, equals: .canvas)
-            .onKeyPress(keys: Self.previewKeys, phases: [.down, .repeat], action: handleKey)
+            .background { PreviewEvents(handleKey: handleKey).allowsHitTesting(false) }
             .overlay(alignment: .bottom) {
                 if media.kind == .video, video.message == nil {
                     playerControls
@@ -436,36 +441,34 @@ struct MediaPreview: View {
         }
     }
 
-    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        if session.closingSelection != nil { return .handled }
-        revealImageControls()
-        switch press.key {
-        case .escape:
-            if press.phase == .down { session.dismiss() }
-        case .return, Self.keypadEnter:
-            guard !press.modifiers.contains(.command) else { return .ignored }
-            if press.phase == .down, media.kind == .video, video.message == nil {
-                toggleVideoLock()
-            }
-        case .space:
-            if videoLocked {
-                if press.phase == .down { video.toggle() }
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard session.closingSelection == nil else { return false }
+        if ShortcutAction.previewExit.matches(event) {
+            if !event.isARepeat { session.dismiss() }
+        } else if media.kind == .video, ShortcutAction.previewLock.matches(event) {
+            if !event.isARepeat, video.message == nil { toggleVideoLock() }
+        } else if media.kind == .video,
+                  ShortcutAction.previewCanvas.matches(event) || ShortcutAction.previewCanvasBack.matches(event) {
+            if !event.isARepeat { focus = .canvas }
+        } else if videoLocked {
+            if ShortcutAction.previewPlay.matches(event) {
+                if !event.isARepeat { video.toggle() }
+            } else if ShortcutAction.previewBackward.matches(event) {
+                video.seek(video.elapsed - 15)
+            } else if ShortcutAction.previewForward.matches(event) {
+                video.seek(video.elapsed + 15)
             } else {
-                guard focus == .canvas else { return .ignored }
-                if press.phase == .down { session.dismiss() }
+                return false
             }
-        case .tab, Self.backTab:
-            if media.kind == .image { return .ignored }
-            if press.phase == .down { focus = .canvas }
-        default:
-            if videoLocked {
-                if press.key == .leftArrow { video.seek(video.elapsed - 15) }
-                if press.key == .rightArrow { video.seek(video.elapsed + 15) }
-            } else if let destination = neighbor(toward: press.key) {
-                move(to: destination)
-            }
+        } else if focus == .canvas, ShortcutAction.previewDismiss.matches(event) {
+            if !event.isARepeat { session.dismiss() }
+        } else if let direction = ShortcutAction.previewDirection(for: event) {
+            if let destination = neighbor(toward: direction) { move(to: destination) }
+        } else {
+            return false
         }
-        return .handled
+        revealImageControls()
+        return true
     }
 
     private func toggleVideoLock() {
@@ -502,15 +505,15 @@ struct MediaPreview: View {
     private var navigation: some View {
         ZStack {
             HStack {
-                navigationButton(toward: .leftArrow, icon: "chevron.left", label: "左侧媒体", shortcut: "←")
+                navigationButton(toward: .leftArrow, icon: "chevron.left", label: "左侧媒体", shortcut: .previewLeft)
                 Spacer()
-                navigationButton(toward: .rightArrow, icon: "chevron.right", label: "右侧媒体", shortcut: "→")
+                navigationButton(toward: .rightArrow, icon: "chevron.right", label: "右侧媒体", shortcut: .previewRight)
             }
             .padding(.horizontal, 3)
             VStack {
-                navigationButton(toward: .upArrow, icon: "chevron.up", label: "上方媒体", shortcut: "↑")
+                navigationButton(toward: .upArrow, icon: "chevron.up", label: "上方媒体", shortcut: .previewUp)
                 Spacer()
-                navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体", shortcut: "↓")
+                navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体", shortcut: .previewDown)
             }
             .padding(.top, 3)
             .padding(.bottom, 57)
@@ -518,7 +521,7 @@ struct MediaPreview: View {
     }
 
     @ViewBuilder
-    private func navigationButton(toward key: KeyEquivalent, icon: String, label: String, shortcut: String) -> some View {
+    private func navigationButton(toward key: KeyEquivalent, icon: String, label: String, shortcut: ShortcutAction) -> some View {
         if let destination = neighbor(toward: key) {
             Button {
                 move(to: destination)
@@ -531,7 +534,7 @@ struct MediaPreview: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
-            .help("\(label)（\(shortcut)）")
+            .help("\(label)（\(shortcut.label)）")
         }
     }
 
@@ -604,7 +607,7 @@ struct MediaPreview: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(video.isPlaying ? "暂停视频" : "播放视频")
-            .help("\(video.isPlaying ? "暂停视频" : "播放视频")\(videoLocked ? "（空格）" : "")")
+            .help("\(video.isPlaying ? "暂停视频" : "播放视频")\(videoLocked ? "（\(ShortcutAction.previewPlay.label)）" : "")")
 
             skipButton(seconds: 15, icon: "goforward.15", label: "前进 15 秒")
 
@@ -620,7 +623,7 @@ struct MediaPreview: View {
             .buttonStyle(.plain)
             .accessibilityLabel("视频锁定")
             .accessibilityValue(videoLocked ? "已锁定" : "未锁定")
-            .help(videoLocked ? "解除锁定（Enter）" : "锁定当前视频（Enter）")
+            .help("\(videoLocked ? "解除锁定" : "锁定当前视频")（\(ShortcutAction.previewLock.label)）")
         }
         .font(.caption)
         .padding(.horizontal, 15)
@@ -641,7 +644,7 @@ struct MediaPreview: View {
         .buttonStyle(.plain)
         .disabled(video.duration <= 0)
         .accessibilityLabel(label)
-        .help(videoLocked ? "\(label)（\(seconds < 0 ? "←" : "→")）" : label)
+        .help(videoLocked ? "\(label)（\(seconds < 0 ? ShortcutAction.previewBackward.label : ShortcutAction.previewForward.label)）" : label)
     }
 }
 
@@ -753,10 +756,9 @@ private struct PreviewTitleBar: View {
                         .previewGlass(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
                 .disabled(session.closingSelection != nil)
                 .accessibilityLabel("关闭预览")
-                .help("关闭预览（Esc）")
+                .help("关闭预览（\(ShortcutAction.previewExit.label)）")
                 .padding(.leading, 12)
             }
             .overlay(alignment: .trailing) {

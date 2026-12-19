@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 
 @main
@@ -134,14 +133,14 @@ private struct LibraryWindowCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("设置…") { showSettings?() }
-                .keyboardShortcut(",", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.settings.shortcut)
                 .disabled(showSettings == nil)
         }
         CommandGroup(after: .sidebar) {
             Button(sidebar?.collapsed == true ? "展开侧边栏" : "收起侧边栏") {
                 if NSApp.currentEvent?.isARepeat != true { sidebar?.toggle() }
             }
-            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .keyboardShortcut(ShortcutAction.toggleSidebar.shortcut)
             .disabled(sidebar == nil)
         }
     }
@@ -155,10 +154,10 @@ private struct MediaPreviewCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .printItem) {
             Button("媒体元信息") { showMetadata?() }
-                .keyboardShortcut("i", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.metadata.shortcut)
                 .disabled(showMetadata == nil)
             Button(playLabel ?? "开始播放") { play?() }
-                .keyboardShortcut("p", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.slideshow.shortcut)
                 .disabled(play == nil)
         }
     }
@@ -173,7 +172,7 @@ private struct LibraryFileCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("导入文件夹…") { importFolder?() }
-                .keyboardShortcut("o", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.importFolder.shortcut)
                 .disabled(importFolder == nil)
             Button("资料库备份与恢复…") { manageBackups?() }
                 .disabled(manageBackups == nil)
@@ -181,11 +180,10 @@ private struct LibraryFileCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Button(mediaRemoval?.title ?? LibraryMediaRemovalCommand.trashTitle) {
                 let event = NSApp.currentEvent
-                let direct = event?.type == .keyDown && event?.keyCode == UInt16(kVK_Delete)
-                    && event?.modifierFlags.contains(.command) == true
+                let direct = event.map { ShortcutAction.removeMedia.matches($0) } == true
                 if !(direct && event?.isARepeat == true) { mediaRemoval?.perform?(direct) }
             }
-            .keyboardShortcut(.delete, modifiers: .command)
+            .keyboardShortcut(ShortcutAction.removeMedia.shortcut)
             .disabled(mediaRemoval?.perform == nil)
         }
         if let history {
@@ -193,12 +191,12 @@ private struct LibraryFileCommands: Commands {
                 Button("撤销媒体库操作") {
                     invokeHistory(history.undo, redo: false)
                 }
-                .keyboardShortcut("z", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.undo.shortcut)
                 .disabled(history.undo == nil)
                 Button("重做媒体库操作") {
                     invokeHistory(history.redo, redo: true)
                 }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .keyboardShortcut(ShortcutAction.redo.shortcut)
                 .disabled(history.redo == nil)
             }
         }

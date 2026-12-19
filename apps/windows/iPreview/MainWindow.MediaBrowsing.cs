@@ -5,7 +5,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.System;
 
 namespace IPreview;
 
@@ -105,15 +104,13 @@ public sealed partial class MainWindow
 
     private void ChangeBrowseModeShortcut(KeyRoutedEventArgs args)
     {
-        if (args.Handled || catalog is null || busy || browsingFolders || titleEdit is not null || IsComposingText ||
-            !KeyIsDown(VirtualKey.Control) || KeyIsDown(VirtualKey.Shift) || KeyIsDown(VirtualKey.Menu) ||
-            KeyIsDown(VirtualKey.LeftWindows) || KeyIsDown(VirtualKey.RightWindows))
+        if (args.Handled || catalog is null || busy || browsingFolders || titleEdit is not null || IsComposingText)
             return;
-        BrowseMode? mode = args.Key switch
+        BrowseMode? mode = Resolve(args, ShortcutScene.Library) switch
         {
-            VirtualKey.Number1 => BrowseMode.List,
-            VirtualKey.Number2 => BrowseMode.Gallery,
-            VirtualKey.Number3 => BrowseMode.Icons,
+            Shortcut.ListView => BrowseMode.List,
+            Shortcut.GalleryView => BrowseMode.Gallery,
+            Shortcut.Icons => BrowseMode.Icons,
             _ => null
         };
         if (mode is not { } target)

@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using IPreview;
 
+ShortcutChecks.Run();
 await Mp3ArtworkChecks.Run();
 await WaveInfoChecks.Run();
 

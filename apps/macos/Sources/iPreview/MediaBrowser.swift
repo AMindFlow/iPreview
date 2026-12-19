@@ -22,11 +22,11 @@ enum MediaBrowseMode: String, CaseIterable, Identifiable {
         }
     }
 
-    var shortcut: KeyEquivalent {
+    var shortcutAction: ShortcutAction {
         switch self {
-        case .list: "1"
-        case .gallery: "2"
-        case .icons: "3"
+        case .list: .browseList
+        case .gallery: .browseGallery
+        case .icons: .browseIcons
         }
     }
 
@@ -67,12 +67,12 @@ struct LibraryBrowseCommands: Commands {
         CommandGroup(after: .sidebar) {
             ForEach(MediaBrowseMode.allCases) { destination in
                 Button(destination.title) { mode?.wrappedValue = destination }
-                    .keyboardShortcut(destination.shortcut, modifiers: .command)
+                    .keyboardShortcut(destination.shortcutAction.shortcut)
                     .disabled(mode == nil)
             }
             Divider()
             Button("沉浸模式") { openImmersive?() }
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(ShortcutAction.immersive.shortcut)
                 .disabled(openImmersive == nil)
         }
     }

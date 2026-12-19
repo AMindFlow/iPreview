@@ -110,10 +110,15 @@ struct SourceAlbumOrganizationSheet: View {
             HStack {
                 TextField("标签名称", text: $tagDraft)
                     .focused($tagInputFocused)
-                    .onSubmit { addTag(key) }
-                    .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                        guard !isComposingTag, !suggestions.isEmpty else { return .ignored }
-                        let forward = press.key == .downArrow
+                    .onKeyPress { press in
+                        guard !isComposingTag else { return .ignored }
+                        if ShortcutAction.tagAdd.matches(press) {
+                            if press.phase == .down { addTag(key) }
+                            return .handled
+                        }
+                        guard !suggestions.isEmpty else { return .ignored }
+                        let forward = ShortcutAction.tagDown.matches(press)
+                        guard forward || ShortcutAction.tagUp.matches(press) else { return .ignored }
                         let current = suggestions.firstIndex { $0.id == selectedTagSuggestion }
                         let next = current.map { min(max(0, $0 + (forward ? 1 : -1)), suggestions.count - 1) }
                             ?? (forward ? 0 : suggestions.count - 1)
@@ -121,9 +126,12 @@ struct SourceAlbumOrganizationSheet: View {
                         return .handled
                     }
                 Button("添加") { addTag(key) }
-                    .help("添加（↩，标签输入框）")
+                    .help("添加（\(ShortcutAction.tagAdd.label)，标签输入框）")
                     .disabled(working || query.isEmpty)
-                doneButton
+                Button("完成") { if !isComposingTag { dismiss() } }
+                    .keyboardShortcut(ShortcutAction.tagFinish.shortcut)
+                    .help("完成（\(ShortcutAction.tagFinish.label)）")
+                    .disabled(working)
             }
             if !suggestions.isEmpty {
                 let rowHeight: CGFloat = 32

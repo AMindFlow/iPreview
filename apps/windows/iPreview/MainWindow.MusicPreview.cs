@@ -436,22 +436,16 @@ public sealed partial class MainWindow
         musicLocked = locked;
         MusicLock.IsChecked = locked;
         MusicLock.Content = locked ? "已锁定" : "未锁定";
-        ToolTipService.SetToolTip(MusicPrevious, locked ? "上一曲（↑）" : "上一曲");
-        ToolTipService.SetToolTip(MusicPlayPause, locked ? "播放或暂停（Space）" : "播放或暂停");
-        ToolTipService.SetToolTip(MusicNext, locked ? "下一曲（↓）" : "下一曲");
-        var navigation = previewLayout.Mode switch
-        {
-            BrowseMode.List => "↑ / ↓ 切换媒体",
-            BrowseMode.Gallery => "← / → 切换媒体",
-            _ => "方向键 切换媒体"
-        };
+        ToolTipService.SetToolTip(MusicPrevious, locked ? $"上一曲（{shortcuts[Shortcut.PreviousTrack]}）" : "上一曲");
+        ToolTipService.SetToolTip(MusicPlayPause, locked ? $"播放或暂停（{shortcuts[Shortcut.Play]}）" : "播放或暂停");
+        ToolTipService.SetToolTip(MusicNext, locked ? $"下一曲（{shortcuts[Shortcut.NextTrack]}）" : "下一曲");
         PreviewHint.Text = locked
-            ? "↑ / ↓ 切换曲目    ← / → 跳转 15 秒    Space 播放或暂停    Enter 解锁"
-            : $"{navigation}    Enter 锁定    Space / Esc 退出";
+            ? $"{shortcuts[Shortcut.PreviousTrack]} / {shortcuts[Shortcut.NextTrack]} 切换曲目    {shortcuts[Shortcut.Back]} / {shortcuts[Shortcut.Forward]} 跳转 15 秒    {shortcuts[Shortcut.Play]} 播放或暂停    {shortcuts[Shortcut.Lock]} 解锁"
+            : $"{PreviewNavigationHint()}    {shortcuts[Shortcut.Lock]} 锁定    {shortcuts[Shortcut.CloseCanvas]} / {shortcuts[Shortcut.Exit]} 退出";
         UpdatePreviewNavigation();
     }
 
-    private bool HandleMusicPreviewKey(KeyRoutedEventArgs args)
+    private bool HandleMusicPreviewKey(KeyRoutedEventArgs args, Shortcut action)
     {
         if (musicPreview is null)
             return false;
@@ -461,7 +455,7 @@ public sealed partial class MainWindow
             (button == OpenMusicQueueButton || button == CloseMusicQueueButton))
             return false;
 
-        if (args.Key == VirtualKey.Enter)
+        if (action == Shortcut.Lock)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
@@ -469,42 +463,34 @@ public sealed partial class MainWindow
             return true;
         }
 
-        if (musicLocked && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right or VirtualKey.Space)
+        if (musicLocked && action is Shortcut.PreviousTrack or Shortcut.NextTrack or Shortcut.Back or Shortcut.Forward or Shortcut.Play)
         {
             args.Handled = true;
             if (args.KeyStatus.WasKeyDown)
                 return true;
 
-            switch (args.Key)
+            switch (action)
             {
-                case VirtualKey.Up:
+                case Shortcut.PreviousTrack:
                     MoveMusicTrack(-1);
                     break;
-                case VirtualKey.Down:
+                case Shortcut.NextTrack:
                     MoveMusicTrack(1);
                     break;
-                case VirtualKey.Left:
+                case Shortcut.Back:
                     SeekMusicBy(-VideoSeekInterval);
                     break;
-                case VirtualKey.Right:
+                case Shortcut.Forward:
                     SeekMusicBy(VideoSeekInterval);
                     break;
-                case VirtualKey.Space:
+                case Shortcut.Play:
                     ToggleMusic();
                     break;
             }
             return true;
         }
 
-        var direction = args.Key switch
-        {
-            VirtualKey.Left => BrowseDirection.Left,
-            VirtualKey.Right => BrowseDirection.Right,
-            VirtualKey.Up => BrowseDirection.Up,
-            VirtualKey.Down => BrowseDirection.Down,
-            _ => (BrowseDirection?)null
-        };
-        if (direction is { } arrow)
+        if (BrowseArrow(action) is { } arrow)
         {
             args.Handled = true;
             MovePreview(arrow);
