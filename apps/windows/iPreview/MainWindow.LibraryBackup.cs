@@ -253,6 +253,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(categories, "设置分类");
         var generalCategory = new ListViewItem { Content = "常规" };
         categories.Items.Add(generalCategory);
+        var shortcutCategory = new ListViewItem { Content = "快捷键" };
+        categories.Items.Add(shortcutCategory);
         var backupCategory = new ListViewItem { Content = "备份" };
         categories.Items.Add(backupCategory);
         var workspaceCategory = new ListViewItem { Content = "工作区" };
@@ -391,6 +393,10 @@ public sealed partial class MainWindow
             if (ReferenceEquals(categories.SelectedItem, generalCategory))
             {
                 details.Content = general;
+            }
+            else if (ReferenceEquals(categories.SelectedItem, shortcutCategory))
+            {
+                details.Content = ShortcutSettingsPage();
             }
             else if (ReferenceEquals(categories.SelectedItem, workspaceCategory))
             {

@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
-using Windows.System;
 
 namespace IPreview;
 
@@ -28,7 +27,7 @@ public sealed partial class MainWindow
     {
         FindInLibrary(args);
         ChangeBrowseModeShortcut(args);
-        if (args.Key != VirtualKey.Escape || !SelectingAlbumMembers)
+        if (!SelectingAlbumMembers || Resolve(args, ShortcutScene.Selection) != Shortcut.CancelSelection)
             return;
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown)

@@ -8,7 +8,6 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.Foundation;
-using Windows.System;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace IPreview;
@@ -110,9 +109,9 @@ public sealed partial class MainWindow
 
     private void ImagePlaybackKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Handled || args.Key != VirtualKey.P || !ImagePreviewActive || previewClosing ||
-            !KeyIsDown(VirtualKey.Control) || KeyIsDown(VirtualKey.Shift) || KeyIsDown(VirtualKey.Menu) ||
-            KeyIsDown(VirtualKey.LeftWindows) || KeyIsDown(VirtualKey.RightWindows))
+        if (!ImagePreviewActive || previewClosing || BrowsingVideoWork ||
+            FocusManager.GetFocusedElement(Root.XamlRoot) is TextBox ||
+            Resolve(args, ShortcutScene.Preview) != Shortcut.Slide)
             return;
 
         args.Handled = true;
@@ -509,7 +508,7 @@ public sealed partial class MainWindow
             _ => "开始自动播放"
         };
         ImageSlideToggle.Content = label;
-        ToolTipService.SetToolTip(ImageSlideToggle, $"{label}（Ctrl+P）");
+        ToolTipService.SetToolTip(ImageSlideToggle, $"{label}（{shortcuts[Shortcut.Slide]}）");
         ImageSlideStop.Visibility = state == ImageSlideState.Stopped ? Visibility.Collapsed : Visibility.Visible;
         RestartImageSlideClock();
     }

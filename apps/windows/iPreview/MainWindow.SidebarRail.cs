@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
-using Windows.System;
 
 namespace IPreview;
 
@@ -103,7 +102,7 @@ public sealed partial class MainWindow
             else
             {
                 var submenu = new MenuFlyout();
-                ToolTipService.SetToolTip(row, $"{entry.Label} · 展开专辑列表（→）");
+                ToolTipService.SetToolTip(row, $"{entry.Label} · 展开专辑列表（{shortcuts[Shortcut.ExpandAlbums]}）");
                 submenu.Items.Add(SidebarRailSubmenuItem(flyout, entry, "打开媒体源", current.Source == entry.Source && current.Folder is null));
                 submenu.Items.Add(new MenuFlyoutSeparator());
                 foreach (var folder in folders)
@@ -127,7 +126,7 @@ public sealed partial class MainWindow
                 };
                 row.PreviewKeyDown += (_, key) =>
                 {
-                    if (key.Key == VirtualKey.Right)
+                    if (Resolve(key, ShortcutScene.Sidebar) == Shortcut.ExpandAlbums)
                     {
                         key.Handled = true;
                         StopSidebarRailMenuDwell();

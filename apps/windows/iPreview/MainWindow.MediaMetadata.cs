@@ -32,7 +32,11 @@ public sealed partial class MainWindow
         {
             var remove = new MenuFlyoutItem { Text = "从合集移除" };
             menu.Items.Add(remove);
-            menu.Opening += (_, _) => remove.IsEnabled = CanRemoveAlbumMember(album);
+            menu.Opening += (_, _) =>
+            {
+                remove.IsEnabled = CanRemoveAlbumMember(album);
+                remove.KeyboardAcceleratorTextOverride = shortcuts[Shortcut.Remove];
+            };
             remove.Click += (_, _) => RemoveAlbumMember(album, tile.Media.Id);
         }
         else if (tile.Media.Available)
