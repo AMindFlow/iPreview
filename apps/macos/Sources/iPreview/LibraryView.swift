@@ -363,7 +363,10 @@ struct LibraryView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             dismissRailFlyout()
         }
-        .onKeyPress(.escape) {
+        .onKeyPress(phases: .down) { press in
+            guard (railFlyout != nil || sidebarRevealed), ShortcutAction.railDismiss.matches(press) else {
+                return .ignored
+            }
             if railFlyout != nil {
                 dismissRailFlyout(returnFocus: railFlyoutFocused)
                 return .handled
@@ -564,7 +567,7 @@ struct LibraryView: View {
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel("设置")
         .accessibilityIdentifier("library-settings")
-        .help("设置（⌘,）")
+        .help("设置（\(ShortcutAction.settings.label)）")
         .disabled(!canChooseFolder)
     }
 
@@ -589,7 +592,7 @@ struct LibraryView: View {
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel(title)
         .accessibilityIdentifier("sidebar-toggle")
-        .help(collapsed ? "展开侧边栏（⇧⌘S）" : "收起侧边栏（⇧⌘S）")
+        .help(collapsed ? "展开侧边栏（\(ShortcutAction.toggleSidebar.label)）" : "收起侧边栏（\(ShortcutAction.toggleSidebar.label)）")
         .disabled(!canToggleSidebar)
     }
 
@@ -632,7 +635,7 @@ struct LibraryView: View {
             }
             .buttonStyle(LibraryIconButtonStyle())
             .accessibilityIdentifier("show-global-search")
-            .help("搜索所有媒体源（⇧⌘F）")
+            .help("搜索所有媒体源（\(ShortcutAction.searchGlobal.label)）")
             railFlyoutButton(.sources, symbol: "folder", active: page.sourceID != nil)
             railFlyoutButton(.albums, symbol: "square.stack", active: currentAlbumID != nil)
 
@@ -658,7 +661,7 @@ struct LibraryView: View {
         .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel("全局搜索")
         .accessibilityIdentifier("show-global-search")
-        .help("搜索所有媒体源（⇧⌘F）")
+        .help("搜索所有媒体源（\(ShortcutAction.searchGlobal.label)）")
     }
 
     private func railFlyoutButton(_ kind: LibrarySidebarFlyoutKind, symbol: String, active: Bool) -> some View {
@@ -683,11 +686,13 @@ struct LibraryView: View {
         .accessibilityLabel(title)
         .accessibilityValue(railFlyout == kind ? "已展开" : "")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .help(railFlyout == kind ? "" : kind == .themes ? "切换主题，打开主题列表（→）" : "打开\(title)列表（→）")
+        .help(railFlyout == kind ? "" : kind == .themes ? "切换主题，打开主题列表（\(ShortcutAction.railExpand.label)）" : "打开\(title)列表（\(ShortcutAction.railExpand.label)）")
         .accessibilityAction(named: Text("打开\(kind.title)列表")) {
             toggleRailFlyout(kind, keyboard: true)
         }
-        .onKeyPress(keys: [.return, .space, .rightArrow], phases: [.down]) { _ in
+        .onKeyPress(phases: .down) { press in
+            guard ShortcutAction.railExpand.matches(press)
+                || (press.modifiers.isEmpty && (press.key == .return || press.key == .space)) else { return .ignored }
             toggleRailFlyout(kind, keyboard: true)
             return .handled
         }
@@ -785,7 +790,7 @@ struct LibraryView: View {
     private func railAddAction(_ kind: LibrarySidebarFlyoutKind) -> LibrarySidebarFlyout.Row? {
         switch kind {
         case .sources:
-            return .init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder, shortcut: "⌘O") {
+            return .init(id: "add-source", title: "添加媒体源…", symbol: "plus", enabled: canChooseFolder, shortcut: ShortcutAction.importFolder.label) {
                 dismissRailFlyout()
                 chooseFolder()
             }
@@ -900,7 +905,7 @@ struct LibraryView: View {
                             .buttonStyle(LibraryIconButtonStyle())
                             .disabled(!canChooseFolder)
                             .accessibilityLabel("添加媒体源")
-                            .help("添加媒体源（⌘O）")
+                            .help("添加媒体源（\(ShortcutAction.importFolder.label)）")
                     }
                     .padding(.horizontal, 11)
                     .frame(height: 32)
@@ -1112,7 +1117,7 @@ struct LibraryView: View {
                     .buttonStyle(.borderless)
                     .frame(height: 37)
                     .accessibilityLabel(parent.label)
-                    .help("\(parent.label)（Esc）")
+                    .help("\(parent.label)（\(ShortcutAction.browseBack.label)）")
                 }
                 if let album {
                     let media = scope.items.filter { SourceAlbumKey(media: $0) == album }
@@ -1195,7 +1200,7 @@ struct LibraryView: View {
                             openVideoWork(work)
                         }
                         .buttonStyle(.borderless)
-                        .help("沉浸模式（⌘↩）")
+                        .help("沉浸模式（\(ShortcutAction.immersive.label)）")
                         .disabled(model.isWorking)
                         .focusable()
                         .onKeyPress(keys: [.return, .space]) { _ in
@@ -1291,8 +1296,8 @@ struct LibraryView: View {
                 focusBrowser()
             }
             .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
-            .help("取消（Esc）")
+            .keyboardShortcut(libraryOverlayShown ? nil : ShortcutAction.removalCancel.shortcut)
+            .help("取消（\(ShortcutAction.removalCancel.label)）")
             .disabled(model.isWorking)
             Button("移除引用", role: .destructive) {
                 let mediaIDs = Array(removalSelection)
@@ -1375,8 +1380,9 @@ struct LibraryView: View {
                 .focusable(page.parent(in: scope.source?.layout) != nil)
                 .focusEffectDisabled()
                 .focused($focus, equals: .browser)
-                .onKeyPress(keys: [.escape], phases: [.down, .repeat]) { press in
-                    backKey(press, sourceLayout: scope.source?.layout)
+                .onKeyPress { press in
+                    guard ShortcutAction.browseBack.matches(press) else { return .ignored }
+                    return backKey(press, sourceLayout: scope.source?.layout)
                 }
         } else {
             ContentUnavailableView {
@@ -1385,7 +1391,7 @@ struct LibraryView: View {
                 Text("导入包含图片、视频或音频的文件夹。")
             } actions: {
                 Button("导入文件夹", action: chooseFolder)
-                    .help("导入文件夹（⌘O）")
+                    .help("导入文件夹（\(ShortcutAction.importFolder.label)）")
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
             }
@@ -1419,12 +1425,11 @@ struct LibraryView: View {
                 .focusable()
                 .focusEffectDisabled()
                 .focused($focus, equals: .browser)
-                .onKeyPress(keys: [.space, .return, .escape, .leftArrow, .rightArrow, .upArrow, .downArrow],
-                            phases: [.down, .repeat]) { press in
-                    if press.key == .escape { return backKey(press, sourceLayout: sourceLayout) }
+                .onKeyPress { press in
+                    if ShortcutAction.browseBack.matches(press) { return backKey(press, sourceLayout: sourceLayout) }
 
                     let index = folders.firstIndex(where: { $0.page == selectedFolder }) ?? 0
-                    if press.key == .space {
+                    if ShortcutAction.browseOpen.matches(press) {
                         if press.phase == .down {
                             let destination = folders[index].page
                             if let work = destination.videoWork(in: model.snapshot.videoWorks) {
@@ -1433,10 +1438,11 @@ struct LibraryView: View {
                                 navigate(destination)
                             }
                         }
-                    } else if press.key == .return {
-                        guard !press.modifiers.contains(.command) else { return .ignored }
+                    } else if ShortcutAction.rename.matches(press) {
                         if press.phase == .down { beginRename(SourceNameEdit(folder: folders[index])) }
-                    } else if let destination = layout.neighbor(of: index, toward: press.key, count: folders.count) {
+                    } else {
+                        guard let key = browseDirection(press) else { return .ignored }
+                        guard let destination = layout.neighbor(of: index, toward: key, count: folders.count) else { return .handled }
                         selectedFolder = folders[destination].page
                         revealFolderCover(row: destination / grid.count)
                     }
@@ -1529,9 +1535,8 @@ struct LibraryView: View {
                     .focusable()
                     .focusEffectDisabled()
                     .focused($focus, equals: .browser)
-                    .onKeyPress(keys: [.space, .return, .escape, .leftArrow, .rightArrow, .upArrow, .downArrow],
-                                phases: [.down, .repeat]) { press in
-                        if press.key == .escape {
+                    .onKeyPress { press in
+                        if (removalSelection == nil ? ShortcutAction.browseBack : .removalCancel).matches(press) {
                             if albumOrder.cancel() { return .handled }
                             if removalSelection != nil {
                                 if press.phase == .down, !model.isWorking { removalSelection = nil }
@@ -1542,7 +1547,7 @@ struct LibraryView: View {
                         if albumOrder.drag != nil { return .handled }
 
                         let index = items.firstIndex(where: { $0.id == selected }) ?? 0
-                        if press.key == .space {
+                        if (removalSelection == nil ? ShortcutAction.browseOpen : .removalToggle).matches(press) {
                             if press.phase == .down {
                                 if removalSelection == nil {
                                     open(items[index], among: items, layout: layout)
@@ -1550,12 +1555,13 @@ struct LibraryView: View {
                                     toggleRemoval(items[index].id)
                                 }
                             }
-                        } else if press.key == .return {
-                            guard !press.modifiers.contains(.command) else { return .ignored }
+                        } else if ShortcutAction.rename.matches(press) {
                             if press.phase == .down, removalSelection == nil, selected == items[index].id {
                                 beginRename(SourceNameEdit(media: items[index]))
                             }
-                        } else if let destination = layout.neighbor(of: index, toward: press.key, count: items.count) {
+                        } else {
+                            guard let key = browseDirection(press) else { return .ignored }
+                            guard let destination = layout.neighbor(of: index, toward: key, count: items.count) else { return .handled }
                             selected = items[destination].id
                             reader.scrollTo(items[destination].id, anchor: browseMode == .list ? nil : .center)
                         }
@@ -1872,6 +1878,14 @@ struct LibraryView: View {
                 navigate(destination, selectingMedia: item.id)
             }
         }
+    }
+
+    private func browseDirection(_ press: KeyPress) -> KeyEquivalent? {
+        if ShortcutAction.browseLeft.matches(press) { return .leftArrow }
+        if ShortcutAction.browseRight.matches(press) { return .rightArrow }
+        if ShortcutAction.browseUp.matches(press) { return .upArrow }
+        if ShortcutAction.browseDown.matches(press) { return .downArrow }
+        return nil
     }
 
     private func backKey(_ press: KeyPress, sourceLayout: iPreviewCore.Layout?) -> KeyPress.Result {
