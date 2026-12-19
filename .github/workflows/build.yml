@@ -26,6 +26,10 @@ jobs:
           persist-credentials: false
       - name: Test catalog
         run: swift run iPreviewCoreChecks
+      - name: Test shortcut bindings
+        run: |
+          swiftc -swift-version 6 apps/macos/Sources/iPreview/Shortcuts.swift apps/macos/Tests/ShortcutChecks.swift -o "$RUNNER_TEMP/ShortcutChecks"
+          "$RUNNER_TEMP/ShortcutChecks"
       - name: Assemble application
         run: bash scripts/package-macos.sh "${RUNNER_TEMP}/iPreview-macos-arm64.zip"
       - name: Assemble disk image
