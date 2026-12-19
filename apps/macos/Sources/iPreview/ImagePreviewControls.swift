@@ -63,7 +63,7 @@ struct ImagePreviewControls: View {
             } label: {
                 Image(systemName: slideState == .playing ? "pause.fill" : "play.fill")
             }
-            .help("\(slideState.action)（⌘P）")
+            .help("\(slideState.action)（\(ShortcutAction.slideshow.label)）")
             .accessibilityLabel(slideState.action)
 
             if slideState != .stopped {

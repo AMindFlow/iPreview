@@ -62,20 +62,39 @@ struct VideoWorkPhotoPile: View {
         .onChange(of: session.browsing) { _, browsing in
             if browsing { reset() }
         }
-        .onKeyPress(.leftArrow) {
-            flip(-1)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            flip(1)
-            return .handled
+        .background {
+            if !session.browsing && session.selection == .photos {
+                PreviewEvents(handleKey: handleKey).allowsHitTesting(false)
+            }
         }
         .accessibilityLabel(session.album.title)
         .accessibilityValue(visibleCover.map { "封面 \($0.name)，\(photos.count) 张照片" }
                              ?? "\(start + 1) / \(photos.count)，\(session.currentPhoto.name)")
-        .accessibilityHint("左右方向键翻图，按空格进入沉浸浏览")
-        .help("打开沉浸浏览（空格），翻图（← / →）")
+        .accessibilityHint(shortcutHint)
+        .help(shortcutHint)
         .accessibilityIdentifier("video-work-photo-pile")
+    }
+
+    private var shortcutHint: String {
+        let open = "打开沉浸浏览（\(ShortcutAction.workOpen.label)）"
+        let flip = "翻图（\(ShortcutAction.pilePrevious.label) / \(ShortcutAction.pileNext.label)）"
+        let albums = "切换图册（\(ShortcutAction.pileAlbumPrevious.label) / \(ShortcutAction.pileAlbumNext.label)）"
+        return [open, canFlip ? flip : nil, session.albums.count > 1 ? albums : nil].compactMap { $0 }.joined(separator: "，")
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        if ShortcutAction.pilePrevious.matches(event) {
+            flip(-1)
+        } else if ShortcutAction.pileNext.matches(event) {
+            flip(1)
+        } else if ShortcutAction.pileAlbumPrevious.matches(event) {
+            if session.selectedAlbum > 0 { session.selectAlbum(session.selectedAlbum - 1) }
+        } else if ShortcutAction.pileAlbumNext.matches(event) {
+            if session.selectedAlbum + 1 < session.albums.count { session.selectAlbum(session.selectedAlbum + 1) }
+        } else {
+            return false
+        }
+        return true
     }
 
     private func printCard(_ photo: Media, depth: Int) -> some View {

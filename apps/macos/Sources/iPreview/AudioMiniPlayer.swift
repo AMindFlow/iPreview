@@ -56,6 +56,7 @@ private struct AudioMiniControls: View {
     let showsTimeLabels: Bool
     let open: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @FocusState private var focus: Bool?
     @ViewState private var timelineKeyboardFocus = false
 
@@ -90,12 +91,16 @@ private struct AudioMiniControls: View {
 
             VideoTimeline(video: audio.playback, focus: $focus, control: true, spacing: 4,
                           showsKeyboardFocus: $timelineKeyboardFocus, seekLabel: "后台音乐进度",
-                          showsTimeLabels: showsTimeLabels, keys: [.leftArrow, .rightArrow]) { press in
-                timelineKeyboardFocus = true
-                audio.playback.seek(audio.playback.elapsed + (press.key == .leftArrow ? -0.25 : 0.25))
-                return .handled
-            }
-            .id(track.id)
+                          showsTimeLabels: showsTimeLabels)
+                .id(track.id)
+                .background {
+                    if isEnabled && focus == true {
+                        PreviewEvents { event in
+                            audio.playback.adjustAudioTimeline(event, showsKeyboardFocus: &timelineKeyboardFocus)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
 
             if let message = audio.playback.message {
                 Text(message)

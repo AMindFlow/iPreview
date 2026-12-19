@@ -3,6 +3,7 @@ import iPreviewCore
 
 struct MediaSortMenu: View {
     @Binding var sort: MediaSort
+    var focusShortcut: String? = nil
 
     var body: some View {
         Menu {
@@ -34,7 +35,7 @@ struct MediaSortMenu: View {
         .fixedSize()
         .accessibilityLabel("文件排序")
         .accessibilityIdentifier("media-sort")
-        .help("文件排序")
+        .help(focusShortcut.map { "聚焦文件排序（\($0)）" } ?? "文件排序")
     }
 
     private var field: Binding<MediaSort.Field> {

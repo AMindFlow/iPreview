@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 import iPreviewCore
 
@@ -76,7 +75,7 @@ struct VideoWorkPreview: View {
                 .buttonStyle(.plain)
                 .previewGlass(in: Circle(), interactive: true)
                 .accessibilityLabel(session.browsing ? "返回作品总览" : "退出沉浸模式")
-                .help(session.browsing ? "返回作品总览（Esc）" : "退出沉浸模式（Esc）")
+                .help("\(session.browsing ? "返回作品总览" : "退出沉浸模式")（\(ShortcutAction.workBack.label)）")
                 Text(session.work.title)
                     .font(.title2.weight(.semibold))
                     .lineLimit(1)
@@ -104,7 +103,7 @@ struct VideoWorkPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial)
         .background {
-            VideoWorkEvents(handleKey: handleOverlayKey)
+            PreviewEvents(handleKey: handleOverlayKey)
                 .allowsHitTesting(false)
         }
         .task(id: TapeCoverRequest(workID: session.work.id, revision: revision)) {
@@ -156,19 +155,18 @@ struct VideoWorkPreview: View {
     }
 
     private func handleOverlayKey(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let key = Int(event.keyCode)
-        if key == kVK_Escape, modifiers.isEmpty {
+        if ShortcutAction.workBack.matches(event) {
             if !event.isARepeat { back() }
             return true
         }
-        if !session.browsing, key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
+        guard !session.browsing else { return false }
+        if ShortcutAction.workSwitch.matches(event) || ShortcutAction.workSwitchBack.matches(event) {
             if session.hasPhotos && !event.isARepeat {
                 session.select(session.selection == .tape ? .photos : .tape)
             }
             return true
         }
-        if !session.browsing, key == kVK_Space, modifiers.isEmpty {
+        if ShortcutAction.workOpen.matches(event) {
             if !event.isARepeat { open() }
             return true
         }
@@ -248,7 +246,7 @@ private struct VideoWorkOverview: View {
                             phases: [.down, .repeat]) { _ in .handled }
                 .accessibilityLabel(fileName)
                 .accessibilityHint("打开沉浸浏览并播放")
-                .help("打开沉浸浏览并播放（空格）")
+                .help("打开沉浸浏览并播放（\(ShortcutAction.workOpen.label)）")
                 caption(fileName, selected: focused == .tape)
                     .truncationMode(.middle)
                     .frame(maxWidth: tapeWidth)
@@ -270,11 +268,6 @@ private struct VideoWorkOverview: View {
                                        open()
                                    })
                     .focused($focused, equals: .photos)
-                    .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                        let next = session.selectedAlbum + (press.key == .upArrow ? -1 : 1)
-                        if session.albums.indices.contains(next) { session.selectAlbum(next) }
-                        return .handled
-                    }
                 albumSelector(width: width)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
