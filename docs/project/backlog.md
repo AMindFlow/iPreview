@@ -16,7 +16,8 @@
 
 [0.4.2](releases/0.4.2.md) 和 [0.4.3](releases/0.4.3.md) 均已发布。2026-12-17 用户确认两版 macOS 端已验证。以下记录用于后续回归，保留原版本的实测范围。
 
-- 0.4.2 已交付 [LIB-004 多工作区](../specs/official/library.md#lib-004-多工作区)、[ALB-007 合集单项移除](../specs/official/virtual-albums.md#alb-007-移除当前合集中的单项引用)及 [META-002 元信息写回](../specs/official/metadata.md#m4aflacwavmp4-与-mov-写回)。Windows 正式包的首启两入口、完整迁移、设置页旧库备份、跨合集移除后重启、五格式逐项面板与恢复仍缺完整实操记录。
+- 0.4.2 已交付 [LIB-004 多工作区](../specs/official/library.md#lib-004-多工作区)、[ALB-007 合集单项移除](../specs/official/virtual-albums.md#alb-007-移除当前合集中的单项引用)及 [META-002 元信息写回](../specs/official/metadata.md#m4aflacwavmp4-与-mov-写回)。Windows 正式包的首启两入口、完整迁移、设置页旧库备份、五格式逐项面板与恢复仍缺完整实操记录。
+- 2026-12-19 在 Individual Win 上用 0.4.3 正式安装版 `4dc4b5f` 回归 ALB-007。将同一 MP4 加入两个合集，从 QA-A 右键移除后重启，QA-A 仅剩 MKV，QA-B 的 MP4 可用空格播放。来源仍为两项，两个文件的 SHA-256 均与发布验收样例原始副本一致。
 - 0.4.3 的专辑滚动、简洁侧栏与 MKV 人声已有人工验收。Windows 标准候选实测中英文字幕切换、关闭及五个新增倍速，正式安装版复验中文字幕。双声道物理端点未独立录音。见[正式版验收清单](https://github.com/AMindFlow/iPreview/releases/download/v0.4.3/manual-checklist.md)。
 
 - Windows 实体触摸板验证延期。待有可用设备时复验 [PRE-003 漫画双页](../specs/official/preview.md#pre-003-漫画双页翻页)和 [PRE-004 作品照片](../specs/official/preview.md#pre-004-视频作品的沉浸模式)的双指翻页。
