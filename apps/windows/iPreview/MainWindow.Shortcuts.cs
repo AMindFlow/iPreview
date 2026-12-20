@@ -158,6 +158,8 @@ public sealed partial class MainWindow
                         {
                             status.Text = message;
                             status.Visibility = Visibility.Visible;
+                            status.UpdateLayout();
+                            status.StartBringIntoView();
                         }
                         else Save(updated);
                     }
