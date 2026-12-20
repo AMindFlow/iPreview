@@ -24,4 +24,4 @@ iPreview 在 macOS 15+ Apple Silicon 与 Windows 11 x64 提供原生本地图片
 
 ## 后续工作
 
-外部样张自动获取待确认。Windows 实体触摸板验证延期。PLAT-004 的瘦身候选继续走独立验收。详见[未完成清单](backlog.md)、[路线图](roadmap.md)与[完整需求](requirements.md)。
+外部样张自动获取待确认。Windows 实体触摸板验证延期。Windows 自包含构建采用 [PLAT-004 的 WinUI 组件包](../specs/official/platforms.md#plat-004-windows-组件包瘦身)，0.4.3 发布包仍使用完整 SDK。详见[未完成清单](backlog.md)、[路线图](roadmap.md)与[完整需求](requirements.md)。

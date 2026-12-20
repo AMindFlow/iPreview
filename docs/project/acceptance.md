@@ -43,7 +43,7 @@ QA 结束后退出应用，从正常安装入口启动并按该次交付口径�
 
 用隔离测试资料库检查安装、覆盖升级、卸载后数据保留和再安装后的索引与合集恢复。Windows 另检查自选目录内非安装器文件保留，以及 XAML、PRI、图标、.NET 与 WinUI 运行时齐全。正式包的发布、旧安装与资料库处理、重装及证据归档按[版本发布流程](../workflow/release.md)执行。签名方式见安装规格。
 
-在未预装 iPreview 的受支持 Windows 11 x64 标准环境验证离线启动和核心操作。保留 Windows 自带和其他应用依赖的运行时，记录系统版本、预装状态、断网证据和 iPreview 进程实际加载的应用目录组件。独立瘦身仍需完成同基线实包对照和完整核心流程。详见 [PLAT-004](../specs/spike/platforms.md#plat-004-windows-组件包瘦身)。
+在未预装 iPreview 的受支持 Windows 11 x64 标准环境验证离线启动和核心操作。保留 Windows 自带和其他应用依赖的运行时，记录系统版本、预装状态、断网证据和 iPreview 进程实际加载的应用目录组件。变更 Windows 组件时需完成同基线实包对照和完整核心流程。详见 [PLAT-004](../specs/official/platforms.md#plat-004-windows-组件包瘦身)。
 
 ## 图库与层级
 

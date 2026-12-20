@@ -2,7 +2,7 @@
 
 iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流、图片、常见视频和音频、多工作区、旧库迁移与媒体元信息。桌面交付范围分别记录在 [0.1.0](releases/0.1.0.md) 和 [0.2.0](releases/0.2.0.md)。[0.3.0 版本登记](releases/0.3.0.md)汇总 [#75](https://github.com/AMindFlow/iPreview/issues/75) 与用户指定的首版延续需求。[0.4.0 版本登记](releases/0.4.0.md)汇总备份、漫画、图片自动播放、视频和音乐功能的范围与验收。[0.4.1 版本登记](releases/0.4.1.md)记录本期元信息、图库与预览工作。
 
-- [0.4.3 版本登记](releases/0.4.3.md)汇总 LIB-006、PLAT-004、[#126](https://github.com/AMindFlow/iPreview/issues/126)、[#127](https://github.com/AMindFlow/iPreview/issues/127)及 [#128](https://github.com/AMindFlow/iPreview/issues/128)。
+- [0.4.3 版本登记](releases/0.4.3.md)汇总 LIB-006、[PLAT-004](../specs/official/platforms.md#plat-004-windows-组件包瘦身)、[#126](https://github.com/AMindFlow/iPreview/issues/126)、[#127](https://github.com/AMindFlow/iPreview/issues/127)及 [#128](https://github.com/AMindFlow/iPreview/issues/128)。
 - [PRE-013 视频播放设置](../specs/spike/preview.md#pre-013-视频播放设置) · [#135](https://github.com/AMindFlow/iPreview/issues/135)。
 - [UI-008 按钮快捷键提示](../specs/spike/appearance.md#ui-008-按钮快捷键提示) · [#134](https://github.com/AMindFlow/iPreview/issues/134)。
 - [UI-009 自定义键盘快捷键](../specs/spike/appearance.md#ui-009-自定义键盘快捷键) · [#137](https://github.com/AMindFlow/iPreview/issues/137)，待设计。
