@@ -33,7 +33,7 @@ public sealed partial class MainWindow
         var rightInset = AppWindow.TitleBar.RightInset / scale;
         var right = Math.Max(left, Root.ActualWidth - rightInset);
 
-        PreviewSortButton.Margin = new Thickness(0, 0, rightInset, 0);
+        PlaybackSettingsButton.Margin = PreviewSortButton.Margin = new Thickness(0, 0, rightInset, 0);
         var titleInset = Math.Max(left, rightInset) + PreviewSortButton.MinWidth + 8;
         PreviewFilename.Margin = new Thickness(titleInset, 0, titleInset, 0);
         VideoWorkHeader.Margin = new Thickness(left, 0, rightInset, 0);

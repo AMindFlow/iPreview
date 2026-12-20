@@ -133,6 +133,7 @@ public sealed partial class MainWindow
         }
 
         StopVideo();
+        BeginFallbackSubtitleDiscovery();
         MainImage.Visibility = Visibility.Visible;
         VideoSurface.Visibility = Visibility.Collapsed;
         PlayPause.IsEnabled = false;
@@ -163,6 +164,8 @@ public sealed partial class MainWindow
                     Interlocked.Exchange(ref queued, 0);
                 }
             };
+            if (!fallback.SetRate(playbackRate))
+                playbackRate = 1;
             fallback.Play();
             playbackClock.Start();
         }
@@ -203,9 +206,10 @@ public sealed partial class MainWindow
         }
 
         var duration = fallback.Duration;
+        RefreshFallbackSubtitles(fallback, state);
         PlayPause.IsEnabled = fallbackBitmap is not null;
         UpdateVideoTime(state == LibVlcNative.State.Ended ? duration : fallback.Position,
-            duration, fallback.CanSeek, state == LibVlcNative.State.Playing);
+            duration, fallback.CanSeek, state == LibVlcNative.State.Playing, playbackRate);
     }
 
     private void ShowFallbackError(string? systemError, string detail)
@@ -231,7 +235,11 @@ public sealed partial class MainWindow
             if (fallback.State == LibVlcNative.State.Playing)
                 fallback.Pause();
             else
+            {
+                if (fallback.State == LibVlcNative.State.Ended)
+                    BeginFallbackSubtitleDiscovery();
                 fallback.Play();
+            }
             UpdateFallbackTime(fallback);
         }
         catch (IOException error)

@@ -177,10 +177,27 @@ internal sealed class PortableLibrary
                 Require(image is { Kind: MediaKind.Image } && image.SourceId == video!.SourceId &&
                     (string)entry[1]! is "sample" or "cover" or "photo", "视频作品的图片关联无效。");
             }
+            var compact = (string)row[1]! == "compact";
+            var root = SourceRename.SplitPath(video!.RelativePath).Parent;
+            bool IsRootImage(object?[] entry) => compact &&
+                SourceRename.SplitPath(media[(long)entry[4]!].RelativePath).Parent == root;
+
             var sets = entries.Where(entry => (string)entry[1]! != "sample").GroupBy(entry => (long)entry[2]!).ToArray();
-            Require(sets.Length > 0 && sets.All(set => set.Any(entry => (string)entry[1]! == "photo") &&
-                set.Where(entry => (string)entry[1]! == "photo").All(entry => media[(long)entry[4]!].RelativePath.Contains('/'))),
-                "每个视频作品图册必须含有实际照片。");
+            var coverOnly = compact && entries.Count() == 1 &&
+                entries.Any(entry => (string)entry[1]! == "sample" && IsRootImage(entry));
+            Require(coverOnly || (sets.Length > 0 &&
+                sets.All(set => set.Any(entry => (string)entry[1]! == "photo") &&
+                    set.Where(entry => (string)entry[1]! == "photo").All(entry =>
+                        media[(long)entry[4]!].RelativePath.Contains('/') || IsRootImage(entry)))),
+                "视频作品的样张或图册无效。");
+            var photos = entries.Where(entry => (string)entry[1]! == "photo").ToArray();
+            var rootPhotos = photos.Where(IsRootImage).ToArray();
+            if (rootPhotos.Length > 0)
+            {
+                var sameSet = photos.Where(photo => (long)photo[2]! == (long)rootPhotos[0][2]!);
+                Require(rootPhotos.Length > 1 && rootPhotos.SequenceEqual(sameSet),
+                    "同层图片册必须含有至少两张同层图片。");
+            }
         }
     }
 

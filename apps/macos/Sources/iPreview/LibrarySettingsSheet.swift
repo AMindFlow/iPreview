@@ -102,6 +102,7 @@ struct LibrarySettingsSheet: View {
             HStack {
                 Spacer()
                 Button("关闭") { dismiss() }
+                    .help("关闭（Esc）")
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -132,6 +133,7 @@ struct LibrarySettingsSheet: View {
             HStack {
                 Spacer()
                 Button("关闭") { dismiss() }
+                    .help("关闭（Esc）")
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.isWorking)
             }
@@ -275,10 +277,12 @@ private struct LibraryRestorePanel: View {
             HStack {
                 Button("返回", action: back)
                     .keyboardShortcut(.cancelAction)
+                    .help("返回（Esc）")
                 Button("刷新预览") { recheck += 1 }
                 Spacer()
                 Button("确认恢复", action: apply)
                     .keyboardShortcut(.defaultAction)
+                    .help("确认恢复（↩）")
                     .disabled(preview == nil || mappings.count != backup.sources.count)
             }
             .disabled(model.isWorking)

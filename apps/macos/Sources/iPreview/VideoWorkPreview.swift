@@ -11,6 +11,7 @@ final class VideoWorkPreviewSession {
 
     struct Album {
         let title: String
+        let cover: Media?
         let photos: [Media]
     }
 
@@ -21,6 +22,7 @@ final class VideoWorkPreviewSession {
     private var photoPositions: [Int]
     var workspaceID: UUID?
     var browsing: Bool { workspaceID != nil }
+    var hasPhotos: Bool { !albums.isEmpty }
     var album: Album { albums[selectedAlbum] }
     var photoPosition: Int { photoPositions[selectedAlbum] }
     var currentPhoto: Media { album.photos[photoPosition] }
@@ -28,11 +30,11 @@ final class VideoWorkPreviewSession {
     init(work: IndexedVideoWork) {
         self.work = work
         var albums: [Album] = []
-        if !work.samples.isEmpty {
-            albums.append(Album(title: "官方样张", photos: work.samples))
+        if !work.browsableSamples.isEmpty {
+            albums.append(Album(title: "官方样张", cover: nil, photos: work.browsableSamples))
         }
         albums += work.photoSets.map {
-            Album(title: $0.title, photos: $0.photos)
+            Album(title: $0.title, cover: $0.cover, photos: $0.photos)
         }
         self.albums = albums
         photoPositions = Array(repeating: 0, count: albums.count)
@@ -84,7 +86,8 @@ struct VideoWorkPreview: View {
             ZStack {
                 if let workspaceID = session.workspaceID {
                     VideoWorkWorkspace(work: session.work, video: video, albums: session.albums,
-                                       initialAlbum: session.selectedAlbum, initialPhotoID: session.currentPhoto.id,
+                                       initialAlbum: session.selectedAlbum,
+                                       initialPhotoID: session.hasPhotos ? session.currentPhoto.id : nil,
                                        initialSelection: session.selection,
                                        revision: revision)
                         .id(workspaceID)
@@ -160,7 +163,7 @@ struct VideoWorkPreview: View {
             return true
         }
         if !session.browsing, key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
-            if !event.isARepeat {
+            if session.hasPhotos && !event.isARepeat {
                 session.select(session.selection == .tape ? .photos : .tape)
             }
             return true
@@ -197,56 +200,15 @@ private struct VideoWorkOverview: View {
     @FocusState private var focused: VideoWorkPreviewSession.Collectible?
 
     var body: some View {
-        let fileName = session.work.video.name
-        VideoWorkColumns {
-            GeometryReader { geometry in
-                let half = geometry.size
-                let height = tapeHeight(in: half)
-                let tapeWidth = height * 9 / 16
-                VStack(spacing: 15) {
-                    Button {
-                        session.select(.tape)
-                        open()
-                    } label: {
-                        TapeCase(cover: tapeCover, height: height, opening: session.browsing)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable()
-                    .focusEffectDisabled()
-                    .focused($focused, equals: .tape)
-                    .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow],
-                                phases: [.down, .repeat]) { _ in .handled }
-                    .accessibilityLabel(fileName)
-                    .accessibilityHint("打开沉浸浏览并播放")
-                    caption(fileName, selected: focused == .tape)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: tapeWidth)
-                        .help(fileName)
+        Group {
+            if session.hasPhotos {
+                VideoWorkColumns {
+                    tape(inColumns: true)
+                } right: {
+                    photoPile
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .offset(x: inward(half.width, artworkWidth: tapeWidth))
-            }
-        } right: {
-            GeometryReader { geometry in
-                let half = geometry.size
-                let width = pileWidth(in: half)
-                VStack(spacing: 15) {
-                    VideoWorkPhotoPile(session: session, revision: revision, width: width,
-                                       open: {
-                                           session.select(.photos)
-                                           open()
-                                       })
-                        .focused($focused, equals: .photos)
-                        .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                            let next = session.selectedAlbum + (press.key == .upArrow ? -1 : 1)
-                            if session.albums.indices.contains(next) { session.selectAlbum(next) }
-                            return .handled
-                        }
-                    albumSelector(width: width)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .offset(x: -inward(half.width, artworkWidth: width))
+            } else {
+                tape(inColumns: false)
             }
         }
         .accessibilityIdentifier("video-work-overview")
@@ -260,6 +222,63 @@ private struct VideoWorkOverview: View {
         }
         .onChange(of: session.selection) { _, selection in
             if !session.browsing { focused = selection }
+        }
+    }
+
+    private func tape(inColumns: Bool) -> some View {
+        let fileName = session.work.video.name
+        return GeometryReader { geometry in
+            let area = geometry.size
+            let artworkArea = CGSize(width: inColumns ? area.width : area.width / 2, height: area.height)
+            let height = tapeHeight(in: artworkArea)
+            let tapeWidth = height * 9 / 16
+            VStack(spacing: 15) {
+                Button {
+                    session.select(.tape)
+                    open()
+                } label: {
+                    TapeCase(cover: tapeCover, height: height, opening: session.browsing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable()
+                .focusEffectDisabled()
+                .focused($focused, equals: .tape)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow],
+                            phases: [.down, .repeat]) { _ in .handled }
+                .accessibilityLabel(fileName)
+                .accessibilityHint("打开沉浸浏览并播放")
+                .help("打开沉浸浏览并播放（空格）")
+                caption(fileName, selected: focused == .tape)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: tapeWidth)
+                    .help(fileName)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(x: inColumns ? inward(area.width, artworkWidth: tapeWidth) : 0)
+        }
+    }
+
+    private var photoPile: some View {
+        GeometryReader { geometry in
+            let half = geometry.size
+            let width = pileWidth(in: half)
+            VStack(spacing: 15) {
+                VideoWorkPhotoPile(session: session, revision: revision, width: width,
+                                   open: {
+                                       session.select(.photos)
+                                       open()
+                                   })
+                    .focused($focused, equals: .photos)
+                    .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                        let next = session.selectedAlbum + (press.key == .upArrow ? -1 : 1)
+                        if session.albums.indices.contains(next) { session.selectAlbum(next) }
+                        return .handled
+                    }
+                albumSelector(width: width)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(x: -inward(half.width, artworkWidth: width))
         }
     }
 

@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
         Timeline.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(TimelinePointerCanceled), true);
         SetBrowseMode(browseMode);
         InitializeMediaSort();
+        InitializePlaybackSettings();
         DetailsList.ContainerContentChanging += MediaMetadataContainerChanging;
         Filmstrip.ContainerContentChanging += MediaMetadataContainerChanging;
         Gallery.ContainerContentChanging += MediaMetadataContainerChanging;
@@ -85,7 +86,7 @@ public sealed partial class MainWindow : Window
         };
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);
         Root.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(CommitTitleOnOutsideClick), true);
-        playbackClock.Tick += (_, _) => UpdateTime();
+        playbackClock.Tick += (_, _) => UpdateTime(clockTick: true);
         musicClock.Tick += (_, _) => RenderMusic();
         imageSlideClock.Tick += (_, _) => AdvanceImageSlideshow();
         ImageSlideSeconds.ValueChanged += SetCustomImageSlideInterval;
@@ -527,7 +528,7 @@ public sealed partial class MainWindow : Window
                 PrimaryButtonText = "导入",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
-            }.ShowAsync();
+            }.ShowWithShortcutTipsAsync();
 
             if (result == ContentDialogResult.Primary)
             {
@@ -644,7 +645,7 @@ public sealed partial class MainWindow : Window
             IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(initial)
         };
         entry.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(entry.Text);
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? entry.Text.Trim() : null;
+        return await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary ? entry.Text.Trim() : null;
     }
 
     private async void CreateAlbum(object sender, RoutedEventArgs args)
@@ -681,7 +682,7 @@ public sealed partial class MainWindow : Window
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await dialog.ShowWithShortcutTipsAsync() != ContentDialogResult.Primary)
             return;
 
         try
@@ -865,7 +866,7 @@ public sealed partial class MainWindow : Window
         previewTiles = items;
         previewSort.Order = default;
         PreviewSortButton.IsEnabled = items.Count > 1;
-        PreviewSortButton.Visibility = IndexLabel.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
+        IndexLabel.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
         VideoLock.Visibility = work ? Visibility.Collapsed : Visibility.Visible;
         var closeName = work ? "返回作品总览" : "退出预览";
         AutomationProperties.SetName(PreviewCloseAction, closeName);
@@ -901,6 +902,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         previewClosing = true;
+        playbackSettingsMenu.Hide();
         CancelPreviewNeighborLoad();
         comicPageLoad?.Cancel();
         StopNativeVideoVerification();
@@ -941,6 +943,7 @@ public sealed partial class MainWindow : Window
         if (videoWorkSession is null)
             LibraryHost.IsEnabled = true;
         StopVideo();
+        ResetPlaybackSettings(video: false);
         ResetMusicPreview();
         if (!RestoreVideoWorkAfterMediaPreview() && !RestoreSearchAfterPreview(selectedId))
         {
@@ -986,7 +989,7 @@ public sealed partial class MainWindow : Window
         }
         if (musicPreview is null)
             SetPreviewVideoLock(previewVideoLocked);
-        if (tile.Media.IsImage)
+        if (tile.Media.IsImage || tile.Media.IsVideo)
         {
             PreviewTitle.Visibility = Visibility.Collapsed;
             PreviewCopyFeedback.Visibility = Visibility.Visible;
@@ -1004,6 +1007,8 @@ public sealed partial class MainWindow : Window
 
     private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (HandlePlaybackSettingsEscape(args) || playbackSettingsMenu.IsOpen)
+            return;
         RenewImageControls();
         if (BrowsingVideoWork)
         {
@@ -1020,6 +1025,8 @@ public sealed partial class MainWindow : Window
         if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args))
             return;
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (ReferenceEquals(focus, PlaybackSettingsButton))
+            return;
         if (args.Key == VirtualKey.Enter && VideoControls.Visibility == Visibility.Visible)
         {
             if (ReferenceEquals(focus, PreviewCloseAction) || ReferenceEquals(focus, PreviewSortButton))
@@ -1071,6 +1078,7 @@ public sealed partial class MainWindow : Window
         var generation = ++previewGeneration;
         StopVideo();
         var tile = previewTiles[index];
+        ResetPlaybackSettings(tile.Media.IsVideo);
         if (tile.Media.IsAudio)
         {
             ResetPreviewCopyFeedback();
@@ -1157,6 +1165,8 @@ public sealed partial class MainWindow : Window
                 return;
             if (media.IsVideo)
             {
+                nativeVideoOpened = true;
+                RefreshNativeSubtitles();
                 if (canFallback)
                     awaitingNativeVideo = (media, generation);
                 MainImage.Visibility = Visibility.Collapsed;
@@ -1193,7 +1203,9 @@ public sealed partial class MainWindow : Window
             VideoSurface.Visibility = Visibility.Visible;
         }
         videoSource = MediaSource.CreateFromStorageFile(file);
-        mediaPlayer.Source = videoSource;
+        nativeVideoItem = new MediaPlaybackItem(videoSource);
+        nativeVideoItem.TimedMetadataTracksChanged += NativeSubtitleTracksChanged;
+        mediaPlayer.Source = nativeVideoItem;
         mediaPlayer.Play();
         playbackClock.Start();
         if (canFallback)
@@ -1210,6 +1222,13 @@ public sealed partial class MainWindow : Window
         awaitingNativeVideo = null;
         nativePausedByUser = false;
         deferredNativeVideoRecovery = null;
+        nativeVideoOpened = false;
+        nativeRatePending = false;
+        if (nativeVideoItem is { } item)
+        {
+            item.TimedMetadataTracksChanged -= NativeSubtitleTracksChanged;
+            nativeVideoItem = null;
+        }
         StopNativeVideoVerification();
         StopFallbackVideo();
         if (player is not { } active)
@@ -1238,6 +1257,8 @@ public sealed partial class MainWindow : Window
     private void ShowPreviewError(string title, string detail)
     {
         StopVideo();
+        PlaybackSettingsButton.IsEnabled = false;
+        playbackSettingsMenu.Hide();
         ClearComicImages();
         MainImage.Visibility = Visibility.Collapsed;
         PositionPreviewNeighbors();
@@ -1252,7 +1273,7 @@ public sealed partial class MainWindow : Window
             PreviewCanvas.Focus(FocusState.Programmatic);
     }
 
-    private void UpdateTime()
+    private void UpdateTime(bool clockTick = false)
     {
         if (fallbackVideo is { } fallback)
         {
@@ -1264,18 +1285,24 @@ public sealed partial class MainWindow : Window
             var session = active.PlaybackSession;
             var position = session.Position;
             var playing = !nativePausedByUser && session.PlaybackState == MediaPlaybackState.Playing;
+            if (clockTick && playing && nativeVideoOpened && nativeRatePending)
+            {
+                // Wait for playback to resume before changing the native pipeline's rate.
+                nativeRatePending = false;
+                ApplyNativePlaybackRate(active);
+            }
             // Let initial video setup settle before treating an advancing audio-only session as failed.
             if (RecoverIfNativeVideoMissing(session, playing && position >= TimeSpan.FromSeconds(1)))
                 return;
-            UpdateVideoTime(position, session.NaturalDuration, session.CanSeek, playing);
+            UpdateVideoTime(position, session.NaturalDuration, session.CanSeek, playing, session.PlaybackRate);
         }
     }
 
-    private void UpdateVideoTime(TimeSpan position, TimeSpan duration, bool canSeek, bool isPlaying)
+    private void UpdateVideoTime(TimeSpan position, TimeSpan duration, bool canSeek, bool isPlaying, double rate)
     {
         var enabled = canSeek && duration > TimeSpan.Zero;
         SetPreviewSeekEnabled(enabled);
-        if (enabled && videoSeek.Observe(position.TotalSeconds, SeekClock, isPlaying) is double next)
+        if (enabled && videoSeek.Observe(position.TotalSeconds, SeekClock, isPlaying, rate) is double next)
             SubmitVideoSeek(next);
         var seconds = timelineDraft ?? (timelinePointer is null ? videoSeek.Target ?? position.TotalSeconds : Timeline.Value);
         DisplayVideoTime(seconds, duration);
@@ -1327,6 +1354,7 @@ public sealed partial class MainWindow : Window
         previewVideoLocked = locked;
         VideoLock.IsChecked = locked;
         VideoLock.Content = locked ? "已锁定" : "未锁定";
+        UpdateVideoShortcutTips();
 
         UpdatePreviewNavigation();
 
@@ -1350,6 +1378,16 @@ public sealed partial class MainWindow : Window
         };
         var lockHint = VideoControls.Visibility == Visibility.Visible ? "    Enter 锁定" : "";
         PreviewHint.Text = $"{navigation}    Space / Esc 退出{lockHint}";
+    }
+
+    private void UpdateVideoShortcutTips()
+    {
+        var videoKeysActive = BrowsingVideoWork ? workVideoActive : previewVideoLocked;
+        var seekContext = BrowsingVideoWork ? "，进度条未聚焦" : "";
+        var playContext = BrowsingVideoWork ? "，视频画布或进度条" : "";
+        ToolTipService.SetToolTip(VideoBack, videoKeysActive ? $"后退 15 秒（←{seekContext}）" : "后退 15 秒");
+        ToolTipService.SetToolTip(PlayPause, videoKeysActive ? $"播放或暂停（Space{playContext}）" : "播放或暂停");
+        ToolTipService.SetToolTip(VideoForward, videoKeysActive ? $"前进 15 秒（→{seekContext}）" : "前进 15 秒");
     }
 
     private void UpdatePreviewNavigation()

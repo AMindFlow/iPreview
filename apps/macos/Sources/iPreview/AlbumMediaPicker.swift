@@ -258,11 +258,13 @@ struct AlbumMediaPicker: View {
 
             Button("取消") { dismiss() }
                 .keyboardShortcut(.cancelAction)
+                .help("取消（Esc）")
                 .disabled(saving)
             Button(saving ? "正在添加…" : "确认添加", action: confirm)
                 .buttonStyle(.borderedProminent)
                 .tint(.ipreviewAccent)
                 .keyboardShortcut(.defaultAction)
+                .help("确认添加（↩）")
                 .disabled(staged.isEmpty || saving)
         }
         .padding(.horizontal, 16)

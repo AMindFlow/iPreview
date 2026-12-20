@@ -59,6 +59,32 @@ private final class MetadataOutput {
     }
 }
 
+public enum EmbeddedVideoArtwork {
+    public static func firstDecoded<Image>(at url: URL, decode: (Data) -> Image?) -> Image? {
+        let format = url.pathExtension.lowercased()
+        guard ["mp4", "mov", "mkv", "webm"].contains(format),
+              let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let size = try? file.seekToEnd() else { return nil }
+        let input = MetadataInput(file)
+        var ranges = Array(repeating: IPVideoArtworkRange(), count: 8)
+        let count = withExtendedLifetime(input) {
+            ranges.withUnsafeMutableBufferPointer { buffer in
+                ip_video_artwork(format, size, MetadataInput.read, Unmanaged.passUnretained(input).toOpaque(),
+                                 buffer.baseAddress, buffer.count)
+            }
+        }
+        for range in ranges.prefix(count) {
+            guard !Task.isCancelled else { return nil }
+            let length = Int(range.length)
+            guard (try? file.seek(toOffset: range.offset)) != nil,
+                  let bytes = try? file.read(upToCount: length), bytes.count == length else { continue }
+            if let image = decode(bytes) { return image }
+        }
+        return nil
+    }
+}
+
 final class ContainerMetadataTags {
     private let document: OpaquePointer
     let title: String

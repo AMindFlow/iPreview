@@ -251,25 +251,45 @@ public struct PortableLibraryBackup: Sendable {
 
     private func validateVideoWorks() throws {
         let mediaByID = Dictionary(uniqueKeysWithValues: rows(.media).map { ($0[0].number, $0) })
-        let videos = rows(.video_works).map { $0[0].number }
-        let videoIDs = Set(videos)
+        let works = rows(.video_works)
+        let videoIDs = Set(works.map { $0[0].number })
         let images = Dictionary(grouping: rows(.video_work_images), by: { $0[0].number })
-        guard videos.count == videoIDs.count, Set(images.keys).isSubset(of: videoIDs) else {
+        guard works.count == videoIDs.count, Set(images.keys).isSubset(of: videoIDs) else {
             throw LibraryBackupError.invalid("视频作品引用无效。")
         }
-        for id in videos {
+        for work in works {
+            let id = work[0].number
             guard let video = mediaByID[id], video[3].text == "video" else {
                 throw LibraryBackupError.invalid("视频作品缺少有效视频。")
             }
+            let compact = work[1].text == "compact"
+            let root = (video[2].text as NSString).deletingLastPathComponent
             let related = images[id, default: []]
-            let photoSets = Set(related.filter { $0[1].text == "photo" }.map { $0[2].number })
-            guard !photoSets.isEmpty, related.allSatisfy({ image in
+            let photos = related.filter { $0[1].text == "photo" }
+            let photoSets = Set(photos.map { $0[2].number })
+            func isRootImage(_ path: String) -> Bool {
+                compact && (path as NSString).deletingLastPathComponent.utf8.elementsEqual(root.utf8)
+            }
+            let coverOnly = compact && related.count == 1 && related[0][1].text == "sample"
+            guard coverOnly || !photoSets.isEmpty else {
+                throw LibraryBackupError.invalid("视频作品的样张或图册无效。")
+            }
+            guard related.allSatisfy({ image in
                 guard let media = mediaByID[image[4].number], media[3].text == "image", media[1] == video[1] else {
                     return false
                 }
-                return image[1].text == "sample" ||
-                    (media[2].text.contains("/") && photoSets.contains(image[2].number))
+                let path = media[2].text
+                if image[1].text == "sample" { return !coverOnly || isRootImage(path) }
+                return (path.contains("/") || isRootImage(path)) && photoSets.contains(image[2].number)
             }) else { throw LibraryBackupError.invalid("视频作品的样张或图册无效。") }
+
+            let rootPhotos = photos.filter { isRootImage(mediaByID[$0[4].number]![2].text) }
+            if let first = rootPhotos.first {
+                let sameSet = photos.filter { $0[2].number == first[2].number }
+                guard rootPhotos.count > 1, rootPhotos == sameSet else {
+                    throw LibraryBackupError.invalid("同层图片册必须含有至少两张同层图片。")
+                }
+            }
         }
     }
 

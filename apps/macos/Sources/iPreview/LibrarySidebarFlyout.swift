@@ -20,6 +20,7 @@ struct LibrarySidebarFlyout: View {
         var selected = false
         var enabled = true
         var section: String? = nil
+        var shortcut: String? = nil
         let action: () -> Void
     }
 
@@ -124,7 +125,7 @@ struct LibrarySidebarFlyout: View {
         .disabled(!row.enabled)
         .focused($focusedRow, equals: row.id)
         .accessibilityAddTraits(row.selected ? .isSelected : [])
-        .help(row.title)
+        .help(row.shortcut.map { "\(row.title)（\($0)）" } ?? row.title)
         .id(row.id)
     }
 }

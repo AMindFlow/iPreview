@@ -259,4 +259,3 @@ if ($comparison.zipReductionPercent -le 0 -or $comparison.expandedReductionPerce
     throw 'The component build did not reduce both ZIP and expanded size. Inspect comparison.json.'
 }
 $comparison | ConvertTo-Json -Depth 10
-

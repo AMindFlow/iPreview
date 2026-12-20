@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import iPreviewCore
 
+@MainActor
 @Observable
 final class PreviewSession {
     let originalItems: [Media]
@@ -9,6 +10,7 @@ final class PreviewSession {
     var sort = MediaSort()
     let selection: Int64
     let layout: BrowseLayout
+    let video = VideoPlayback()
     var index: Int
     private(set) var closingSelection: Int64?
     var presentedComicSelection: Int64?
@@ -132,7 +134,6 @@ struct MediaPreview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var expanded = false
     @ViewState private var closingThumbnail: PreviewThumbnail?
-    @ViewState private var video = VideoPlayback()
     @ViewState private var videoLocked = false
     @ViewState private var comic = false
     @ViewState private var coverSingle = true
@@ -154,6 +155,7 @@ struct MediaPreview: View {
     ]
 
     private var media: Media { session.media }
+    private var video: VideoPlayback { session.video }
 
     private var comicSpread: PhotoSpread? {
         guard comic, media.kind == .image else { return nil }
@@ -500,15 +502,15 @@ struct MediaPreview: View {
     private var navigation: some View {
         ZStack {
             HStack {
-                navigationButton(toward: .leftArrow, icon: "chevron.left", label: "左侧媒体")
+                navigationButton(toward: .leftArrow, icon: "chevron.left", label: "左侧媒体", shortcut: "←")
                 Spacer()
-                navigationButton(toward: .rightArrow, icon: "chevron.right", label: "右侧媒体")
+                navigationButton(toward: .rightArrow, icon: "chevron.right", label: "右侧媒体", shortcut: "→")
             }
             .padding(.horizontal, 3)
             VStack {
-                navigationButton(toward: .upArrow, icon: "chevron.up", label: "上方媒体")
+                navigationButton(toward: .upArrow, icon: "chevron.up", label: "上方媒体", shortcut: "↑")
                 Spacer()
-                navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体")
+                navigationButton(toward: .downArrow, icon: "chevron.down", label: "下方媒体", shortcut: "↓")
             }
             .padding(.top, 3)
             .padding(.bottom, 57)
@@ -516,7 +518,7 @@ struct MediaPreview: View {
     }
 
     @ViewBuilder
-    private func navigationButton(toward key: KeyEquivalent, icon: String, label: String) -> some View {
+    private func navigationButton(toward key: KeyEquivalent, icon: String, label: String, shortcut: String) -> some View {
         if let destination = neighbor(toward: key) {
             Button {
                 move(to: destination)
@@ -529,7 +531,7 @@ struct MediaPreview: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
-            .help(label)
+            .help("\(label)（\(shortcut)）")
         }
     }
 
@@ -602,6 +604,7 @@ struct MediaPreview: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(video.isPlaying ? "暂停视频" : "播放视频")
+            .help("\(video.isPlaying ? "暂停视频" : "播放视频")\(videoLocked ? "（空格）" : "")")
 
             skipButton(seconds: 15, icon: "goforward.15", label: "前进 15 秒")
 
@@ -638,7 +641,7 @@ struct MediaPreview: View {
         .buttonStyle(.plain)
         .disabled(video.duration <= 0)
         .accessibilityLabel(label)
-        .help(label)
+        .help(videoLocked ? "\(label)（\(seconds < 0 ? "←" : "→")）" : label)
     }
 }
 
@@ -757,7 +760,11 @@ private struct PreviewTitleBar: View {
                 .padding(.leading, 12)
             }
             .overlay(alignment: .trailing) {
-                if session.media.kind != .audio {
+                if session.media.kind == .video {
+                    VideoPlaybackSettings(video: session.video)
+                        .disabled(session.closingSelection != nil)
+                        .padding(.trailing, 12)
+                } else if session.media.kind == .image {
                     MediaSortMenu(sort: $session.sort)
                         .disabled(session.items.count < 2 || session.closingSelection != nil)
                         .padding(.trailing, 12)
@@ -776,7 +783,7 @@ private struct PreviewTitleBar: View {
         let media = session.media
         let clipboard = NSPasteboard.general
         clipboard.clearContents()
-        if clipboard.setString(media.name, forType: .string), media.kind == .image {
+        if clipboard.setString(media.name, forType: .string), media.kind == .image || media.kind == .video {
             feedback = CopyFeedback(mediaID: media.id)
         }
     }

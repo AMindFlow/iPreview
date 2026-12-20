@@ -192,7 +192,7 @@ public sealed partial class MainWindow
         };
         try
         {
-            var result = await dialog.ShowAsync();
+            var result = await dialog.ShowWithShortcutTipsAsync();
             if (showingHistory)
                 return MediaMetadataAction.History;
             return result == ContentDialogResult.Secondary ? MediaMetadataAction.Edit : MediaMetadataAction.Close;
@@ -273,7 +273,7 @@ public sealed partial class MainWindow
                 deferral.Complete();
             }
         };
-        await dialog.ShowAsync();
+        await dialog.ShowWithShortcutTipsAsync();
     }
 
     private static async Task<bool> PopulateMediaMetadataAsync(Media item, TextBlock values, CancellationToken token)
