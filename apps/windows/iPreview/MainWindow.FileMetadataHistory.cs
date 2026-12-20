@@ -69,7 +69,7 @@ public sealed partial class MainWindow
                 }
             }
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary &&
+        if (await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary &&
             list.SelectedItem is ListViewItem { Tag: FileMetadataVersion version })
             await ShowFileMetadataRollbackAsync(item, version);
     }
@@ -142,7 +142,7 @@ public sealed partial class MainWindow
                 deferral.Complete();
             }
         };
-        await dialog.ShowAsync();
+        await dialog.ShowWithShortcutTipsAsync();
     }
 
     private static TextBlock HistoryText(string text, bool selectable = true) =>

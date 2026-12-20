@@ -82,7 +82,7 @@ public sealed partial class MainWindow
         Root.SizeChanged += resize;
         try
         {
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            if (await dialog.ShowWithShortcutTipsAsync() == ContentDialogResult.Primary)
                 Reload(selected);
         }
         finally

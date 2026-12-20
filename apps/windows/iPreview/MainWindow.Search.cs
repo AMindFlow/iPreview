@@ -123,7 +123,7 @@ public sealed partial class MainWindow
         SearchInput.PlaceholderText = label;
         AutomationProperties.SetName(SearchInput, label);
         SearchDomain.Content = allSources ? "Ctrl+0 全局" : "Ctrl+0 当前范围";
-        ToolTipService.SetToolTip(SearchDomain, allSources ? "切换到当前范围" : "切换到全局");
+        ToolTipService.SetToolTip(SearchDomain, allSources ? "切换到当前范围（Ctrl+0）" : "切换到全局（Ctrl+0）");
         return RefreshSearch();
     }
 
@@ -206,15 +206,24 @@ public sealed partial class MainWindow
     private void UpdateSearchExactIndicator()
     {
         SearchExactBadge.Visibility = searchExact ? Visibility.Visible : Visibility.Collapsed;
-        SearchExactHint.Visibility = searchExact ? Visibility.Collapsed : Visibility.Visible;
         UpdateSearchKeyHelp();
     }
 
     private void UpdateSearchKeyHelp()
     {
-        SearchKeyHelp.Text = suggestingTags ? "↑ / ↓ 选择    Enter 应用标签" : searchExact
-            ? "↑ / ↓ 选择    Enter 前往    Space 预览    Esc 取消精确匹配"
-            : "↑ / ↓ 选择    Enter 前往    Space 预览    Esc 关闭    # 筛选标签";
+        if (SearchTagsFlyout.IsOpen)
+        {
+            SearchKeyHelp.Text = "Esc 收起已选标签";
+            return;
+        }
+        if (suggestingTags)
+        {
+            SearchKeyHelp.Text = "↑ / ↓ 选标签 · Enter 应用 · Esc 退出标签联想";
+            return;
+        }
+
+        var exit = searchExact ? "Esc 退出精确匹配" : "Esc 关闭";
+        SearchKeyHelp.Text = $"↑ / ↓ 选结果 · Enter 前往 · 结果区 Space 预览所选文件 · {exit}";
     }
 
     private async Task RefreshSearch()
@@ -290,6 +299,7 @@ public sealed partial class MainWindow
             : new CollectionViewSource { Source = groups, IsSourceGrouped = true }.View;
         SearchResults.SelectedItem = searchHits.FirstOrDefault();
         SearchResults.Visibility = searchHits.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateSearchMatchesHeight();
     }
 
     private void SetTagSuggestions(List<SourceAlbumTag>? suggestions)
@@ -300,6 +310,14 @@ public sealed partial class MainWindow
         SearchTagSuggestions.ItemsSource = searchTagSuggestions;
         SearchTagSuggestions.SelectedIndex = -1;
         SearchTagSuggestions.Visibility = searchTagSuggestions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateSearchMatchesHeight();
+    }
+
+    private void UpdateSearchMatchesHeight()
+    {
+        SearchMatchesRow.Height = searchHits.Count > 0 || searchTagSuggestions.Count > 0
+            ? new GridLength(2, GridUnitType.Star)
+            : GridLength.Auto;
     }
 
     private async void ChooseTagSuggestion(object sender, ItemClickEventArgs args)
@@ -366,6 +384,7 @@ public sealed partial class MainWindow
 
     private void SearchTagsOpened(object sender, object args)
     {
+        UpdateSearchKeyHelp();
         var continuing = SearchTagArtwork.Opacity == 0;
         SearchTagArtwork.Opacity = 0;
         if (continuing)
@@ -418,6 +437,7 @@ public sealed partial class MainWindow
         {
             if (!SearchTagOptions.IsOpen)
                 SearchTagArtwork.Opacity = 1;
+            UpdateSearchKeyHelp();
         });
     }
 

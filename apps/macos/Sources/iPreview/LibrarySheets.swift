@@ -38,6 +38,7 @@ struct ImportSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .help("取消（Esc）")
                     .keyboardShortcut(.cancelAction)
                 Button("导入") {
                     if let candidate = inspection.candidates.first(where: { $0.layout == layout }) {
@@ -45,6 +46,7 @@ struct ImportSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
+                .help("导入（↩）")
                 .disabled(layout == nil)
             }
         }
@@ -111,7 +113,9 @@ struct SourceMaintenanceSheet: View {
             }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .help("取消（Esc）")
                 Button(action, action: confirm)
             }
         }
@@ -138,12 +142,14 @@ struct NewAlbumSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .help("取消（Esc）")
                     .keyboardShortcut(.cancelAction)
                 Button("创建") {
                     confirm(name)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
+                .help("创建（↩）")
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -242,9 +248,11 @@ struct SourceNameSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .help("取消（Esc）")
                     .disabled(isSaving)
                 Button("重命名", action: submit)
                     .keyboardShortcut(.defaultAction)
+                    .help("重命名（↩）")
                     .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

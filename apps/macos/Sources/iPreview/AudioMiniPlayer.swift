@@ -114,6 +114,7 @@ private struct AudioMiniControls: View {
 struct AudioTransportButton: View {
     let label: String
     let icon: String
+    var shortcut: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -125,6 +126,6 @@ struct AudioTransportButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .help(label)
+        .help(shortcut.map { "\(label)（\($0)）" } ?? label)
     }
 }

@@ -126,7 +126,7 @@ public sealed partial class MainWindow
         SetBusy(true);
         try
         {
-            var result = await dialog.ShowAsync();
+            var result = await dialog.ShowWithShortcutTipsAsync();
             if (result == ContentDialogResult.Primary && renamedPath is not null && renamedPath != path)
             {
                 if (isDirectory)

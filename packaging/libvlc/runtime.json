@@ -27,6 +27,8 @@
   "plugins": [
     "access/filesystem",
     "audio_filter/audio_format",
+    "audio_filter/scaletempo",
+    "audio_filter/simple_channel_mixer",
     "audio_filter/trivial_channel_mixer",
     "audio_filter/ugly_resampler",
     "audio_mixer/float_mixer",
@@ -34,6 +36,7 @@
     "codec/avcodec",
     "codec/mpg123",
     "codec/opus",
+    "codec/subsdec",
     "demux/avi",
     "demux/mkv",
     "packetizer/packetizer_copy",
@@ -42,9 +45,11 @@
     "packetizer/packetizer_mpeg4video",
     "packetizer/packetizer_mpegaudio",
     "stream_filter/cache_read",
+    "text_renderer/freetype",
     "text_renderer/tdummy",
     "video_chroma/swscale",
     "video_chroma/yuvp",
+    "video_filter/blend",
     "video_output/vmem"
   ]
 }

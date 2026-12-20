@@ -14,7 +14,7 @@ internal sealed class VideoSeek
         return active is null ? Start(seconds, now) : null;
     }
 
-    internal double? Observe(double seconds, double now, bool playing)
+    internal double? Observe(double seconds, double now, bool playing, double rate = 1)
     {
         if (active is not { } request)
             return null;
@@ -22,7 +22,7 @@ internal sealed class VideoSeek
         var age = now - request.Started;
         var delta = seconds - request.Seconds;
         const double seekTolerance = 0.08;
-        var ahead = playing ? Math.Min(age, 0.65) + seekTolerance : seekTolerance;
+        var ahead = playing ? Math.Min(age, 0.65) * rate + seekTolerance : seekTolerance;
         // A seek that an engine cannot complete must eventually return to its actual position.
         if ((delta < -seekTolerance || delta > ahead) && age < 1.5)
             return null;

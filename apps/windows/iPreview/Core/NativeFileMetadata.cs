@@ -38,6 +38,44 @@ internal sealed unsafe class NativeFileMetadata : IDisposable
         finally { context.Free(); }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly struct VideoArtworkRange(ulong offset, ulong length)
+    {
+        internal readonly ulong Offset = offset;
+        internal readonly ulong Length = length;
+    }
+
+    internal static IReadOnlyList<VideoArtworkRange> FindVideoArtwork(FileStream file, string format)
+    {
+        const int capacity = 8;
+        const ulong maxArtworkBytes = 16 * 1024 * 1024;
+        var fileSize = checked((ulong)file.Length);
+        var context = GCHandle.Alloc(file);
+        try
+        {
+            VideoArtworkRange* ranges = stackalloc VideoArtworkRange[capacity];
+            var count = ip_video_artwork(format, fileSize, ReadCallback, GCHandle.ToIntPtr(context),
+                ranges, (nuint)capacity);
+            if (count > (nuint)capacity)
+                return [];
+
+            var candidates = new List<VideoArtworkRange>((int)count);
+            for (var index = 0; index < (int)count; index++)
+            {
+                var range = ranges[index];
+                if (range.Length > 0 && range.Length <= maxArtworkBytes &&
+                    range.Offset <= fileSize && range.Length <= fileSize - range.Offset)
+                    candidates.Add(range);
+            }
+            return candidates;
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new IOException("无法载入媒体元信息组件。", error);
+        }
+        finally { context.Free(); }
+    }
+
     internal void Write(FileStream source, FileStream output, string title, string artist)
     {
         if (title.Contains('\0') || artist.Contains('\0'))
@@ -142,6 +180,11 @@ internal sealed unsafe class NativeFileMetadata : IDisposable
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static extern int ip_metadata_open([MarshalAs(UnmanagedType.LPUTF8Str)] string format,
         ulong size, ReadBytes read, IntPtr context, out Document metadata);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern nuint ip_video_artwork([MarshalAs(UnmanagedType.LPUTF8Str)] string format,
+        ulong size, ReadBytes read, IntPtr context, VideoArtworkRange* ranges, nuint capacity);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]

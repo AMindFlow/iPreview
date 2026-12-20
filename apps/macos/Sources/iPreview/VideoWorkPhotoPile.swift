@@ -12,18 +12,23 @@ struct VideoWorkPhotoPile: View {
     @ViewState private var drag: CGFloat = 0
     @ViewState private var release: CGFloat = 0
     @ViewState private var outgoing: Media?
+    @ViewState private var showsCover = true
 
     private let angles = [0.0, -3.2, 2.6, -4.8, 3.8]
     private let xOffsets: [CGFloat] = [0, -6, 7, -9, 8]
     private let yOffsets: [CGFloat] = [0, 4, 7, 11, 14]
 
+    private var visibleCover: Media? { showsCover ? session.album.cover : nil }
+    private var canFlip: Bool { visibleCover != nil || session.album.photos.count > 1 }
+
     var body: some View {
         let photos = session.album.photos
         let start = session.photoPosition
         let direction = drag > 0 ? -1 : 1
-        let cards = (0..<min(photos.count, angles.count)).map { depth in
+        let photoCards = (0..<min(photos.count, angles.count)).map { depth in
             photos[(start + depth * direction + photos.count) % photos.count]
         }
+        let cards = Array(((visibleCover.map { [$0] } ?? []) + photoCards).prefix(angles.count))
         Button(action: open) {
             ZStack {
                 ForEach(Array(cards.enumerated()), id: \.element.id) { depth, photo in
@@ -45,12 +50,15 @@ struct VideoWorkPhotoPile: View {
         .focusable()
         .focusEffectDisabled()
         .background {
-            if !session.browsing && photos.count > 1 {
+            if !session.browsing && canFlip {
                 HorizontalTrackpadWheel(onMove: move, onEnd: finish)
                     .allowsHitTesting(false)
             }
         }
-        .onChange(of: session.selectedAlbum) { _, _ in reset() }
+        .onChange(of: session.selectedAlbum) { _, _ in
+            showsCover = true
+            reset()
+        }
         .onChange(of: session.browsing) { _, browsing in
             if browsing { reset() }
         }
@@ -63,8 +71,10 @@ struct VideoWorkPhotoPile: View {
             return .handled
         }
         .accessibilityLabel(session.album.title)
-        .accessibilityValue("\(start + 1) / \(photos.count)，\(session.currentPhoto.name)")
+        .accessibilityValue(visibleCover.map { "封面 \($0.name)，\(photos.count) 张照片" }
+                             ?? "\(start + 1) / \(photos.count)，\(session.currentPhoto.name)")
         .accessibilityHint("左右方向键翻图，按空格进入沉浸浏览")
+        .help("打开沉浸浏览（空格），翻图（← / →）")
         .accessibilityIdentifier("video-work-photo-pile")
     }
 
@@ -96,22 +106,28 @@ struct VideoWorkPhotoPile: View {
     }
 
     private func flip(_ direction: Int) {
-        guard session.album.photos.count > 1, outgoing == nil else { return }
+        guard canFlip, outgoing == nil else { return }
         if reduceMotion {
             drag = 0
-            session.stepPhoto(direction)
+            advance(direction)
             return
         }
-        let photo = session.currentPhoto
+        let photo = visibleCover ?? session.currentPhoto
         outgoing = photo
         release = drag
         withAnimation(.easeOut(duration: 0.22), completionCriteria: .logicallyComplete) {
-            session.stepPhoto(direction)
+            advance(direction)
             release = -CGFloat(direction) * width * 0.92
             drag = 0
         } completion: {
             if outgoing?.id == photo.id { reset() }
         }
+    }
+
+    private func advance(_ direction: Int) {
+        let wasShowingCover = visibleCover != nil
+        showsCover = false
+        if !wasShowingCover || direction < 0 { session.stepPhoto(direction) }
     }
 
     private func reset() {

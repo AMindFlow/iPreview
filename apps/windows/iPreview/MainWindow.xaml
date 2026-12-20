@@ -276,7 +276,7 @@
                                     AutomationProperties.Name="媒体源" ToolTipService.ToolTip="媒体源">
                                 <FontIcon Glyph="&#xE8B7;" FontSize="20" />
                                 <FlyoutBase.AttachedFlyout>
-                                    <MenuFlyout x:Name="SidebarRailSourcesMenu" Opening="PopulateSidebarRailSources"
+                                    <Flyout x:Name="SidebarRailSourcesMenu" Opening="PopulateSidebarRailSources"
                                                 Placement="RightEdgeAlignedTop" />
                                 </FlyoutBase.AttachedFlyout>
                             </Button>
@@ -290,7 +290,7 @@
                                     AutomationProperties.Name="合集" ToolTipService.ToolTip="合集">
                                 <FontIcon Glyph="&#xE7B8;" FontSize="20" />
                                 <FlyoutBase.AttachedFlyout>
-                                    <MenuFlyout x:Name="SidebarRailAlbumsMenu" Opening="PopulateSidebarRailAlbums"
+                                    <Flyout x:Name="SidebarRailAlbumsMenu" Opening="PopulateSidebarRailAlbums"
                                                 Placement="RightEdgeAlignedTop" />
                                 </FlyoutBase.AttachedFlyout>
                             </Button>
@@ -424,7 +424,7 @@
                         </Grid.ColumnDefinitions>
                         <Button x:Name="BackToSourceFolder" Click="GoBackToSourceFolder" Visibility="Collapsed"
                                 Style="{StaticResource LibraryIconButton}" Margin="0,0,6,0"
-                                AutomationProperties.Name="返回上一层" ToolTipService.ToolTip="返回上一层">
+                                AutomationProperties.Name="返回上一层" ToolTipService.ToolTip="返回上一层（Esc）">
                             <FontIcon Glyph="&#xE76B;" FontSize="14" />
                         </Button>
                         <Button x:Name="SourceAlbumCoverButton" Grid.Column="1" Padding="0" BorderThickness="0"
@@ -582,7 +582,7 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
                                        AutomationProperties.LiveSetting="Polite" />
                             <Button Click="CancelAlbumSelection" Style="{StaticResource LibrarySubtleButton}" Content="取消"
-                                    MinHeight="26" FontSize="12" Padding="5,0" />
+                                    ToolTipService.ToolTip="取消（Esc）" MinHeight="26" FontSize="12" Padding="5,0" />
                             <Button x:Name="RemoveAlbumSelectionButton" Click="RemoveFromAlbum" Content="移除引用"
                                     CornerRadius="7" MinHeight="26" FontSize="12" Padding="9,1" IsEnabled="False" />
                         </StackPanel>
@@ -876,7 +876,7 @@
                               ItemContainerStyle="{StaticResource LibraryCardStyle}" AutomationProperties.Name="创作者与专辑">
                         <GridView.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="230" ItemHeight="200" />
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="230" ItemHeight="200" />
                             </ItemsPanelTemplate>
                         </GridView.ItemsPanel>
                         <GridView.ItemTemplate>
@@ -967,7 +967,14 @@
             <Border MaxWidth="585" Margin="22" VerticalAlignment="Center" CornerRadius="24" BorderThickness="1"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
-                <StackPanel Spacing="8" Padding="17,13,17,12">
+                <Grid RowSpacing="8" Padding="17,13,17,12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition x:Name="SearchMatchesRow" Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
                     <Grid ColumnSpacing="9" MinHeight="40">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="24" />
@@ -1072,11 +1079,11 @@
                             <FontIcon Glyph="&#xE8BB;" FontSize="13" />
                         </Button>
                     </Grid>
-                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <TextBlock x:Name="SearchStatus" Visibility="Collapsed" Margin="3,3,0,3"
+                    <Border Grid.Row="1" Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <TextBlock x:Name="SearchStatus" Grid.Row="2" Visibility="Collapsed" Margin="3,3,0,3"
                                TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                AutomationProperties.LiveSetting="Polite" />
-                    <ListView x:Name="SearchTagSuggestions" Visibility="Collapsed" MaxHeight="205" SelectionMode="Single"
+                    <ListView x:Name="SearchTagSuggestions" Grid.Row="2" Visibility="Collapsed" MaxHeight="205" SelectionMode="Single"
                               IsItemClickEnabled="True" ItemClick="ChooseTagSuggestion" AutomationProperties.Name="标签联想">
                         <ListView.ItemTemplate>
                             <DataTemplate>
@@ -1087,7 +1094,7 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <ListView x:Name="SearchResults" Visibility="Collapsed" MaxHeight="299" SelectionMode="Single"
+                    <ListView x:Name="SearchResults" Grid.Row="2" Visibility="Collapsed" MaxHeight="299" SelectionMode="Single"
                               SingleSelectionFollowsFocus="True" AutomationProperties.Name="搜索结果">
                         <ListView.GroupStyle>
                             <GroupStyle>
@@ -1122,44 +1129,74 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <StackPanel Spacing="6">
-                        <Grid ColumnSpacing="6">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Row="3" Spacing="6">
+                        <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="116" MaximumRowsOrColumns="3">
                             <ToggleButton x:Name="SearchFiles" Content="Ctrl+1 文件" Click="ResultKindClicked"
-                                          CornerRadius="12" MinHeight="28" Padding="8,3"
-                                          AutomationProperties.Name="仅搜索文件">
+                                          CornerRadius="12" MinHeight="28" Padding="8,3" Margin="0,0,6,3"
+                                          AutomationProperties.Name="仅搜索文件" ToolTipService.ToolTip="切换文件筛选（Ctrl+1）">
                                 <ToggleButton.KeyboardAccelerators>
                                     <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="ResultKindShortcut" />
                                 </ToggleButton.KeyboardAccelerators>
                             </ToggleButton>
-                            <ToggleButton x:Name="SearchDirectories" Grid.Column="1" Content="Ctrl+2 目录"
-                                          CornerRadius="12" MinHeight="28" Padding="8,3"
-                                          Click="ResultKindClicked" AutomationProperties.Name="仅搜索目录">
+                            <ToggleButton x:Name="SearchDirectories" Content="Ctrl+2 目录"
+                                          CornerRadius="12" MinHeight="28" Padding="8,3" Margin="0,0,6,3"
+                                          Click="ResultKindClicked" AutomationProperties.Name="仅搜索目录" ToolTipService.ToolTip="切换目录筛选（Ctrl+2）">
                                 <ToggleButton.KeyboardAccelerators>
                                     <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="ResultKindShortcut" />
                                 </ToggleButton.KeyboardAccelerators>
                             </ToggleButton>
-                            <Button x:Name="SearchDomain" Grid.Column="2" Content="Ctrl+0 全局"
-                                    CornerRadius="12" MinHeight="28" Padding="8,3" Click="SwitchSearchDomainClick"
+                            <Button x:Name="SearchDomain" Content="Ctrl+0 全局"
+                                    CornerRadius="12" MinHeight="28" Padding="8,3" Margin="0,0,6,3" Click="SwitchSearchDomainClick"
                                     AutomationProperties.Name="切换搜索范围">
                                 <Button.KeyboardAccelerators>
                                     <KeyboardAccelerator Key="Number0" Modifiers="Control" Invoked="SwitchSearchDomainShortcut" />
                                 </Button.KeyboardAccelerators>
                             </Button>
-                            <TextBlock x:Name="SearchExactHint" Grid.Column="3" Text="输入 # 搜索标签 · @ 后按空格精确匹配"
-                                       FontSize="12" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Grid>
+                        </VariableSizedWrapGrid>
+                        <TextBlock Text="输入 # 搜索标签 · @ 后按空格精确匹配"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
+                                   TextWrapping="Wrap" Margin="2,0,0,0" />
                         <TextBlock x:Name="SearchKeyHelp"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"
                                    TextWrapping="Wrap" Margin="2,0,0,0" />
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        <TextBlock Text="全部快捷键" FontSize="12" FontWeight="SemiBold" Margin="2,0,0,0"
+                                   AutomationProperties.HeadingLevel="Level2" />
                     </StackPanel>
-                </StackPanel>
+                    <ScrollViewer Grid.Row="4" MaxHeight="114" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" IsTabStop="True"
+                                      AutomationProperties.Name="iPreview 全部快捷键" Margin="2,0,0,0">
+                            <StackPanel Spacing="6" Padding="0,0,12,0">
+                                <StackPanel.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="FontSize" Value="12" />
+                                        <Setter Property="TextWrapping" Value="Wrap" />
+                                        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </Style>
+                                </StackPanel.Resources>
+                                <TextBlock><Run FontWeight="SemiBold" Text="媒体库、侧栏与合集" /><LineBreak />
+                                    <Run Text="Ctrl+1 列表 · Ctrl+2 画廊 · Ctrl+3 图标 · 方向键选择 · Space 打开目录、作品或媒体" /><LineBreak />
+                                    <Run Text="Enter 重命名 · Esc 返回上一级 · 简洁侧栏 → 展开专辑 · 合集 Delete 移除引用，调整时 Space 勾选、Esc 取消" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="搜索" /><LineBreak />
+                                    <Run Text="Ctrl+F 当前范围 · Ctrl+Shift+F 全局 · Ctrl+0 切换范围 · Ctrl+1 仅文件 · Ctrl+2 仅目录，再按恢复全部" /><LineBreak />
+                                    <Run Text="↑ / ↓ 选择结果或标签 · Enter 前往或应用标签 · 结果区 Space 预览文件 · Esc 逐步关闭" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="独立预览" /><LineBreak />
+                                    <Run Text="Esc 退出 · 未锁定时画布 Space 退出，方向键按布局切换媒体 · 漫画 ← / → 翻页 · Ctrl+P 图片或漫画自动播放／暂停" /><LineBreak />
+                                    <Run Text="Enter 锁定或解锁视频、音频 · 锁定后 Space 播放／暂停，← / → 跳转 15 秒，音频 ↑ / ↓ 切曲 · 未锁定视频时间轴 ← / → 微调" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="视频作品沉浸模式" /><LineBreak />
+                                    <Run Text="总览 Space 或 Enter 进入播放 · 有图册时 Tab / Shift+Tab 切换视频和照片 · Esc 逐层返回" /><LineBreak />
+                                    <Run Text="总览照片堆 ← / → 翻图，↓ 聚焦图片组 · 照片侧 ← / → 翻图，↑ 聚焦图片组，↓ 聚焦排序" /><LineBreak />
+                                    <Run Text="视频侧 Space 播放／暂停，画布 ← / → 跳转 15 秒、↓ 聚焦时间轴、↑ 聚焦播放设置 · 时间轴 ← / → 微调、↑ 回画布 · 设置按钮 ↓ 回画布" />
+                                </TextBlock>
+                                <TextBlock><Run FontWeight="SemiBold" Text="编辑、对话框与工作区" /><LineBreak />
+                                    <Run Text="Enter 提交名称、添加标签、打开所选最近工作区或执行默认动作 · 标签 ↑ / ↓ 选建议，Esc 完成" /><LineBreak />
+                                    <Run Text="Esc 取消编辑、关闭对话框或取消可中断的迁移 · Tab / Shift+Tab 移动控件焦点" />
+                                </TextBlock>
+                            </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Border>
         </Grid>
 
@@ -1191,7 +1228,8 @@
                 <Button x:Name="VideoWorkTape" Click="VideoWorkTapeClicked" Padding="0"
                         Style="{StaticResource LibrarySubtleButton}" CornerRadius="10"
                         HorizontalAlignment="Center" VerticalAlignment="Center"
-                        AutomationProperties.HelpText="打开沉浸浏览并播放">
+                        AutomationProperties.HelpText="打开沉浸浏览并播放"
+                        ToolTipService.ToolTip="打开沉浸浏览并播放（Space / Enter）">
                     <Button.RenderTransform>
                         <TranslateTransform x:Name="VideoWorkTapeInward" />
                     </Button.RenderTransform>
@@ -1469,7 +1507,8 @@
                                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.AccessibilityView="Raw" />
                     </Grid>
                 </Button>
-                <Grid Grid.Column="1" RowSpacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Grid x:Name="VideoWorkPhotoOverview" Grid.Column="1" RowSpacing="8"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Grid.RenderTransform>
                         <TranslateTransform x:Name="VideoWorkPileInward" />
                     </Grid.RenderTransform>
@@ -1482,7 +1521,8 @@
                             Padding="0" CornerRadius="10" HorizontalAlignment="Center"
                             Click="VideoWorkPileClicked" PointerWheelChanged="VideoWorkPileWheelChanged"
                             PointerExited="VideoWorkPilePointerExited" AutomationProperties.Name="作品照片"
-                            AutomationProperties.HelpText="使用左右方向键翻动照片，按空格打开">
+                            AutomationProperties.HelpText="使用左右方向键翻动照片，按空格打开"
+                            ToolTipService.ToolTip="打开沉浸浏览（Space / Enter），翻图（← / →）">
                         <Viewbox x:Name="VideoWorkPileArtwork" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw">
                             <Grid x:Name="VideoWorkPrints" Width="224" Height="252" IsHitTestVisible="False" />
                         </Viewbox>
@@ -1533,6 +1573,11 @@
                     </Button>
                     <Button x:Name="PreviewSortButton" Style="{StaticResource PreviewFlatButton}" HorizontalAlignment="Right"
                             AutomationProperties.Name="文件排序" ToolTipService.ToolTip="文件排序" />
+                    <Button x:Name="PlaybackSettingsButton" Style="{StaticResource PreviewFlatButton}"
+                            Visibility="Collapsed" HorizontalAlignment="Right" GotFocus="PlaybackSettingsFocused"
+                            AutomationProperties.Name="播放设置" ToolTipService.ToolTip="播放设置">
+                        <FontIcon Glyph="&#xE713;" FontSize="15" />
+                    </Button>
                     <Grid x:Name="PreviewFilename" HorizontalAlignment="Center" VerticalAlignment="Center"
                           DoubleTapped="CopyPreviewFilename" ToolTipService.ToolTip="双击复制文件名">
                         <TextBlock x:Name="PreviewTitle" TextTrimming="CharacterEllipsis" TextAlignment="Center"
@@ -1723,19 +1768,23 @@
                                     </Grid>
                                 </Border>
                                 <Button x:Name="PreviewUp" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                        Click="MovePreviewUp" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向上切换媒体">
+                                        Click="MovePreviewUp" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向上切换媒体"
+                                        ToolTipService.ToolTip="向上切换媒体（↑）">
                                     <FontIcon Glyph="&#xE70E;" FontSize="18" />
                                 </Button>
                                 <Button x:Name="PreviewLeft" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                        Click="MovePreviewLeft" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向左切换媒体">
+                                        Click="MovePreviewLeft" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向左切换媒体"
+                                        ToolTipService.ToolTip="向左切换媒体（←）">
                                     <FontIcon Glyph="&#xE76B;" FontSize="18" />
                                 </Button>
                                 <Button x:Name="PreviewRight" Grid.Row="1" Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                        Click="MovePreviewRight" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向右切换媒体">
+                                        Click="MovePreviewRight" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向右切换媒体"
+                                        ToolTipService.ToolTip="向右切换媒体（→）">
                                     <FontIcon Glyph="&#xE76C;" FontSize="18" />
                                 </Button>
                                 <Button x:Name="PreviewDown" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                        Click="MovePreviewDown" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向下切换媒体">
+                                        Click="MovePreviewDown" Style="{StaticResource PreviewFlatButton}" AutomationProperties.Name="向下切换媒体"
+                                        ToolTipService.ToolTip="向下切换媒体（↓）">
                                     <FontIcon Glyph="&#xE70D;" FontSize="18" />
                                 </Button>
                             </Grid>
@@ -1753,7 +1802,8 @@
                                         <TextBlock x:Name="ComicCoverLabel" Text="首页单页" />
                                     </StackPanel>
                                 </ToggleButton>
-                                <Button x:Name="ImageSlideToggle" Content="开始自动播放" Click="ToggleImageSlideshow" />
+                                <Button x:Name="ImageSlideToggle" Content="开始自动播放" Click="ToggleImageSlideshow"
+                                        ToolTipService.ToolTip="开始自动播放（Ctrl+P）" />
                                 <Button x:Name="ImageSlideStop" Content="停止" Visibility="Collapsed" Click="StopImageSlideshow"
                                         AutomationProperties.Name="停止自动播放" />
                                 <Button x:Name="ImageSlideInterval" Content="2 秒" AutomationProperties.Name="播放间隔">

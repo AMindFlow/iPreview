@@ -108,6 +108,7 @@ private struct AlbumRatingOptions: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("评分选项")
+        .help("打开评分选项（↩）")
         .accessibilityValue(ratingTitle)
         .onHover { anchorHovered = $0 }
         .onKeyPress(.return) {
@@ -193,6 +194,7 @@ private struct AlbumRatingOptions: View {
             else if hoveredChoice == choice { hoveredChoice = nil }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("\(title)（↩）")
         .onKeyPress(.return) {
             guard choice != .clear || canClear else { return .ignored }
             apply()

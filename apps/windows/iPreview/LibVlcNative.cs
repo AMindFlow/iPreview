@@ -26,6 +26,14 @@ internal static class LibVlcNative
 
     internal enum State { NothingSpecial, Opening, Buffering, Playing, Paused, Stopped, Ended, Error }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct TrackDescription
+    {
+        public int Id;
+        public nint Name;
+        public nint Next;
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate uint SetupVideo(ref nint opaque, nint chroma, ref uint width, ref uint height,
         nint pitches, nint lines);
@@ -81,6 +89,9 @@ internal static class LibVlcNative
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_media_player_set_time")]
     internal static extern void SetTime(nint player, long milliseconds);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_media_player_set_rate")]
+    internal static extern int SetRate(nint player, float rate);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_media_player_is_seekable")]
     internal static extern int IsSeekable(nint player);
 
@@ -90,6 +101,21 @@ internal static class LibVlcNative
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_video_set_format_callbacks")]
     internal static extern void SetVideoFormat(nint player, SetupVideo setup, CleanupVideo cleanup);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_video_get_spu_count")]
+    internal static extern int GetSubtitleCount(nint player);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_video_get_spu_description")]
+    internal static extern nint GetSubtitleDescriptions(nint player);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_track_description_list_release")]
+    internal static extern void ReleaseSubtitleDescriptions(nint tracks);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_video_get_spu")]
+    internal static extern int GetSubtitle(nint player);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_video_set_spu")]
+    internal static extern int SetSubtitle(nint player, int track);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "libvlc_errmsg")]
     private static extern nint ErrorMessage();

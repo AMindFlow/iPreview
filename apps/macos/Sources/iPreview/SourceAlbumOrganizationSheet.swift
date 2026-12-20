@@ -93,6 +93,7 @@ struct SourceAlbumOrganizationSheet: View {
     private var doneButton: some View {
         Button("完成") { dismiss() }
             .keyboardShortcut(.cancelAction)
+            .help("完成（Esc）")
             .disabled(working)
     }
 
@@ -120,6 +121,7 @@ struct SourceAlbumOrganizationSheet: View {
                         return .handled
                     }
                 Button("添加") { addTag(key) }
+                    .help("添加（↩，标签输入框）")
                     .disabled(working || query.isEmpty)
                 doneButton
             }

@@ -29,16 +29,23 @@ enum VideoWorkIndex {
         }
         let byVideo = Dictionary(grouping: images, by: \.videoID)
         return works.map { work in
+            let video = mediaByID[work.id]!
+            let root = IndexedVideoWork.albumPath(for: video.relativePath, structure: work.structure)
             let entries = byVideo[work.id, default: []]
             let samples = entries.filter { $0.role == .sample }.map(\.media)
             let books = Dictionary(grouping: entries.filter { $0.role != .sample }, by: \.set)
+            // Older compact works recorded their one root image as a sample.
+            let legacyCover = work.structure == .compact && books.count == 1 && samples.count == 1
+                && samples[0].parentRelativePath.utf8.elementsEqual(root.utf8) ? samples[0] : nil
             let photoSets = books.keys.sorted().map { index in
                 let book = books[index]!
-                return IndexedVideoWork.PhotoSet(cover: book.first { $0.role == .cover }?.media,
-                                                 photos: book.filter { $0.role == .photo }.map(\.media))
+                let photos = book.filter { $0.role == .photo }.map(\.media)
+                let parent = photos[0].parentRelativePath
+                let title = parent.utf8.elementsEqual(root.utf8) ? "同层图片" : (parent as NSString).lastPathComponent
+                return IndexedVideoWork.PhotoSet(title: title, cover: book.first { $0.role == .cover }?.media ?? legacyCover,
+                                                 photos: photos)
             }
-            return IndexedVideoWork(video: mediaByID[work.id]!, structure: work.structure,
-                                    samples: samples, photoSets: photoSets)
+            return IndexedVideoWork(video: video, structure: work.structure, samples: samples, photoSets: photoSets)
         }
     }
 
@@ -54,7 +61,7 @@ enum VideoWorkIndex {
                 indexed[Data(sample.relativePath.utf8)] = .image(videoPath: video, role: .sample, set: 0, position: position)
             }
             for (set, photos) in work.photoSets.enumerated() {
-                if let cover = photos.cover {
+                if let cover = photos.cover, indexed[Data(cover.relativePath.utf8)] == nil {
                     indexed[Data(cover.relativePath.utf8)] = .image(videoPath: video, role: .cover, set: set, position: 0)
                 }
                 for (position, photo) in photos.photos.enumerated() {

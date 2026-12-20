@@ -436,6 +436,9 @@ public sealed partial class MainWindow
         musicLocked = locked;
         MusicLock.IsChecked = locked;
         MusicLock.Content = locked ? "已锁定" : "未锁定";
+        ToolTipService.SetToolTip(MusicPrevious, locked ? "上一曲（↑）" : "上一曲");
+        ToolTipService.SetToolTip(MusicPlayPause, locked ? "播放或暂停（Space）" : "播放或暂停");
+        ToolTipService.SetToolTip(MusicNext, locked ? "下一曲（↓）" : "下一曲");
         var navigation = previewLayout.Mode switch
         {
             BrowseMode.List => "↑ / ↓ 切换媒体",

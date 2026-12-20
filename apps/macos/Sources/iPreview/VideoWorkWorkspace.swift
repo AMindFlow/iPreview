@@ -14,16 +14,15 @@ struct VideoWorkWorkspace: View {
     @ViewState private var selectedAlbum: Int
     @ViewState private var selectedPhoto: Int64?
     @ViewState private var sort = MediaSort()
-    @ViewState private var timelineKeyboardFocus = false
     @FocusState private var focus: Control?
 
     private enum Pane { case video, photos }
-    private enum Control: Hashable { case video, timeline, photos, albums, sort }
+    private enum Control: Hashable { case video, photos, albums, sort }
 
     private var canSeek: Bool { video.duration > 0 && video.message == nil }
 
     init(work: IndexedVideoWork, video: VideoPlayback, albums: [VideoWorkPreviewSession.Album],
-         initialAlbum: Int, initialPhotoID: Int64, initialSelection: VideoWorkPreviewSession.Collectible,
+         initialAlbum: Int, initialPhotoID: Int64?, initialSelection: VideoWorkPreviewSession.Collectible,
          revision: Int) {
         self.work = work
         self.video = video
@@ -35,25 +34,13 @@ struct VideoWorkWorkspace: View {
     }
 
     var body: some View {
-        SortedMedia(request: MediaSortRequest(items: albums[selectedAlbum].photos, sort: sort, revision: revision)) { photos in
-            let position = photos.firstIndex { $0.id == selectedPhoto } ?? 0
-            VideoWorkColumns {
-                videoPane
-                    .modifier(WorkPaneFrame(active: pane == .video, reduceMotion: reduceMotion))
-                    .padding(.horizontal, 7)
-            } right: {
-                photoPane(photos, position: position)
-                    .modifier(WorkPaneFrame(active: pane == .photos, reduceMotion: reduceMotion))
-                    .padding(.horizontal, 7)
-            }
-            .background {
-                VideoWorkEvents { event in
-                    handle(event, photos: photos, position: position)
-                } onClick: { left in
-                    pane = left ? .video : .photos
-                    timelineKeyboardFocus = false
+        Group {
+            if albums.isEmpty {
+                workspace(photos: [])
+            } else {
+                SortedMedia(request: MediaSortRequest(items: albums[selectedAlbum].photos, sort: sort, revision: revision)) {
+                    workspace(photos: $0)
                 }
-                .allowsHitTesting(false)
             }
         }
         .task {
@@ -63,13 +50,43 @@ struct VideoWorkWorkspace: View {
         .accessibilityIdentifier("video-work-workspace")
     }
 
+    private func workspace(photos: [Media]) -> some View {
+        let position = photos.firstIndex { $0.id == selectedPhoto } ?? 0
+        return Group {
+            if photos.isEmpty {
+                videoPane
+            } else {
+                VideoWorkColumns {
+                    videoPane
+                        .modifier(WorkPaneFrame(active: pane == .video, reduceMotion: reduceMotion))
+                        .padding(.horizontal, 7)
+                } right: {
+                    photoPane(photos, position: position)
+                        .modifier(WorkPaneFrame(active: pane == .photos, reduceMotion: reduceMotion))
+                        .padding(.horizontal, 7)
+                }
+            }
+        }
+        .background {
+            VideoWorkEvents { event in
+                handle(event, photos: photos, position: position)
+            } onClick: { left in
+                pane = photos.isEmpty || left ? .video : .photos
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
     private var videoPane: some View {
         VStack(spacing: 8) {
-            Text(work.video.name)
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 8) {
+                Text(work.video.name)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                VideoPlaybackSettings(video: video)
+            }
             ZStack {
                 Color.mediaSurface
                 if let message = video.message {
@@ -86,8 +103,8 @@ struct VideoWorkWorkspace: View {
             .focused($focus, equals: .video)
             .onTapGesture { focus = .video }
 
-            VideoTimeline(video: video, focus: $focus, control: .timeline, spacing: 8,
-                          showsKeyboardFocus: $timelineKeyboardFocus)
+            VideoTimeline(video: video, focus: $focus, control: .video, spacing: 8,
+                          showsKeyboardFocus: .constant(false), allowsKeyboardFocus: false)
             videoButtons
         }
         .accessibilityIdentifier("video-work-player")
@@ -95,12 +112,14 @@ struct VideoWorkWorkspace: View {
 
     private var videoButtons: some View {
         HStack(spacing: 17) {
-            iconButton("后退 15 秒", symbol: "gobackward.15", disabled: !canSeek) {
+            iconButton("后退 15 秒", symbol: "gobackward.15", disabled: !canSeek,
+                       shortcut: pane == .video ? "←" : nil) {
                 video.seek(video.elapsed - 15)
             }
             iconButton(video.isPlaying ? "暂停视频" : "播放视频", symbol: video.isPlaying ? "pause.fill" : "play.fill",
-                       disabled: video.message != nil, action: video.toggle)
-            iconButton("前进 15 秒", symbol: "goforward.15", disabled: !canSeek) {
+                       disabled: video.message != nil, shortcut: pane == .video ? "空格" : nil, action: video.toggle)
+            iconButton("前进 15 秒", symbol: "goforward.15", disabled: !canSeek,
+                       shortcut: pane == .video ? "→" : nil) {
                 video.seek(video.elapsed + 15)
             }
         }
@@ -149,7 +168,8 @@ struct VideoWorkWorkspace: View {
             .accessibilityLabel("照片画布")
             .accessibilityIdentifier("video-work-photo")
             HStack(spacing: 8) {
-                iconButton("上一张", symbol: "chevron.left", disabled: position == 0) {
+                iconButton("上一张", symbol: "chevron.left", disabled: position == 0,
+                           shortcut: pane == .photos ? "←" : nil) {
                     movePhoto(-1, in: photos, position: position)
                 }
                 Text(photo.name)
@@ -158,7 +178,8 @@ struct VideoWorkWorkspace: View {
                 Text("\(position + 1) / \(photos.count)")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                iconButton("下一张", symbol: "chevron.right", disabled: position + 1 == photos.count) {
+                iconButton("下一张", symbol: "chevron.right", disabled: position + 1 == photos.count,
+                           shortcut: pane == .photos ? "→" : nil) {
                     movePhoto(1, in: photos, position: position)
                 }
             }
@@ -167,7 +188,8 @@ struct VideoWorkWorkspace: View {
         .accessibilityIdentifier("video-work-photos")
     }
 
-    private func iconButton(_ label: String, symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ label: String, symbol: String, disabled: Bool, shortcut: String?,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .frame(width: 25, height: 25)
@@ -176,7 +198,7 @@ struct VideoWorkWorkspace: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityLabel(label)
-        .help(label)
+        .help(shortcut.map { "\(label)（\($0)）" } ?? label)
     }
 
     private func movePhoto(_ step: Int, in photos: [Media], position: Int) {
@@ -188,7 +210,7 @@ struct VideoWorkWorkspace: View {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = Int(event.keyCode)
         if key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
-            if !event.isARepeat {
+            if !photos.isEmpty && !event.isARepeat {
                 pane = pane == .video ? .photos : .video
                 focus = pane == .video ? .video : .photos
             }
@@ -207,19 +229,11 @@ struct VideoWorkWorkspace: View {
             switch key {
             case kVK_Space:
                 if !event.isARepeat { video.toggle() }
-            case kVK_DownArrow:
-                if focus == .video && canSeek {
-                    focus = .timeline
-                    timelineKeyboardFocus = true
-                }
-            case kVK_UpArrow:
-                if focus == .timeline { focus = .video }
+            case kVK_UpArrow, kVK_DownArrow:
+                // Keep the native focus system from moving focus in the video pane.
+                break
             case kVK_LeftArrow, kVK_RightArrow:
-                if canSeek {
-                    timelineKeyboardFocus = focus == .timeline
-                    let step = focus == .timeline ? 0.25 : 15.0
-                    video.seek(video.elapsed + (key == kVK_LeftArrow ? -step : step))
-                }
+                if canSeek { video.seek(video.elapsed + (key == kVK_LeftArrow ? -15 : 15)) }
             default: return false
             }
         }

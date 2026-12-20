@@ -18,6 +18,7 @@ struct VideoTimeline<Control: Hashable>: View {
 
     private var canSeek: Bool { video.duration > 0 && video.message == nil }
     private var position: Double { scrubPosition ?? scrubOrigin ?? video.elapsed }
+    private var drawsKeyboardFocus: Bool { canSeek && showsKeyboardFocus && focus.wrappedValue == control }
 
     var body: some View {
         let elapsed = videoTimeLabel(position)
@@ -27,7 +28,8 @@ struct VideoTimeline<Control: Hashable>: View {
             if showsTimeLabels {
                 ZStack(alignment: .trailing) {
                     Text(duration).hidden().accessibilityHidden(true)
-                    Text(elapsed).accessibilityLabel("播放位置 \(elapsed)")
+                    Text(elapsed)
+                        .accessibilityLabel("播放位置 \(elapsed)")
                 }
                 .monospacedDigit()
             }
@@ -89,7 +91,7 @@ struct VideoTimeline<Control: Hashable>: View {
                 .focused(focus, equals: control)
                 .onKeyPress(keys: keys, phases: [.down, .repeat], action: handleKey)
                 .overlay {
-                    if canSeek, showsKeyboardFocus, focus.wrappedValue == control {
+                    if drawsKeyboardFocus {
                         Capsule()
                             .strokeBorder(contrast == .increased ? Color.primary : Color.accentColor, lineWidth: 2)
                             .allowsHitTesting(false)
