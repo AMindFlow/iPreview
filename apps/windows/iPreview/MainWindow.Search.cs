@@ -57,21 +57,18 @@ public sealed partial class MainWindow
 
     private void FindInLibrary(KeyRoutedEventArgs args)
     {
-        if (!IsFindShortcut(args) || catalog is null || busy || titleEdit is not null ||
+        var action = Resolve(args, ShortcutScene.Library);
+        if (action is not (Shortcut.Find or Shortcut.FindAll) || catalog is null || busy || titleEdit is not null ||
             SelectingAlbumMembers || IsComposingText)
             return;
 
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown)
-            OpenSearch(allSources: KeyIsDown(VirtualKey.Shift));
+            OpenSearch(allSources: action == Shortcut.FindAll);
     }
 
     private static bool KeyIsDown(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
-
-    private static bool IsFindShortcut(KeyRoutedEventArgs args) =>
-        args.Key == VirtualKey.F && KeyIsDown(VirtualKey.Control) && !KeyIsDown(VirtualKey.Menu) &&
-        !KeyIsDown(VirtualKey.LeftWindows) && !KeyIsDown(VirtualKey.RightWindows);
 
     private void TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args) => composingInput = sender;
 
@@ -122,8 +119,8 @@ public sealed partial class MainWindow
         var label = allSources ? "搜索所有媒体源" : "搜索当前范围";
         SearchInput.PlaceholderText = label;
         AutomationProperties.SetName(SearchInput, label);
-        SearchDomain.Content = allSources ? "Ctrl+0 全局" : "Ctrl+0 当前范围";
-        ToolTipService.SetToolTip(SearchDomain, allSources ? "切换到当前范围（Ctrl+0）" : "切换到全局（Ctrl+0）");
+        SearchDomain.Content = $"{shortcuts[Shortcut.Domain]} {(allSources ? "全局" : "当前范围")}";
+        ToolTipService.SetToolTip(SearchDomain, $"{(allSources ? "切换到当前范围" : "切换到全局")}（{shortcuts[Shortcut.Domain]}）");
         return RefreshSearch();
     }
 
@@ -131,14 +128,6 @@ public sealed partial class MainWindow
     {
         if (searchOpen)
             await SwitchSearchDomain();
-    }
-
-    private async void SwitchSearchDomainShortcut(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        if (SearchOverlay.Visibility != Visibility.Visible || IsComposingText)
-            return;
-        args.Handled = true;
-        await SwitchSearchDomain();
     }
 
     private Task SwitchSearchDomain()
@@ -213,17 +202,17 @@ public sealed partial class MainWindow
     {
         if (SearchTagsFlyout.IsOpen)
         {
-            SearchKeyHelp.Text = "Esc 收起已选标签";
+            SearchKeyHelp.Text = $"{shortcuts[Shortcut.CloseSearch]} 收起已选标签";
             return;
         }
         if (suggestingTags)
         {
-            SearchKeyHelp.Text = "↑ / ↓ 选标签 · Enter 应用 · Esc 退出标签联想";
+            SearchKeyHelp.Text = $"{shortcuts[Shortcut.PreviousResult]} / {shortcuts[Shortcut.NextResult]} 选标签 · {shortcuts[Shortcut.Visit]} 应用 · {shortcuts[Shortcut.CloseSearch]} 退出标签联想";
             return;
         }
 
-        var exit = searchExact ? "Esc 退出精确匹配" : "Esc 关闭";
-        SearchKeyHelp.Text = $"↑ / ↓ 选结果 · Enter 前往 · 结果区 Space 预览所选文件 · {exit}";
+        var exit = $"{shortcuts[Shortcut.CloseSearch]} {(searchExact ? "退出精确匹配" : "关闭")}";
+        SearchKeyHelp.Text = $"{shortcuts[Shortcut.PreviousResult]} / {shortcuts[Shortcut.NextResult]} 选结果 · {shortcuts[Shortcut.Visit]} 前往 · 结果区 {shortcuts[Shortcut.PreviewResult]} 预览所选文件 · {exit}";
     }
 
     private async Task RefreshSearch()
@@ -443,7 +432,7 @@ public sealed partial class MainWindow
 
     private void SearchTagsKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key != VirtualKey.Escape)
+        if (Resolve(args, ShortcutScene.Search) != Shortcut.CloseSearch)
             return;
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown)
@@ -479,14 +468,6 @@ public sealed partial class MainWindow
     private async void ResultKindClicked(object sender, RoutedEventArgs args) =>
         await ChangeResultKind(ReferenceEquals(sender, SearchFiles) ? GlobalSearchScope.Files : GlobalSearchScope.Directories);
 
-    private async void ResultKindShortcut(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        if (SearchOverlay.Visibility != Visibility.Visible || IsComposingText)
-            return;
-        args.Handled = true;
-        await ChangeResultKind(sender.Key == VirtualKey.Number1 ? GlobalSearchScope.Files : GlobalSearchScope.Directories);
-    }
-
     private Task ChangeResultKind(GlobalSearchScope kind)
     {
         searchResultKind = searchResultKind == kind ? GlobalSearchScope.All : kind;
@@ -501,26 +482,43 @@ public sealed partial class MainWindow
         var editingQuery = SearchInput.FocusState != FocusState.Unfocused;
         if (editingQuery && IsComposingText)
             return;
-        if (IsFindShortcut(args))
+        var action = Resolve(args, ShortcutScene.Search);
+        if (action is Shortcut.Domain or Shortcut.Files or Shortcut.Directories)
+        {
+            args.Handled = true;
+            if (args.KeyStatus.WasKeyDown) return;
+            if (action == Shortcut.Domain)
+                await SwitchSearchDomain();
+            else
+                await ChangeResultKind(action == Shortcut.Files ? GlobalSearchScope.Files : GlobalSearchScope.Directories);
+            return;
+        }
+        if (action is Shortcut.Find or Shortcut.FindAll)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
-                OpenSearch(allSources: KeyIsDown(VirtualKey.Shift));
+                OpenSearch(allSources: action == Shortcut.FindAll);
             return;
         }
         var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
         var focusedResult = focused is ListViewItem row ? SearchResults.ItemFromContainer(row) as GlobalSearchHit : null;
         var resultFocused = focusedResult is not null;
-        switch (args.Key)
+        if (action == Shortcut.None && resultFocused && Chord(args) is "↑" or "↓" or "Space" or "Enter")
         {
-            case VirtualKey.Up when editingQuery || resultFocused:
-            case VirtualKey.Down when editingQuery || resultFocused:
+            // Do not let ListView activate or navigate the result using a replaced default key.
+            args.Handled = true;
+            return;
+        }
+        switch (action)
+        {
+            case Shortcut.PreviousResult when editingQuery || resultFocused:
+            case Shortcut.NextResult when editingQuery || resultFocused:
                 if (suggestingTags)
                 {
                     if (searchTagSuggestions.Count == 0)
                         return;
                     args.Handled = true;
-                    int delta = args.Key == VirtualKey.Up ? -1 : 1;
+                    int delta = action == Shortcut.PreviousResult ? -1 : 1;
                     var currentSuggestion = SearchTagSuggestions.SelectedIndex;
                     var next = currentSuggestion < 0 && delta < 0 ? searchTagSuggestions.Count - 1
                         : Math.Clamp(currentSuggestion + delta, 0, searchTagSuggestions.Count - 1);
@@ -531,13 +529,13 @@ public sealed partial class MainWindow
                 if (searchHits.Count == 0)
                     return;
                 args.Handled = true;
-                var direction = args.Key == VirtualKey.Up ? -1 : 1;
+                var direction = action == Shortcut.PreviousResult ? -1 : 1;
                 var index = editingQuery
                     ? direction < 0 ? searchHits.Count - 1 : 0
                     : Math.Clamp(searchHits.IndexOf(focusedResult!) + direction, 0, searchHits.Count - 1);
                 FocusSearchResult(searchHits[index]);
                 break;
-            case VirtualKey.Enter when editingQuery || resultFocused:
+            case Shortcut.Visit when editingQuery || resultFocused:
                 if (suggestingTags)
                 {
                     args.Handled = true;
@@ -551,14 +549,14 @@ public sealed partial class MainWindow
                 if (!args.KeyStatus.WasKeyDown)
                     OpenSearchResult(result);
                 break;
-            case VirtualKey.Space when resultFocused:
+            case Shortcut.PreviewResult when resultFocused:
                 if (SearchResults.SelectedItem is not GlobalSearchHit { Media: { } item })
                     return;
                 args.Handled = true;
                 if (!args.KeyStatus.WasKeyDown)
                     OpenSearchPreview(item);
                 break;
-            case VirtualKey.Escape:
+            case Shortcut.CloseSearch:
                 args.Handled = true;
                 if (args.KeyStatus.WasKeyDown)
                     return;

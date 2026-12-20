@@ -15,10 +15,6 @@ struct AudioAlbumPreview: View {
     @FocusState private var focus: Focus?
 
     private enum Focus: Hashable { case deck, timeline }
-    private static let keypadEnter = KeyEquivalent("\u{3}")
-    private static let keys: Set<KeyEquivalent> = [
-        .escape, .space, .return, keypadEnter, .leftArrow, .rightArrow, .upArrow, .downArrow,
-    ]
 
     private struct Selection: Equatable {
         let track: Media
@@ -53,7 +49,7 @@ struct AudioAlbumPreview: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focus, equals: .deck)
-        .onKeyPress(keys: Self.keys, phases: [.down, .repeat], action: handleKey)
+        .background { PreviewEvents(handleKey: handleKey).allowsHitTesting(false) }
         .focusedSceneValue(\.previewPlayAction, session.closingSelection == nil ? audio.play : nil)
         .task {
             await Task.yield()
@@ -210,17 +206,19 @@ struct AudioAlbumPreview: View {
             }
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
-                    AudioTransportButton(label: "上一首", icon: "backward.end.fill", shortcut: locked ? "↑" : nil) { moveTrack(by: -1) }
+                    AudioTransportButton(label: "上一首", icon: "backward.end.fill",
+                                         shortcut: locked ? ShortcutAction.previousTrack.label : nil) { moveTrack(by: -1) }
                         .disabled(audio.neighbor(by: -1) == nil)
                     AudioTransportButton(label: playback.isPlaying ? "暂停" : "播放",
                                          icon: playback.isPlaying ? "pause.fill" : "play.fill",
-                                         shortcut: locked ? "空格" : nil, action: toggle)
+                                         shortcut: locked ? ShortcutAction.previewPlay.label : nil, action: toggle)
                     AudioTransportButton(label: "停止", icon: "stop.fill") {
                         audio.stopTrack()
                         focus = .deck
                     }
                     .disabled(playback.player.currentItem == nil && playback.message == nil && playback.elapsed == 0)
-                    AudioTransportButton(label: "下一首", icon: "forward.end.fill", shortcut: locked ? "↓" : nil) { moveTrack(by: 1) }
+                    AudioTransportButton(label: "下一首", icon: "forward.end.fill",
+                                         shortcut: locked ? ShortcutAction.nextTrack.label : nil) { moveTrack(by: 1) }
                         .disabled(audio.neighbor(by: 1) == nil)
                 }
 
@@ -231,12 +229,11 @@ struct AudioAlbumPreview: View {
                 .frame(minWidth: 80, maxWidth: 148, alignment: .leading)
 
                 VideoTimeline(video: playback, focus: $focus, control: .timeline, spacing: 8,
-                              showsKeyboardFocus: $timelineKeyboardFocus, seekLabel: "音频进度",
-                              keys: Self.keys, handleKey: handleKey)
+                              showsKeyboardFocus: $timelineKeyboardFocus, seekLabel: "音频进度")
                     .id(track.id)
 
-                AudioTransportButton(label: locked ? "解除锁定（Enter）" : "锁定音乐（Enter）",
-                                     icon: locked ? "lock.fill" : "lock.open", action: toggleLock)
+                AudioTransportButton(label: locked ? "解除锁定" : "锁定音乐", icon: locked ? "lock.fill" : "lock.open",
+                                     shortcut: ShortcutAction.previewLock.label, action: toggleLock)
                     .foregroundStyle(locked ? Color.accentColor : Color.primary)
                     .accessibilityValue(locked ? "已锁定" : "未锁定")
                     .accessibilityIdentifier("audio-playback-lock")
@@ -277,36 +274,34 @@ struct AudioAlbumPreview: View {
         focus = .deck
     }
 
-    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        guard session.closingSelection == nil else { return .handled }
-        switch press.key {
-        case .escape:
-            if press.phase == .down { session.dismiss() }
-        case .return, Self.keypadEnter:
-            guard !press.modifiers.contains(.command) else { return .ignored }
-            if press.phase == .down { toggleLock() }
-        case .space:
-            if press.phase == .down {
-                if locked {
-                    toggle()
-                } else {
-                    session.dismiss()
-                }
-            }
-        default:
-            if locked {
-                switch press.key {
-                case .upArrow: moveTrack(by: -1)
-                case .downArrow: moveTrack(by: 1)
-                case .leftArrow: playback.seek(playback.elapsed - 15)
-                case .rightArrow: playback.seek(playback.elapsed + 15)
-                default: break
-                }
-            } else if let index = session.layout.neighbor(of: session.index, toward: press.key, count: session.items.count) {
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard session.closingSelection == nil else { return false }
+        if ShortcutAction.previewExit.matches(event) {
+            if !event.isARepeat { session.dismiss() }
+        } else if ShortcutAction.previewLock.matches(event) {
+            if !event.isARepeat { toggleLock() }
+        } else if locked, ShortcutAction.previewPlay.matches(event) {
+            if !event.isARepeat { toggle() }
+        } else if !locked, ShortcutAction.previewDismiss.matches(event) {
+            if !event.isARepeat { session.dismiss() }
+        } else if locked, ShortcutAction.previousTrack.matches(event) {
+            moveTrack(by: -1)
+        } else if locked, ShortcutAction.nextTrack.matches(event) {
+            moveTrack(by: 1)
+        } else if !locked, let direction = ShortcutAction.previewDirection(for: event, timelineFocused: focus == .timeline) {
+            if let index = session.layout.neighbor(of: session.index, toward: direction, count: session.items.count) {
                 session.moveFromAudio(to: index)
             }
+        } else if focus == .timeline {
+            return playback.adjustAudioTimeline(event, showsKeyboardFocus: &timelineKeyboardFocus)
+        } else if locked, ShortcutAction.previewBackward.matches(event) {
+            playback.seek(playback.elapsed - 15)
+        } else if locked, ShortcutAction.previewForward.matches(event) {
+            playback.seek(playback.elapsed + 15)
+        } else {
+            return false
         }
-        return .handled
+        return true
     }
 }
 

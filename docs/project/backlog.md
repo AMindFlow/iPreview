@@ -5,7 +5,7 @@
 | 稳定编号 | 状态 | 未完成范围及现有进展 | 前置与下一步验收 |
 | --- | --- | --- | --- |
 | [LIB-006](../specs/official/library.md#lib-006-两种视频作品结构) | 本地结构已验收，自动获取延后 | 双端已接入本地作品目录及其随附样张。免费候选未能覆盖可核实的片方样张。 | 外部样张自动获取另行排期，见[调研与验收](releases/0.4.3.md)。 |
-| [UI-009](../specs/spike/appearance.md#ui-009-自定义键盘快捷键) | 待设计 | 查看与修改全应用快捷键、冲突提示、恢复默认。 | 设计各平台的改键与冲突处理。[#137](https://github.com/AMindFlow/iPreview/issues/137) |
+| [UI-009](../specs/official/appearance.md#ui-009-自定义键盘快捷键) | 0.4.4 候选核验 | 查看与修改全应用快捷键、冲突提示、恢复默认。 | 复验双端实际录入、提示和恢复。[#137](https://github.com/AMindFlow/iPreview/issues/137) |
 | [LIB-008](../specs/official/library.md#lib-008-单项连续重命名与系统回收) | 0.4.1 候选核验 | 连续单项重命名和系统回收，见[0.4.1 版本登记](releases/0.4.1.md)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
 | [META-001](../specs/official/metadata.md#独立音频) | 0.4.1 候选核验 | 0.4.0 已提供视频元信息。0.4.1 补齐[独立音频](../specs/official/metadata.md#独立音频)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
 | [PLAT-001](../specs/spike/platforms.md#plat-001-ios-原生体验) | 待排期 | iOS 原生导入与触屏预览范围。 | 先确认媒体和来源，再独立构建与 iOS 实机验收。 |

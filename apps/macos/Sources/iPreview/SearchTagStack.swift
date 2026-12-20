@@ -75,8 +75,8 @@ struct SearchTagStack: View {
                         }
                 }
             }
-            .onKeyPress(.escape) {
-                guard presentation.isExpanded else { return .ignored }
+            .onKeyPress(phases: .down) { press in
+                guard presentation.isExpanded, ShortcutAction.searchExit.matches(press) else { return .ignored }
                 dismiss()
                 return .handled
             }

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct VideoWorkEvents: NSViewRepresentable {
+struct PreviewEvents: NSViewRepresentable {
     let handleKey: (NSEvent) -> Bool
     var onClick: ((Bool) -> Void)? = nil
 
@@ -41,6 +41,7 @@ struct VideoWorkEvents: NSViewRepresentable {
                     // Select the pane without consuming the native control's click.
                     return event
                 }
+                guard window.attachedSheet == nil, !(window.firstResponder is NSTextView) else { return event }
                 return self.handleKey?(event) == true ? nil : event
             }
         }

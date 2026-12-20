@@ -9,8 +9,6 @@ struct VideoTimeline<Control: Hashable>: View {
     var allowsKeyboardFocus = true
     var seekLabel = "视频进度"
     var showsTimeLabels = true
-    var keys: Set<KeyEquivalent> = []
-    var handleKey: (KeyPress) -> KeyPress.Result = { _ in .ignored }
 
     @ViewState private var scrubPosition: Double?
     @ViewState private var scrubOrigin: Double?
@@ -89,7 +87,7 @@ struct VideoTimeline<Control: Hashable>: View {
                 .focusable(canSeek, interactions: .edit)
                 .focusEffectDisabled()
                 .focused(focus, equals: control)
-                .onKeyPress(keys: keys, phases: [.down, .repeat], action: handleKey)
+                .help("\(seekLabel)（时间轴焦点下 \(ShortcutAction.timelineBackward.label) / \(ShortcutAction.timelineForward.label) 微调）")
                 .overlay {
                     if drawsKeyboardFocus {
                         Capsule()
@@ -101,5 +99,23 @@ struct VideoTimeline<Control: Hashable>: View {
         } else {
             slider.focusable(false).focusEffectDisabled()
         }
+    }
+}
+
+extension VideoPlayback {
+    func adjustAudioTimeline(_ event: NSEvent, showsKeyboardFocus: inout Bool) -> Bool {
+        let offset: Double
+        if ShortcutAction.timelineBackward.matches(event) {
+            offset = -0.25
+        } else if ShortcutAction.timelineForward.matches(event) {
+            offset = 0.25
+        } else {
+            // A native slider otherwise continues to seek with its old arrow keys.
+            return event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+                && (event.specialKey == .leftArrow || event.specialKey == .rightArrow)
+        }
+        showsKeyboardFocus = true
+        seek(elapsed + offset)
+        return true
     }
 }

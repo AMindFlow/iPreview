@@ -401,22 +401,28 @@ public sealed partial class MainWindow
     {
         if (HandlePlaybackSettingsEscape(args) || playbackSettingsMenu.IsOpen)
             return;
-        if (videoWorkSession is not { } session || args.Key is not (VirtualKey.Escape or VirtualKey.Tab) ||
-            KeyIsDown(VirtualKey.Control) || KeyIsDown(VirtualKey.Menu) ||
-            KeyIsDown(VirtualKey.LeftWindows) || KeyIsDown(VirtualKey.RightWindows) ||
-            (args.Key == VirtualKey.Escape && KeyIsDown(VirtualKey.Shift)))
+        if (videoWorkSession is not { } session)
             return;
+        var action = Resolve(args, ShortcutScene.Overview);
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
         if (VideoWorkOverviewGroups.IsDropDownOpen || WorkPhotoGroupPicker.IsDropDownOpen ||
             focus is MenuFlyoutItemBase)
             return;
-        if (args.Key == VirtualKey.Tab && !session.HasPhotoGroups)
-            return;
+        if (action != Shortcut.LeaveWork)
+        {
+            if (!session.HasPhotoGroups) return;
+            if (action is not (Shortcut.SwitchPane or Shortcut.SwitchPaneReverse))
+            {
+                if (Chord(args) is "Tab" or "Shift+Tab")
+                    args.Handled = true;
+                return;
+            }
+        }
 
         args.Handled = true;
         if (args.KeyStatus.WasKeyDown)
             return;
-        if (args.Key == VirtualKey.Escape)
+        if (action == Shortcut.LeaveWork)
         {
             if (session.Browsing)
                 ClosePreview();
@@ -457,22 +463,25 @@ public sealed partial class MainWindow
         if (!onTape && !onPile)
             return;
 
-        if (args.Key is VirtualKey.Space or VirtualKey.Enter)
+        var action = Resolve(args, ShortcutScene.Overview);
+        if (action is Shortcut.Start or Shortcut.StartAlternate)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 BeginVideoWork(fromPile: onPile);
         }
-        else if (onPile && args.Key is VirtualKey.Left or VirtualKey.Right)
+        else if (onPile && action is Shortcut.PileLeft or Shortcut.PileRight)
         {
             args.Handled = true;
-            MoveWorkPile(args.Key == VirtualKey.Left ? -1 : 1);
+            MoveWorkPile(action == Shortcut.PileLeft ? -1 : 1);
         }
-        else if (onPile && args.Key == VirtualKey.Down && VideoWorkOverviewGroups.Visibility == Visibility.Visible)
+        else if (onPile && action == Shortcut.PileGroup && VideoWorkOverviewGroups.Visibility == Visibility.Visible)
         {
             args.Handled = true;
             VideoWorkOverviewGroups.Focus(FocusState.Keyboard);
         }
+        else if (args.Key is VirtualKey.Space or VirtualKey.Enter)
+            args.Handled = true; // Prevent the native Button from invoking a replaced entrance key.
     }
 
     private static bool IsWithin(DependencyObject? element, DependencyObject ancestor)
@@ -520,8 +529,8 @@ public sealed partial class MainWindow
     {
         workVideoActive = video;
         UpdateVideoShortcutTips();
-        ToolTipService.SetToolTip(WorkPhotoPrevious, video ? "上一张照片" : "上一张照片（←）");
-        ToolTipService.SetToolTip(WorkPhotoNext, video ? "下一张照片" : "下一张照片（→）");
+        ToolTipService.SetToolTip(WorkPhotoPrevious, video ? "上一张照片" : $"上一张照片（{shortcuts[Shortcut.PhotoLeft]}）");
+        ToolTipService.SetToolTip(WorkPhotoNext, video ? "下一张照片" : $"下一张照片（{shortcuts[Shortcut.PhotoRight]}）");
         WorkVideoAura.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
         WorkPhotoAura.Visibility = video ? Visibility.Collapsed : Visibility.Visible;
         StartWorkAura();
@@ -546,15 +555,16 @@ public sealed partial class MainWindow
         {
             if (ReferenceEquals(focus, WorkPhotoGroupPicker) || !IsWithin(focus as DependencyObject, WorkPhotoPane))
                 return;
-            if (args.Key is VirtualKey.Left or VirtualKey.Right)
+            var photoAction = Resolve(args, ShortcutScene.Photos);
+            if (photoAction is Shortcut.PhotoLeft or Shortcut.PhotoRight)
             {
                 args.Handled = true;
-                MoveWorkPhoto(args.Key == VirtualKey.Left ? -1 : 1);
+                MoveWorkPhoto(photoAction == Shortcut.PhotoLeft ? -1 : 1);
             }
-            else if (ReferenceEquals(focus, WorkPhotoCanvas) && args.Key is VirtualKey.Up or VirtualKey.Down)
+            else if (ReferenceEquals(focus, WorkPhotoCanvas) && photoAction is Shortcut.PhotoGroup or Shortcut.PhotoSort)
             {
                 args.Handled = true;
-                (args.Key == VirtualKey.Up ? (Control)WorkPhotoGroupPicker : WorkPhotoSortButton).Focus(FocusState.Keyboard);
+                (photoAction == Shortcut.PhotoGroup ? (Control)WorkPhotoGroupPicker : WorkPhotoSortButton).Focus(FocusState.Keyboard);
             }
             return;
         }
@@ -563,36 +573,41 @@ public sealed partial class MainWindow
         var onTimeline = ReferenceEquals(focus, Timeline);
         if (ReferenceEquals(focus, PlaybackSettingsButton))
         {
-            if (args.Key == VirtualKey.Down)
+            if (Resolve(args, ShortcutScene.VideoSettings) == Shortcut.LeaveSettings)
             {
                 args.Handled = true;
                 PreviewCanvas.Focus(FocusState.Keyboard);
             }
             return;
         }
-        switch (args.Key)
+        var action = Resolve(args, onTimeline ? ShortcutScene.VideoTimeline : ShortcutScene.Video);
+        switch (action)
         {
-            case VirtualKey.Space when onCanvas || onTimeline:
+            case Shortcut.WorkPlay when onCanvas || onTimeline:
                 args.Handled = true;
                 if (!args.KeyStatus.WasKeyDown)
                     ToggleVideo();
                 break;
-            case VirtualKey.Left or VirtualKey.Right when !onTimeline:
+            case Shortcut.WorkBack or Shortcut.WorkForward when !onTimeline:
                 args.Handled = true;
                 if (Timeline.IsEnabled && !args.KeyStatus.WasKeyDown)
-                    SeekVideoBy(args.Key == VirtualKey.Left ? -VideoSeekInterval : VideoSeekInterval);
+                    SeekVideoBy(action == Shortcut.WorkBack ? -VideoSeekInterval : VideoSeekInterval);
                 break;
-            case VirtualKey.Down when onCanvas && Timeline.IsEnabled:
+            case Shortcut.FocusTimeline when onCanvas && Timeline.IsEnabled:
                 args.Handled = true;
                 Timeline.Focus(FocusState.Keyboard);
                 break;
-            case VirtualKey.Up when onTimeline:
+            case Shortcut.LeaveTimeline when onTimeline:
                 args.Handled = true;
                 PreviewCanvas.Focus(FocusState.Keyboard);
                 break;
-            case VirtualKey.Up when onCanvas && PlaybackSettingsButton.IsEnabled:
+            case Shortcut.FocusSettings when onCanvas && PlaybackSettingsButton.IsEnabled:
                 args.Handled = true;
                 PlaybackSettingsButton.Focus(FocusState.Keyboard);
+                break;
+            default:
+                if (onTimeline)
+                    HandleTimelineShortcut(args, action);
                 break;
         }
     }

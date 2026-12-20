@@ -12,15 +12,18 @@ public sealed partial class MainWindow
     {
         if (sender is not ListView list || list.SelectedItem is not Navigation target)
             return;
-        if (args.Key == VirtualKey.Space)
+        var action = Resolve(args, ShortcutScene.Library);
+        if (args.OriginalSource is ButtonBase)
+            return;
+        if (action == Shortcut.None && Chord(args) == "Space")
+            args.Handled = true;
+        if (action == Shortcut.Open)
         {
-            if (args.OriginalSource is ButtonBase)
-                return;
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 NavigateFromContent(target);
         }
-        else if (args.Key == VirtualKey.Escape && VisibleSource is not null && current.Folder is not null)
+        else if (action == Shortcut.Parent && VisibleSource is not null && current.Folder is not null)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)

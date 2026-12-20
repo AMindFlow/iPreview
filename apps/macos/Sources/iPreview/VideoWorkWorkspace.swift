@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 import iPreviewCore
 
@@ -68,7 +67,7 @@ struct VideoWorkWorkspace: View {
             }
         }
         .background {
-            VideoWorkEvents { event in
+            PreviewEvents { event in
                 handle(event, photos: photos, position: position)
             } onClick: { left in
                 pane = photos.isEmpty || left ? .video : .photos
@@ -113,13 +112,13 @@ struct VideoWorkWorkspace: View {
     private var videoButtons: some View {
         HStack(spacing: 17) {
             iconButton("后退 15 秒", symbol: "gobackward.15", disabled: !canSeek,
-                       shortcut: pane == .video ? "←" : nil) {
+                       shortcut: pane == .video ? ShortcutAction.workBackward.label : nil) {
                 video.seek(video.elapsed - 15)
             }
             iconButton(video.isPlaying ? "暂停视频" : "播放视频", symbol: video.isPlaying ? "pause.fill" : "play.fill",
-                       disabled: video.message != nil, shortcut: pane == .video ? "空格" : nil, action: video.toggle)
+                       disabled: video.message != nil, shortcut: pane == .video ? ShortcutAction.workPlay.label : nil, action: video.toggle)
             iconButton("前进 15 秒", symbol: "goforward.15", disabled: !canSeek,
-                       shortcut: pane == .video ? "→" : nil) {
+                       shortcut: pane == .video ? ShortcutAction.workForward.label : nil) {
                 video.seek(video.elapsed + 15)
             }
         }
@@ -142,13 +141,14 @@ struct VideoWorkWorkspace: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .accessibilityLabel("图片组")
+                .help(pane == .photos ? "聚焦图片组（\(ShortcutAction.workAlbums.label)）" : "图片组")
                 .focusable()
                 .focused($focus, equals: .albums)
                 Spacer(minLength: 0)
                 MediaSortMenu(sort: Binding(get: { sort }, set: { value in
                     selectedPhoto = photo.id
                     sort = value
-                }))
+                }), focusShortcut: pane == .photos ? ShortcutAction.workSort.label : nil)
                 .focusable()
                 .focused($focus, equals: .sort)
             }
@@ -169,7 +169,7 @@ struct VideoWorkWorkspace: View {
             .accessibilityIdentifier("video-work-photo")
             HStack(spacing: 8) {
                 iconButton("上一张", symbol: "chevron.left", disabled: position == 0,
-                           shortcut: pane == .photos ? "←" : nil) {
+                           shortcut: pane == .photos ? ShortcutAction.workPreviousPhoto.label : nil) {
                     movePhoto(-1, in: photos, position: position)
                 }
                 Text(photo.name)
@@ -179,7 +179,7 @@ struct VideoWorkWorkspace: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 iconButton("下一张", symbol: "chevron.right", disabled: position + 1 == photos.count,
-                           shortcut: pane == .photos ? "→" : nil) {
+                           shortcut: pane == .photos ? ShortcutAction.workNextPhoto.label : nil) {
                     movePhoto(1, in: photos, position: position)
                 }
             }
@@ -207,35 +207,36 @@ struct VideoWorkWorkspace: View {
     }
 
     private func handle(_ event: NSEvent, photos: [Media], position: Int) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let key = Int(event.keyCode)
-        if key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
+        if ShortcutAction.workSwitch.matches(event) || ShortcutAction.workSwitchBack.matches(event) {
             if !photos.isEmpty && !event.isARepeat {
                 pane = pane == .video ? .photos : .video
                 focus = pane == .video ? .video : .photos
             }
             return true
         }
-        guard modifiers.isEmpty else { return false }
         if pane == .photos {
-            switch key {
-            case kVK_LeftArrow, kVK_RightArrow:
-                movePhoto(key == kVK_LeftArrow ? -1 : 1, in: photos, position: position)
-            case kVK_UpArrow: focus = .albums
-            case kVK_DownArrow: focus = .sort
-            default: return false
+            if ShortcutAction.workPreviousPhoto.matches(event) {
+                movePhoto(-1, in: photos, position: position)
+            } else if ShortcutAction.workNextPhoto.matches(event) {
+                movePhoto(1, in: photos, position: position)
+            } else if ShortcutAction.workAlbums.matches(event) {
+                focus = .albums
+            } else if ShortcutAction.workSort.matches(event) {
+                focus = .sort
+            } else {
+                return false
             }
+        } else if ShortcutAction.workPlay.matches(event) {
+            if !event.isARepeat { video.toggle() }
+        } else if ShortcutAction.workBackward.matches(event) {
+            if canSeek { video.seek(video.elapsed - 15) }
+        } else if ShortcutAction.workForward.matches(event) {
+            if canSeek { video.seek(video.elapsed + 15) }
         } else {
-            switch key {
-            case kVK_Space:
-                if !event.isARepeat { video.toggle() }
-            case kVK_UpArrow, kVK_DownArrow:
-                // Keep the native focus system from moving focus in the video pane.
-                break
-            case kVK_LeftArrow, kVK_RightArrow:
-                if canSeek { video.seek(video.elapsed + (key == kVK_LeftArrow ? -15 : 15)) }
-            default: return false
-            }
+            // Keep native focus from moving in the video pane.
+            return event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+                && (event.specialKey == .upArrow || event.specialKey == .downArrow)
+                && !ShortcutAction.workBack.matches(event)
         }
         return true
     }

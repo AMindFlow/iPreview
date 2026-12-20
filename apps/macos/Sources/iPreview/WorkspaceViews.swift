@@ -70,8 +70,8 @@ private struct WorkspaceChooser: View {
                         .onTapGesture(count: 2) { open(url) }
                 }
                 .listStyle(.sidebar)
-                .onKeyPress(.return) {
-                    guard let selection else { return .ignored }
+                .onKeyPress(phases: .down) { press in
+                    guard ShortcutAction.workspaceOpen.matches(press), let selection else { return .ignored }
                     open(selection)
                     return .handled
                 }
@@ -79,7 +79,7 @@ private struct WorkspaceChooser: View {
             if !workspace.recent.isEmpty {
                 Divider()
                 Button("打开所选") { if let selection { open(selection) } }
-                    .help("打开所选（↩，最近打开列表）")
+                    .help("打开所选（\(ShortcutAction.workspaceOpen.label)，最近打开列表）")
                     .disabled(selection.map { !workspace.isAvailable($0) } ?? true)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -202,8 +202,8 @@ struct WorkspaceSettingsPane: View {
 
                 if workspace.operation == .migrating {
                     Button("取消迁移") { workspace.cancelMigration() }
-                        .keyboardShortcut(.cancelAction)
-                        .help("取消迁移（Esc）")
+                        .keyboardShortcut(ShortcutAction.cancelMigration.shortcut)
+                        .help("取消迁移（\(ShortcutAction.cancelMigration.label)）")
                 }
                 if workspace.compatibility != nil {
                     Button("备份旧库…") { WorkspacePicker.saveOldCatalog(in: workspace) }

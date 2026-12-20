@@ -5,7 +5,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Windows.System;
 
 namespace IPreview;
 
@@ -432,8 +431,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(input, "标签名称");
         var add = new Button { Content = "添加", IsEnabled = false };
         var done = new Button { Content = "完成" };
-        ToolTipService.SetToolTip(add, "添加（Enter，标签输入框）");
-        ToolTipService.SetToolTip(done, "完成（Esc）");
+        ToolTipService.SetToolTip(add, $"添加（{shortcuts[Shortcut.AddTag]}，标签输入框）");
+        ToolTipService.SetToolTip(done, $"完成（{shortcuts[Shortcut.FinishTags]}）");
         var row = new Grid { ColumnSpacing = 6 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -472,8 +471,13 @@ public sealed partial class MainWindow
         input.TextCompositionEnded += (_, _) => composing = false;
         dialog.PreviewKeyDown += (_, args) =>
         {
-            if (args.Key != VirtualKey.Escape || composing)
+            if (composing) return;
+            if (Resolve(args, ShortcutScene.Tags) != Shortcut.FinishTags)
+            {
+                // This dialog has its own Finish action. Do not also close it via the replaced Escape.
+                if (Chord(args) == "Esc") args.Handled = true;
                 return;
+            }
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown)
                 dialog.Hide();
@@ -484,19 +488,20 @@ public sealed partial class MainWindow
             if (composing)
                 return;
 
-            if (args.Key == VirtualKey.Enter)
+            var action = Resolve(args, ShortcutScene.Tags);
+            if (action == Shortcut.AddTag)
             {
                 args.Handled = true;
                 if (!args.KeyStatus.WasKeyDown && add.IsEnabled)
                     AddTag(suggestions.SelectedItem as SourceAlbumTag);
                 return;
             }
-            if (args.Key is not (VirtualKey.Up or VirtualKey.Down) || suggestions.Items.Count == 0)
+            if (action is not (Shortcut.PreviousTag or Shortcut.NextTag) || suggestions.Items.Count == 0)
                 return;
             args.Handled = true;
             var index = suggestions.SelectedIndex;
             var last = suggestions.Items.Count - 1;
-            suggestions.SelectedIndex = args.Key == VirtualKey.Up
+            suggestions.SelectedIndex = action == Shortcut.PreviousTag
                 ? (index < 0 ? last : Math.Max(0, index - 1))
                 : Math.Min(last, index + 1);
             suggestions.ScrollIntoView(suggestions.SelectedItem);

@@ -23,10 +23,10 @@ struct LibrarySearchCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
             Button("搜索当前范围") { actions?.show?(.current) }
-                .keyboardShortcut("f", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.searchLocal.shortcut)
                 .disabled(actions?.show == nil)
             Button("全局搜索") { actions?.show?(.global) }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .keyboardShortcut(ShortcutAction.searchGlobal.shortcut)
                 .disabled(actions?.show == nil)
         }
     }
@@ -137,7 +137,21 @@ struct LibrarySearchPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("library-search-panel")
-        .onExitCommand(perform: cancelSearchStep)
+        .background(KeyCapture { event in
+            guard !isPreviewing, !isComposingQuery else { return false }
+            // These keys can also be assigned to the library's view menu.
+            let target: Scope
+            if ShortcutAction.searchFiles.matches(event) { target = .files }
+            else if ShortcutAction.searchFolders.matches(event) { target = .directories }
+            else { return false }
+            if !event.isARepeat { toggleScope(target) }
+            return true
+        })
+        .onKeyPress { press in
+            guard ShortcutAction.searchExit.matches(press), !isComposingQuery, !isPreviewing else { return .ignored }
+            if press.phase == .down { cancelSearchStep() }
+            return .handled
+        }
         .onChange(of: selectedTags.isEmpty) { _, empty in
             if empty { tagStackPresentation = .closed }
         }
@@ -232,8 +246,7 @@ struct LibrarySearchPanel: View {
                 .textFieldStyle(.plain)
                 .focused(focus, equals: .searchQuery)
                 .accessibilityIdentifier("library-search-query")
-                .onSubmit(confirmResult)
-                .onKeyPress(keys: [.upArrow, .downArrow, .escape], phases: [.down, .repeat], action: handleKey)
+                .onKeyPress(action: handleKey)
                 .onChange(of: query) { _, value in
                     selectedSuggestion = nil
                     let term = GlobalSearchTerm(value)
@@ -319,19 +332,19 @@ struct LibrarySearchPanel: View {
                 Button {
                     if !isComposingQuery { switchDomain() }
                 } label: {
-                    Text("⌘0 \(domain.title)")
+                    Text("\(ShortcutAction.searchScope.label) \(domain.title)")
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .foregroundStyle(Color.accentColor)
                         .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut("0", modifiers: .command)
+                .keyboardShortcut(ShortcutAction.searchScope.shortcut)
                 .accessibilityLabel("搜索域：\(domain.title)")
-                .help("在当前范围和全局之间切换（⌘0）")
+                .help("在当前范围和全局之间切换（\(ShortcutAction.searchScope.label)）")
                 .disabled(isPreviewing)
-                scopeShortcut(.files, key: "1", label: "文件")
-                scopeShortcut(.directories, key: "2", label: "目录")
+                scopeShortcut(.files, action: .searchFiles, label: "文件")
+                scopeShortcut(.directories, action: .searchFolders, label: "目录")
             }
             Text("输入 # 搜索标签 · @ 后按空格精确匹配")
                 .fixedSize(horizontal: false, vertical: true)
@@ -347,29 +360,35 @@ struct LibrarySearchPanel: View {
     }
 
     private var navigationHint: String {
-        if tagStackPresentation.isExpanded { return "Esc 收起已选标签" }
-        let exit = mode == .exact ? "Esc 退出精确匹配" : "Esc 关闭"
-        if tagPrefix != nil { return "↑ / ↓ 选标签 · ↵ 应用 · \(exit)" }
-        return "↑ / ↓ 选结果 · ↵ 前往 · 结果区 空格预览所选文件 / Tab 回到输入框 · \(exit)"
+        let exitKey = ShortcutAction.searchExit.label
+        if tagStackPresentation.isExpanded { return "\(exitKey) 收起已选标签" }
+        let exit = mode == .exact ? "\(exitKey) 退出精确匹配" : "\(exitKey) 关闭"
+        let move = "\(ShortcutAction.searchUp.label) / \(ShortcutAction.searchDown.label)"
+        let confirm = ShortcutAction.searchConfirm.label
+        if tagPrefix != nil { return "\(move) 选标签 · \(confirm) 应用 · \(exit)" }
+        return "\(move) 选结果 · \(confirm) 前往 · 结果区 \(ShortcutAction.searchPreview.label) 预览所选文件 / \(ShortcutAction.searchInput.label) 回到输入框 · \(exit)"
     }
 
-    private func scopeShortcut(_ target: Scope, key: KeyEquivalent, label: String) -> some View {
+    private func toggleScope(_ target: Scope) {
+        scope = scope == target ? .all : target
+        focus.wrappedValue = .searchQuery
+    }
+
+    private func scopeShortcut(_ target: Scope, action: ShortcutAction, label: String) -> some View {
         let isActive = scope == target
         return Button {
-            scope = isActive ? .all : target
-            focus.wrappedValue = .searchQuery
+            toggleScope(target)
         } label: {
-            Text("⌘\(String(key.character)) \(label)")
+            Text("\(action.label) \(label)")
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
                 .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: .rect(cornerRadius: 4))
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(key, modifiers: .command)
         .accessibilityLabel("仅搜索\(label)")
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help("\(isActive ? "恢复搜索全部" : "仅搜索\(label)")（⌘\(String(key.character))）")
+        .help("\(isActive ? "恢复搜索全部" : "仅搜索\(label)")（\(action.label)）")
         .disabled(isPreviewing)
     }
 
@@ -397,8 +416,7 @@ struct LibrarySearchPanel: View {
             .focusable()
             .focusEffectDisabled()
             .focused(focus, equals: .searchResults)
-            .onKeyPress(keys: [.upArrow, .downArrow, .return, .space, .tab, .escape],
-                        phases: [.down, .repeat], action: handleKey)
+            .onKeyPress(action: handleKey)
             .onChange(of: selection) { _, result in
                 if let result { reader.scrollTo(result) }
             }
@@ -472,43 +490,40 @@ struct LibrarySearchPanel: View {
     }
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        if isComposingQuery { return .ignored }
-        switch press.key {
-        case .escape:
-            if press.phase == .down { cancelSearchStep() }
-        case .upArrow, .downArrow:
+        guard !isComposingQuery, !isPreviewing else { return .ignored }
+        let up = ShortcutAction.searchUp.matches(press)
+        if up || ShortcutAction.searchDown.matches(press) {
             if tagPrefix != nil {
                 let options = suggestions
                 guard !options.isEmpty else { return .ignored }
                 if let selectedSuggestion {
-                    let next = selectedSuggestion + (press.key == .upArrow ? -1 : 1)
+                    let next = selectedSuggestion + (up ? -1 : 1)
                     self.selectedSuggestion = min(max(0, next), options.count - 1)
                 } else {
-                    selectedSuggestion = press.key == .upArrow ? options.count - 1 : 0
+                    selectedSuggestion = up ? options.count - 1 : 0
                 }
                 return .handled
             }
             guard !results.isEmpty else { return .ignored }
             if focus.wrappedValue == .searchQuery {
-                selection = press.key == .upArrow ? results.last : results.first
+                selection = up ? results.last : results.first
                 focus.wrappedValue = .searchResults
             } else if let highlighted, let offset = results.firstIndex(of: highlighted) {
-                let next = offset + (press.key == .upArrow ? -1 : 1)
+                let next = offset + (up ? -1 : 1)
                 if results.indices.contains(next) { selection = results[next] }
             }
-        case .return:
-            guard !press.modifiers.contains(.command) else { return .ignored }
+        } else if ShortcutAction.searchConfirm.matches(press) {
             if press.phase == .down { confirmResult() }
-        case .space:
+        } else if focus.wrappedValue == .searchResults, ShortcutAction.searchPreview.matches(press) {
             if press.phase == .down, case .file(let item) = highlighted {
                 let files: [Media] = results.compactMap {
                     if case .file(let item) = $0 { item } else { nil }
                 }
                 preview(item, files)
             }
-        case .tab:
+        } else if focus.wrappedValue == .searchResults, ShortcutAction.searchInput.matches(press) {
             if press.phase == .down { focus.wrappedValue = .searchQuery }
-        default:
+        } else {
             return .ignored
         }
         return .handled
