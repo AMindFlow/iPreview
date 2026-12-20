@@ -2,11 +2,11 @@
 
 iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流、图片、常见视频和音频、多工作区、旧库迁移与媒体元信息。桌面交付范围分别记录在 [0.1.0](releases/0.1.0.md) 和 [0.2.0](releases/0.2.0.md)。[0.3.0 版本登记](releases/0.3.0.md)汇总 [#75](https://github.com/AMindFlow/iPreview/issues/75) 与用户指定的首版延续需求。[0.4.0 版本登记](releases/0.4.0.md)汇总备份、漫画、图片自动播放、视频和音乐功能的范围与验收。[0.4.1 版本登记](releases/0.4.1.md)记录本期元信息、图库与预览工作。
 
-- [0.4.3 版本登记](releases/0.4.3.md)汇总 LIB-006、[PLAT-004](../specs/official/platforms.md#plat-004-windows-组件包瘦身)、[#126](https://github.com/AMindFlow/iPreview/issues/126)、[#127](https://github.com/AMindFlow/iPreview/issues/127)及 [#128](https://github.com/AMindFlow/iPreview/issues/128)。
+- [0.4.3 版本登记](releases/0.4.3.md)汇总 LIB-006、[#126](https://github.com/AMindFlow/iPreview/issues/126)、[#127](https://github.com/AMindFlow/iPreview/issues/127)及 [#128](https://github.com/AMindFlow/iPreview/issues/128)。
 - [PRE-010 视频标题复制反馈](../specs/official/preview.md#pre-010-预览顶栏与媒体适配) · [#38](https://github.com/AMindFlow/iPreview/issues/38)。
 - [PRE-013 视频播放设置](../specs/official/preview.md#pre-013-视频播放设置) · [#135](https://github.com/AMindFlow/iPreview/issues/135)。
 - [UI-008 按钮快捷键提示](../specs/official/appearance.md#ui-008-按钮快捷键提示) · [#134](https://github.com/AMindFlow/iPreview/issues/134)。
-- [UI-009 自定义键盘快捷键](../specs/official/appearance.md#ui-009-自定义键盘快捷键) · [#137](https://github.com/AMindFlow/iPreview/issues/137)，见 [0.4.4 版本登记](releases/0.4.4.md)。
+- [0.4.4 正式版](https://github.com/AMindFlow/iPreview/releases/tag/v0.4.4)交付 [UI-009 自定义键盘快捷键](../specs/official/appearance.md#ui-009-自定义键盘快捷键)（[#137](https://github.com/AMindFlow/iPreview/issues/137)）及 [PLAT-004 Windows 组件包瘦身](../specs/official/platforms.md#plat-004-windows-组件包瘦身)（[#26](https://github.com/AMindFlow/iPreview/issues/26)），修复 [SRCH-002](../specs/official/search.md#srch-002-当前范围和全局搜索) 的 macOS 筛选取消问题。见[版本登记与验收记录](releases/0.4.4.md#验收记录)。
 - [PLAT-003 旧版桌面安装与升级体验](../specs/superseded/platforms.md#plat-003-旧版桌面安装与升级体验)，用户已撤回。
 - [原始需求快照](requirements-original.md)保存用户提供的最初文档；其中路径与旧产品名称属于原文。下表逐项映射原始范围。
 - [一期验收登记册](releases/0.1.0.md)登记已交付功能、后续细化及 PR，实际行为由 `official/` 规格定义。

@@ -4,6 +4,10 @@ iPreview 在 macOS 15+ Apple Silicon 与 Windows 11 x64 提供原生本地图片
 
 [0.1.0 验收登记册](releases/0.1.0.md)记录已交付的图库、合集、搜索和预览基线。[0.2.0 发布与验收登记](releases/0.2.0.md)记录已交付的预览与列表改进、合集删除、主题与侧栏以及搜索分类标记。[二期分工与 DAG](phase-2-collaboration.md)记录并行合流及验证边界。
 
+## 0.4.4 已发布
+
+[0.4.4 正式版](https://github.com/AMindFlow/iPreview/releases/tag/v0.4.4)支持按动作、场景和现用键位查找快捷键，可改键、查看冲突和恢复默认。当前范围与全局搜索中，再按已选的筛选键可恢复全部结果。Windows 从 0.4.3 的完整 SDK 元包切换为 WinUI 组件包，继续自包含发布。双端回装结果和断网验证范围见[0.4.4 版本登记](releases/0.4.4.md#验收记录)。
+
 ## 0.4.2 范围与验收
 
 0.4.2 支持移除当前合集中的单项引用、macOS 合集撤销与重做、双端多工作区与迁移，以及 M4A、FLAC、WAV、MP4、MOV 的标题和艺人写回。侧栏增加简洁模式与贴边唤出，视频作品进入播放时保留所选区域。按平台与提交记录的实测和待补证项见 [0.4.2 版本登记](releases/0.4.2.md#候选验收结果)。
@@ -24,4 +28,4 @@ iPreview 在 macOS 15+ Apple Silicon 与 Windows 11 x64 提供原生本地图片
 
 ## 后续工作
 
-外部样张自动获取待确认。Windows 实体触摸板验证延期。Windows 自包含构建采用 [PLAT-004 的 WinUI 组件包](../specs/official/platforms.md#plat-004-windows-组件包瘦身)，0.4.3 发布包仍使用完整 SDK。详见[未完成清单](backlog.md)、[路线图](roadmap.md)与[完整需求](requirements.md)。
+外部样张自动获取待确认。Windows 实体触摸板验证延期。详见[未完成清单](backlog.md)、[路线图](roadmap.md)与[完整需求](requirements.md)。
