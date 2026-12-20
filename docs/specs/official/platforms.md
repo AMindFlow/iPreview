@@ -1,5 +1,12 @@
 # 平台分发
 
+## PLAT-004 Windows 组件包瘦身
+
+- **要求** 将 `Microsoft.WindowsAppSDK` 2.6.5 元包替换为同版本 `Microsoft.WindowsAppSDK.WinUI` 组件包。保留 `SelfContained=true`、`WindowsAppSDKSelfContained=true` 和 Windows x64 ZIP；保留 WinUI 声明的传递依赖，不做 .NET 裁剪或 Native AOT。解压后无需网络和额外运行时即可运行。
+- **来源** [瘦身 #26](https://github.com/AMindFlow/iPreview/issues/26)、[候选 PR #27](https://github.com/AMindFlow/iPreview/pull/27)。
+- **验收** 用同一基线构建替换前后的 Release 包，比较 ZIP 和解压后的总字节数及缩减比例。核对 NuGet 依赖、Windows ML、AI、SDK 搜索、Widgets 的去留，以及 XAML、PRI 和图标。在未预装 iPreview 的受支持 Windows 11 x64 标准环境上断网解压运行，无需为 iPreview 安装额外运行时。记录系统版本、预装运行时、断网和进程模块路径，确认 iPreview 从解压目录加载 .NET、Windows App Runtime 和 WinUI。完成导入、搜索、媒体预览、键盘层级导航、文件与目录重命名、合集批量选片和重启后索引与引用恢复。交付实测 ZIP、SHA-256、提交、PR 和结果后合入。
+- **范围** 保留系统自带或其他应用依赖的共享运行时。0.4.3 正式包仍为完整 SDK 版本。当前对照与离线实测记录见 [PR #130](https://github.com/AMindFlow/iPreview/pull/130)。
+
 ## PLAT-005 首版标准安装包
 
 - **要求** macOS 15+ Apple Silicon 提供 DMG，包含 `iPreview.app`、指向 `/Applications` 的入口及安装说明。Windows 11 x64 提供每用户 EXE 安装器，可选择安装目录，创建开始菜单入口及标准卸载项。保留两端 ZIP，Windows 保留 .NET 和 Windows App SDK 自包含发布，不在安装时联网或下载运行时。
