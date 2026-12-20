@@ -249,6 +249,12 @@ extension KeyboardShortcut {
         self.init(Self.normalized(character), modifiers: modifiers)
     }
 
+    // Leave text navigation, editing and window commands to the search field.
+    var isLookupCombination: Bool {
+        modifiers.contains(.command) && !"acvxzqwhm".contains(key.character)
+            && ![.leftArrow, .rightArrow, .upArrow, .downArrow, .delete, .escape, .tab, .space].contains(key)
+    }
+
     func rejection(for action: ShortcutAction) -> String? {
         let original = action.definition.initial
         if self == original { return nil }
@@ -317,6 +323,11 @@ final class ShortcutStore {
 
     func binding(for action: ShortcutAction) -> KeyboardShortcut {
         custom[action] ?? action.definition.initial
+    }
+
+    func matches(_ action: ShortcutAction, query: String) -> Bool {
+        action.definition.title.localizedStandardContains(query)
+            || binding(for: action).displayLabel.caseInsensitiveCompare(query) == .orderedSame
     }
 
     private func conflict(for action: ShortcutAction, shortcut: KeyboardShortcut) -> ShortcutAction? {

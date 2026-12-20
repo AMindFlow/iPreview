@@ -4,6 +4,8 @@ import SwiftUI
 struct ShortcutSettings: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @FocusState private var searching: Bool
+    @State private var waitingForKey = false
     @State private var recording: ShortcutAction?
     @State private var failure: String?
     @State private var confirmingReset = false
@@ -13,9 +15,17 @@ struct ShortcutSettings: View {
             HStack {
                 Text("快捷键").font(.title2.bold())
                 Spacer()
-                TextField("搜索动作或场景", text: $query)
+                TextField("搜索动作、场景或按下组合键", text: $query)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 210)
+                    .focused($searching)
+                    .frame(width: 220)
+                    .onChange(of: searching) { if !searching { waitingForKey = false } }
+                    .background(KeyCapture(receive: lookup))
+                Button(waitingForKey ? "请按键…" : "按键查找") {
+                    searching = true
+                    waitingForKey.toggle()
+                }
+                .help("按一次要查找的键，包括空格、方向键和编辑键。再次点击取消。")
             }
             Text("点按键位即可更改。互斥场景可共用键位，系统和文本编辑键受保护。")
                 .font(.callout)
@@ -75,11 +85,22 @@ struct ShortcutSettings: View {
         }
     }
 
+    private func lookup(_ event: NSEvent) -> Bool {
+        guard searching, (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+              let key = KeyboardShortcut(event: event),
+              waitingForKey || key.isLookupCombination else { return false }
+        if !event.isARepeat {
+            query = key.displayLabel
+            waitingForKey = false
+        }
+        return true
+    }
+
     private var filteredSections: [(group: ShortcutGroup, actions: [ShortcutAction], fixed: String?)] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return ShortcutGroup.allCases.compactMap { group in
             let all = term.isEmpty || group.rawValue.localizedStandardContains(term)
-            let actions = group.actions.filter { all || $0.definition.title.localizedStandardContains(term) }
+            let actions = group.actions.filter { all || ShortcutStore.shared.matches($0, query: term) }
             let fixed = group.fixedKeys.flatMap { all || $0.localizedStandardContains(term) ? $0 : nil }
             return actions.isEmpty && fixed == nil ? nil : (group, actions, fixed)
         }
@@ -135,31 +156,32 @@ private struct ShortcutRecorder: View {
         .padding(28)
         .frame(width: 390)
         .background(KeyCapture { event in
-            guard !event.isARepeat else { return }
+            guard !event.isARepeat else { return true }
             guard let binding = KeyboardShortcut(event: event) else {
                 error = "无法识别该键位，请重新录入。"
-                return
+                return true
             }
-            if binding == .cancelAction { dismiss(); return }
+            if binding == .cancelAction { dismiss(); return true }
             if let reason = ShortcutStore.shared.assign(binding, to: action) {
                 error = "\(binding.displayLabel) · \(reason)"
             } else {
                 dismiss()
             }
+            return true
         })
     }
 }
 
-// Capture before menu key equivalents and default buttons, only inside the recording sheet.
-private struct KeyCapture: NSViewRepresentable {
-    let receive: (NSEvent) -> Void
+// Handle only keys claimed by this window before menu key equivalents and default buttons.
+struct KeyCapture: NSViewRepresentable {
+    let receive: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> CaptureView { CaptureView() }
     func updateNSView(_ view: CaptureView, context: Context) { view.receive = receive }
     static func dismantleNSView(_ view: CaptureView, coordinator: ()) { view.stop() }
 
     final class CaptureView: NSView {
-        var receive: ((NSEvent) -> Void)?
+        var receive: ((NSEvent) -> Bool)?
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -167,9 +189,9 @@ private struct KeyCapture: NSViewRepresentable {
             stop()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, event.window === window else { return event }
-                self.receive?(event)
-                return nil
+                guard let self, let window = self.window, event.window === window,
+                      window.attachedSheet == nil else { return event }
+                return self.receive?(event) == true ? nil : event
             }
         }
 

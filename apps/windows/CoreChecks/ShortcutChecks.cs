@@ -6,12 +6,22 @@ internal static class ShortcutChecks
     public static void Run()
     {
         var defaults = new Shortcuts();
+        Shortcut[] Lookup(string query) =>
+            Shortcuts.Actions.Where(action => defaults.Matches(action, query)).Select(action => action.Id).ToArray();
+        Check(Lookup("Ctrl+1").SequenceEqual([Shortcut.ListView, Shortcut.Files]), "lookup across scenes");
+        Check(Lookup("ctrl+shift+f").SequenceEqual([Shortcut.FindAll]), "exact chord");
+        Check(Lookup("画廊").Contains(Shortcut.GalleryView) && Lookup("Space").Contains(Shortcut.Play), "name or key");
+        foreach (var chord in new[] { "Ctrl+1", "Ctrl+Shift+F", "F2" })
+            Check(Shortcuts.IsLookupCombination(chord), chord);
+        foreach (var chord in new[] { "A", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+Z", "Ctrl+←" })
+            Check(!Shortcuts.IsLookupCombination(chord), chord);
         Check(Shortcuts.Actions.Length == Enum.GetValues<Shortcut>().Length - 1, "missing action");
         foreach (var action in Shortcuts.Actions)
         {
             var map = new Shortcuts();
             Check(map.Resolve(action.Scenes, action.Default) == action.Id, action.Title);
             Check(map.Change(action.Id, "Ctrl+K") == null, action.Title);
+            Check(map.Matches(action, "Ctrl+K") && !map.Matches(action, action.Default), "lookup current binding");
             var saved = map.Save();
             Check(saved.Contains(action.Id.ToString()), "stable action name");
             var restored = Shortcuts.Load(saved);

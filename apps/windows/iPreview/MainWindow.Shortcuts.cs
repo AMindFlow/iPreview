@@ -58,14 +58,49 @@ public sealed partial class MainWindow
     private FrameworkElement ShortcutSettingsPage()
     {
         var panel = new StackPanel { Spacing = 10 };
-        var filter = new TextBox { PlaceholderText = "查找动作" };
+        var filter = new TextBox { PlaceholderText = "查找动作或按下组合键" };
+        filter.TextCompositionStarted += TextCompositionStarted;
+        filter.TextCompositionEnded += TextCompositionEnded;
+        var lookup = new Button { Content = "按键查找" };
+        ToolTipService.SetToolTip(lookup, "按一次要查找的键，包括空格、方向键和编辑键。再次点击取消。");
+        var waitingForKey = false;
+        void WaitForKey(bool waiting)
+        {
+            waitingForKey = waiting;
+            lookup.Content = waiting ? "请按键…" : "按键查找";
+        }
+        void Lookup(object sender, KeyRoutedEventArgs args)
+        {
+            if (IsComposingText || args.Key is VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu) return;
+            var chord = Chord(args);
+            if (chord.Length == 0 || !(waitingForKey || Shortcuts.IsLookupCombination(chord))) return;
+            args.Handled = true;
+            if (args.KeyStatus.WasKeyDown) return;
+            WaitForKey(false);
+            filter.Text = chord;
+            filter.SelectAll();
+        }
+        lookup.Click += (_, _) =>
+        {
+            lookup.Focus(FocusState.Programmatic);
+            WaitForKey(!waitingForKey);
+        };
+        lookup.LostFocus += (_, _) => WaitForKey(false);
+        lookup.PreviewKeyDown += (_, args) =>
+        {
+            if (waitingForKey) Lookup(lookup, args);
+        };
+        filter.PreviewKeyDown += Lookup;
         AutomationProperties.SetName(filter, "查找快捷键动作");
         var resetAll = new Button { Content = "全部恢复默认" };
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(filter);
-        Grid.SetColumn(resetAll, 1);
+        Grid.SetColumn(lookup, 1);
+        header.Children.Add(lookup);
+        Grid.SetColumn(resetAll, 2);
         header.Children.Add(resetAll);
         panel.Children.Add(header);
         panel.Children.Add(new TextBlock
@@ -100,6 +135,7 @@ public sealed partial class MainWindow
                     Registry.SetValue(PreferencesKey, ShortcutsValue, updated.Save());
                 failure.IsOpen = false;
                 shortcuts = updated;
+                if (!string.IsNullOrWhiteSpace(filter.Text)) Render();
                 Refresh();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
@@ -116,7 +152,7 @@ public sealed partial class MainWindow
             var query = filter.Text.Trim();
             foreach (var group in Shortcuts.Actions.GroupBy(a => a.Group))
             {
-                var matching = group.Where(a => a.Title.Contains(query) || group.Key.Contains(query)).ToArray();
+                var matching = group.Where(a => shortcuts.Matches(a, query)).ToArray();
                 var native = group.Key == Shortcuts.Editing && (Shortcuts.Native.Contains(query) || group.Key.Contains(query));
                 if (matching.Length == 0 && !native) continue;
                 results.Children.Add(new TextBlock { Text = group.Key, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
@@ -192,11 +228,7 @@ public sealed partial class MainWindow
                 results.Children.Add(new TextBlock { Text = "未找到匹配动作" });
         }
         filter.TextChanged += (_, _) => Render();
-        resetAll.Click += (_, _) =>
-        {
-            Save(new Shortcuts());
-            Render();
-        };
+        resetAll.Click += (_, _) => Save(new Shortcuts());
         resetAll.IsEnabled = Shortcuts.Actions.Any(a => shortcuts[a.Id] != a.Default);
         Render();
         return panel;

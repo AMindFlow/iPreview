@@ -137,6 +137,16 @@ struct LibrarySearchPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("library-search-panel")
+        .background(KeyCapture { event in
+            guard !isPreviewing, !isComposingQuery else { return false }
+            // These keys can also be assigned to the library's view menu.
+            let target: Scope
+            if ShortcutAction.searchFiles.matches(event) { target = .files }
+            else if ShortcutAction.searchFolders.matches(event) { target = .directories }
+            else { return false }
+            if !event.isARepeat { toggleScope(target) }
+            return true
+        })
         .onKeyPress { press in
             guard ShortcutAction.searchExit.matches(press), !isComposingQuery, !isPreviewing else { return .ignored }
             if press.phase == .down { cancelSearchStep() }
@@ -359,11 +369,15 @@ struct LibrarySearchPanel: View {
         return "\(move) 选结果 · \(confirm) 前往 · 结果区 \(ShortcutAction.searchPreview.label) 预览所选文件 / \(ShortcutAction.searchInput.label) 回到输入框 · \(exit)"
     }
 
+    private func toggleScope(_ target: Scope) {
+        scope = scope == target ? .all : target
+        focus.wrappedValue = .searchQuery
+    }
+
     private func scopeShortcut(_ target: Scope, action: ShortcutAction, label: String) -> some View {
         let isActive = scope == target
         return Button {
-            scope = isActive ? .all : target
-            focus.wrappedValue = .searchQuery
+            toggleScope(target)
         } label: {
             Text("\(action.label) \(label)")
                 .padding(.horizontal, 5)
@@ -372,7 +386,6 @@ struct LibrarySearchPanel: View {
                 .background(isActive ? Color.accentColor.opacity(0.15) : .clear, in: .rect(cornerRadius: 4))
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(action.shortcut)
         .accessibilityLabel("仅搜索\(label)")
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .help("\(isActive ? "恢复搜索全部" : "仅搜索\(label)")（\(action.label)）")

@@ -119,6 +119,12 @@ internal sealed class Shortcuts
 
     public string this[Shortcut action] => overrides.GetValueOrDefault(action, Definitions[action].Default);
 
+    public bool Matches(ShortcutDefinition action, string query) =>
+        action.Group.Contains(query) || action.Title.Contains(query) ||
+        this[action.Id].Equals(query, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsLookupCombination(string chord) => Allowed(chord, Search);
+
     public Shortcut Resolve(ShortcutScene scene, string chord)
     {
         foreach (var action in Actions)

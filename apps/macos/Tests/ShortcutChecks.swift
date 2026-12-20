@@ -17,12 +17,29 @@ struct ShortcutChecks {
         }
         precondition(!store.hasChanges)
 
+        func lookup(_ query: String) -> [ShortcutAction] {
+            ShortcutAction.allCases.filter { store.matches($0, query: query) }
+        }
+        precondition(lookup("⌘1") == [.browseList, .searchFiles])
+        precondition(lookup("⇧⌘f") == [.searchGlobal])
+        precondition(lookup("画廊").contains(.browseGallery))
+        precondition(lookup("空格").contains(.previewPlay))
+        for key: KeyEquivalent in ["1", "f", ","] {
+            precondition(KeyboardShortcut(key).isLookupCombination)
+            precondition(!KeyboardShortcut(key, modifiers: []).isLookupCombination)
+        }
+        for key: KeyEquivalent in ["a", "c", "x", "v", "z", .delete, .leftArrow] {
+            precondition(!KeyboardShortcut(key).isLookupCombination)
+        }
+
         let list = KeyboardShortcut("1")
         let alternate = KeyboardShortcut("2", modifiers: [.option, .command])
         precondition(store.assign(list, to: .importFolder)?.contains("列表视图") == true)
         precondition(store.binding(for: .importFolder) == KeyboardShortcut("o"))
         precondition(store.assign(alternate, to: .browseGallery) == nil)
         precondition(store.assign(alternate, to: .searchScope) == nil)
+        precondition(lookup("⌥⌘2") == [.browseGallery, .searchScope])
+        precondition(lookup("⌘2") == [.searchFolders])
         precondition(store.assign(alternate, to: .settings) != nil)
         precondition(store.assign(KeyboardShortcut("2"), to: .browseList) == nil)
         precondition(store.assign(KeyboardShortcut("2"), to: .browseGallery)?.contains("列表视图") == true)
@@ -49,6 +66,8 @@ struct ShortcutChecks {
         precondition(reopened.assign(list, to: .browseList) == nil)
         precondition(reopened.binding(for: .browseGallery) == alternate)
         reopened.resetAll()
+        precondition(!reopened.matches(.browseGallery, query: "⌥⌘2"))
+        precondition(reopened.matches(.browseGallery, query: "⌘2"))
         precondition(!ShortcutStore(defaults: defaults).hasChanges)
 
         let examples: [(UInt16, String, NSEvent.ModifierFlags, String)] = [
