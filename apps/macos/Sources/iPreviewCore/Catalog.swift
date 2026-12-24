@@ -59,6 +59,8 @@ public actor Catalog {
                     let migration = try Self.migrationURL(named: name, in: appBundle)
                     try database.script(String(contentsOf: migration, encoding: .utf8))
                 }
+                let photos = try Self.migrationURL(named: "photo-index", in: appBundle)
+                try database.script(String(contentsOf: photos, encoding: .utf8))
                 if version < Self.migrations.count {
                     _ = try Self.catalogVersion(in: database, file: file, schema: schema)
                 }
@@ -252,15 +254,17 @@ public actor Catalog {
 
     @discardableResult
     public func createAlbum(named name: String, mediaID: Int64? = nil) throws -> Int64 {
+        try createAlbum(named: name, mediaIDs: mediaID.map { [$0] } ?? [])
+    }
+
+    public func createAlbum(named name: String, mediaIDs: [Int64]) throws -> Int64 {
         let (id, receipt) = try database.transaction {
             try database.execute("INSERT INTO albums (name) VALUES (?)", [.text(try validatedAlbumName(name))])
             let id = database.insertedID
-            if let mediaID {
-                try database.execute(
-                    "INSERT INTO album_media (album_id, media_id, position) VALUES (?, ?, 0)",
-                    [.integer(id), .integer(mediaID)]
-                )
-            }
+            try database.repeated(
+                "INSERT INTO album_media (album_id, media_id, position) VALUES (?, ?, ?)",
+                bindings: mediaIDs.enumerated().map { [.integer(id), .integer($1), .integer(Int64($0))] }
+            )
             return (id, AlbumHistoryChange(albumID: id, expected: try albumHistoryState(id), restored: nil,
                                            dataVersion: try scanVersion()))
         }

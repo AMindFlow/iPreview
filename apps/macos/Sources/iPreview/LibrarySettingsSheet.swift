@@ -152,7 +152,7 @@ struct LibrarySettingsSheet: View {
                     Button("恢复组织备份…", action: openRestore)
                 }
                 .disabled(model.isWorking)
-                Text("JSON 保存资料库组织与相对路径。恢复时，请在空资料库中为备份的每个来源选择目录。")
+                Text("JSON 保存资料库组织、相对路径及手动修正的照片时间、地点、标签和来源。恢复时，请在空资料库中为备份的每个来源选择目录。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

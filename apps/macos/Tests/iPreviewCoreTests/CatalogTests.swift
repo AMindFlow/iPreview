@@ -36,6 +36,7 @@ struct CatalogChecks {
             return
         }
 
+        try await checkPhotos()
         try checkPhotoSpreads()
         try checkVideoSeek()
         try checkLayouts()
@@ -2149,7 +2150,7 @@ struct CatalogChecks {
     }
 }
 
-private struct Fixtures {
+struct Fixtures {
     private let root: URL
 
     init() throws {
@@ -2199,16 +2200,16 @@ private struct CheckFailure: LocalizedError {
     var errorDescription: String? { "Catalog check failed at \(location)" }
 }
 
-private func verify(_ condition: @autoclosure () -> Bool, line: UInt = #line) throws {
+func verify(_ condition: @autoclosure () -> Bool, line: UInt = #line) throws {
     guard condition() else { throw CheckFailure(location: "line \(line)") }
 }
 
-private func required<T>(_ value: T?, line: UInt = #line) throws -> T {
+func required<T>(_ value: T?, line: UInt = #line) throws -> T {
     guard let value else { throw CheckFailure(location: "line \(line)") }
     return value
 }
 
-private func expectError<T, Failure: Error>(
+func expectError<T, Failure: Error>(
     _ type: Failure.Type,
     line: UInt = #line,
     operation: () throws -> T
@@ -2221,7 +2222,7 @@ private func expectError<T, Failure: Error>(
     throw CheckFailure(location: "line \(line)")
 }
 
-private func expectAsyncError<T, Failure: Error>(
+func expectAsyncError<T, Failure: Error>(
     _ type: Failure.Type,
     line: UInt = #line,
     operation: () async throws -> T

@@ -2,6 +2,7 @@
 
 iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流、图片、常见视频和音频、多工作区、旧库迁移与媒体元信息。桌面交付范围分别记录在 [0.1.0](releases/0.1.0.md) 和 [0.2.0](releases/0.2.0.md)。[0.3.0 版本登记](releases/0.3.0.md)汇总 [#75](https://github.com/AMindFlow/iPreview/issues/75) 与用户指定的首版延续需求。[0.4.0 版本登记](releases/0.4.0.md)汇总备份、漫画、图片自动播放、视频和音乐功能的范围与验收。[0.4.1 版本登记](releases/0.4.1.md)记录本期元信息、图库与预览工作。
 
+- [0.5.0 macOS 照片分类与库内修正](releases/0.5.0.md) · [META-003](../specs/spike/metadata.md#meta-003-照片分类与库内修正) · [#136](https://github.com/AMindFlow/iPreview/issues/136)。
 - [0.4.3 版本登记](releases/0.4.3.md)汇总 LIB-006、[#126](https://github.com/AMindFlow/iPreview/issues/126)、[#127](https://github.com/AMindFlow/iPreview/issues/127)及 [#128](https://github.com/AMindFlow/iPreview/issues/128)。
 - [PRE-010 视频标题复制反馈](../specs/official/preview.md#pre-010-预览顶栏与媒体适配) · [#38](https://github.com/AMindFlow/iPreview/issues/38)。
 - [PRE-013 视频播放设置](../specs/official/preview.md#pre-013-视频播放设置) · [#135](https://github.com/AMindFlow/iPreview/issues/135)。
