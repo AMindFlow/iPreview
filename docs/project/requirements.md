@@ -10,6 +10,7 @@ iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流�
 - [PLAT-003 旧版桌面安装与升级体验](../specs/superseded/platforms.md#plat-003-旧版桌面安装与升级体验)，用户已撤回。
 - [原始需求快照](requirements-original.md)保存用户提供的最初文档；其中路径与旧产品名称属于原文。下表逐项映射原始范围。
 - [一期验收登记册](releases/0.1.0.md)登记已交付功能、后续细化及 PR，实际行为由 `official/` 规格定义。
+- [META-004 照片人物自动分组](../specs/spike/metadata.md#meta-004-照片人物自动分组) · [#145](https://github.com/AMindFlow/iPreview/issues/145) 从 [#136](https://github.com/AMindFlow/iPreview/issues/136) 独立立项，待排期。
 - [未完成需求](backlog.md)单独登记部分完成、待实施、待决策和待验收项，使用原规格编号追踪。
 - [路线图](roadmap.md)记录先后依赖。[一期分工](phase-1-collaboration.md)和[二期分工](phase-2-collaboration.md)保留实际工作包及 DAG。[总体 Issue #3](https://github.com/AMindFlow/iPreview/issues/3)追踪整个产品。
 - [0.2.0 发布与验收](releases/0.2.0.md)记录交付范围和剩余工作。[预览体验 #57](https://github.com/AMindFlow/iPreview/issues/57)见 [PRE-007、010](../specs/official/preview.md#pre-007-space-打开和关闭预览)和[待验证的 PRE-008 增量](../specs/spike/preview.md#pre-008-长按方向键连续切换)。
