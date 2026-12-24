@@ -122,9 +122,38 @@ extension CatalogChecks {
         try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: dest)
         let restored = try await restore.indexPhotos(restore.snapshot().media)
         try verify(restored.map(\.fields) == latest.map(\.fields))
+        let originalAlbums = persisted.albums
+        try await expectAsyncError((any Error).self) {
+            try await reopened.createAlbum(named: "失效引用", mediaIDs: [photos[0].id, -1])
+        }
+        let after = try await reopened.snapshot()
+        try verify(after.albums == originalAlbums)
         let currentBytes = try persisted.media.map { try Data(contentsOf: $0.readableURL()) }
         try verify(currentBytes == bytes)
-        try await reopened.deleteSource(snapshot.sources[0].id, expectedDataVersion: persisted.dataVersion)
+        let phone = try photos[0].media.readableURL()
+        let offline = fixtures.directory("temporarily-unavailable.jpg")
+        try FileManager.default.moveItem(at: phone, to: offline)
+        let missing = try await reopened.indexPhotos([photos[0].media])
+        try verify(!missing[0].readable && missing[0].fields == latest[0].fields)
+        try FileManager.default.copyItem(at: photos[2].media.readableURL(), to: phone)
+        // The source changed after preview, without a fresh index read.
+        try await expectAsyncError(PhotoEditError.self) { try await reopened.savePhotoChanges([plan[0].inverse]) }
+        let replacement = try await reopened.indexPhotos([photos[0].media])
+        try verify(replacement[0].original == photos[2].original && replacement[0].fields.tags == latest[0].fields.tags)
+        try await expectAsyncError(PhotoEditError.self) { try await reopened.savePhotoChanges([plan[0].inverse]) }
+        let web = photos[2].media
+        try FileManager.default.moveItem(at: web.readableURL(), to: fixtures.directory("lost.jpg"))
+        try await reopened.update(source: web.source, entries: SourceScanner.rescan(web.source))
+        let cleanup = try await reopened.previewCleanup(web.source)
+        try verify(cleanup.photoCorrections == 1)
+        let camera = photos[1].media
+        do {
+            _ = try await reopened.renameSourceItem(sourceID: camera.source.id, path: camera.relativePath,
+                                                     mediaID: camera.id, to: "03-web")
+            try verify(false)
+        } catch SourceRenameError.indexedCollision {}
+        let current = try await reopened.snapshot()
+        try await reopened.deleteSource(snapshot.sources[0].id, expectedDataVersion: current.dataVersion)
         let count = try fixtures.scalar("SELECT count(*) FROM photo_index")
         try verify(count == 0)
     }

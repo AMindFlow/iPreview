@@ -7,6 +7,7 @@
 | [LIB-006](../specs/official/library.md#lib-006-两种视频作品结构) | 本地结构已验收，自动获取延后 | 双端已接入本地作品目录及其随附样张。免费候选未能覆盖可核实的片方样张。 | 外部样张自动获取另行排期，见[调研与验收](releases/0.4.3.md)。 |
 | [LIB-008](../specs/official/library.md#lib-008-单项连续重命名与系统回收) | 0.4.1 候选核验 | 连续单项重命名和系统回收，见[0.4.1 版本登记](releases/0.4.1.md)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
 | [META-001](../specs/official/metadata.md#独立音频) | 0.4.1 候选核验 | 0.4.0 已提供视频元信息。0.4.1 补齐[独立音频](../specs/official/metadata.md#独立音频)。 | 见[0.4.1 版本验收](releases/0.4.1.md)。 |
+| [META-003](../specs/official/metadata.md#meta-003-照片分类与库内修正) | 0.5.0 macOS 候选 | [#136](https://github.com/AMindFlow/iPreview/issues/136) 首批范围见[核验清单](releases/0.5.0.md)。Windows 延后。 | 照片原件写回、人物、网页信息提取和反向搜图需另行确认和验证。 |
 | [PLAT-001](../specs/spike/platforms.md#plat-001-ios-原生体验) | 待排期 | iOS 原生导入与触屏预览范围。 | 先确认媒体和来源，再独立构建与 iOS 实机验收。 |
 | [PLAT-002](../specs/spike/platforms.md#plat-002-旧版浏览器与局域网工作流) | 待产品与权限决定 | 是否保留浏览器／局域网入口、认证、移动端编辑及边界。 | 当前桌面应用不开放服务；决定后再验收可信／未授权设备。 |
 

@@ -202,7 +202,7 @@ struct LibraryView: View {
         }
         .sheet(item: $cleanupPlan, onDismiss: focusBrowser) { plan in
             SourceMaintenanceSheet(title: "清理「\(plan.source.name)」的失效索引", path: nil,
-                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用和 \(plan.coverReferences) 条封面引用。原始文件保持原状。",
+                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用、\(plan.coverReferences) 条封面引用和 \(plan.photoCorrections) 条照片修正。原始文件保持原状。",
                                    paths: plan.paths, action: "清理") {
                 cleanupPlan = nil
                 Task { await model.cleanMissing(plan) }
@@ -278,7 +278,7 @@ struct LibraryView: View {
                 }
             }
         } message: { target in
-            Text("将删除「\(target.source.name)」的索引、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
+            Text("将删除「\(target.source.name)」的索引、照片修正、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
         }
         .alert("将文件移到废纸篓？", isPresented: Binding(
             get: { mediaTrash != nil },

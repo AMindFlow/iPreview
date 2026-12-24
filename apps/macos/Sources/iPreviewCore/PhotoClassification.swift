@@ -101,9 +101,10 @@ public struct ClassifiedPhoto: Identifiable, Equatable, Sendable {
     public let media: Media
     public var id: Int64 { media.id }
     let stamp: PhotoStamp?
-    public var modified: Date? { stamp?.modified }
+    let liveStamp: PhotoStamp?
+    public var modified: Date? { liveStamp?.modified }
     public internal(set) var original: PhotoFields
-    public internal(set) var readable: Bool
+    public var readable: Bool { stamp != nil && stamp == liveStamp }
     public internal(set) var analyzed: Bool
     var overrides: PhotoOverrides
 

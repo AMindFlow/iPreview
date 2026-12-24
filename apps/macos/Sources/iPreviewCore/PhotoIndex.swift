@@ -4,14 +4,20 @@ import SQLite3
 import Vision
 
 struct PhotoStamp: Codable, Equatable, Sendable {
-    let modified: Date
-    let size: Int
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let seconds: Int
+    let nanoseconds: Int
+    var modified: Date { Date(timeIntervalSince1970: Double(seconds) + Double(nanoseconds) / 1_000_000_000) }
 
     init?(_ url: URL) {
-        guard let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
-              let date = info.contentModificationDate, let size = info.fileSize else { return nil }
-        modified = date
+        guard case let .file(device, inode, size, seconds, nanoseconds, _, _) = SourceFileStamp(at: url.path) else { return nil }
+        self.device = device
+        self.inode = inode
         self.size = size
+        self.seconds = seconds
+        self.nanoseconds = nanoseconds
     }
 }
 
@@ -57,10 +63,12 @@ private struct PhotoMetadata: Codable, Equatable, Sendable {
 }
 
 private enum PhotoReader {
-    static func read(_ media: Media, cached: PhotoMetadata?) async -> PhotoMetadata? {
-        guard let url = try? media.readableURL(), let stamp = PhotoStamp(url) else { return nil }
-        if cached?.stamp == stamp { return cached }
-        return autoreleasepool { PhotoMetadata.read(url, stamp: stamp) }
+    static func read(_ media: Media, cached: PhotoMetadata?) async -> (PhotoMetadata?, PhotoStamp?) {
+        guard let url = try? media.readableURL(), let stamp = PhotoStamp(url) else { return (cached, nil) }
+        if let cached, cached.stamp == stamp { return (cached, stamp) }
+        let info = autoreleasepool { PhotoMetadata.read(url, stamp: stamp) }
+        // An unreadable replacement must not inherit the old image's location or automatic tags.
+        return (info, stamp)
     }
 
     static func classify(_ photo: ClassifiedPhoto) async throws -> [String] {
@@ -139,11 +147,11 @@ extension Catalog {
         for item in media where item.kind == .image {
             try Task.checkCancellation()
             let (cached, overrides) = try cachedPhoto(item.id)
-            let fresh = await PhotoReader.read(item, cached: cached)
-            if let fresh, fresh != cached { updates.append([.integer(item.id), try photoJSON(fresh)]) }
-            let info = fresh ?? cached
-            photos.append(ClassifiedPhoto(media: item, stamp: info?.stamp, original: info?.fields ?? PhotoFields(),
-                                          readable: fresh != nil, analyzed: info?.analyzed ?? false, overrides: overrides))
+            let (info, live) = await PhotoReader.read(item, cached: cached)
+            if info != cached { updates.append([.integer(item.id), try info.map(photoJSON) ?? .null]) }
+            photos.append(ClassifiedPhoto(media: item, stamp: info?.stamp, liveStamp: live,
+                                          original: info?.fields ?? PhotoFields(), analyzed: info?.analyzed ?? false,
+                                          overrides: overrides))
         }
         try cachePhotos(updates)
         return photos
@@ -177,7 +185,10 @@ extension Catalog {
             var values: [Int64: PhotoOverrides] = [:]
             for change in changes where change.changed {
                 let (cached, current) = try cachedPhoto(change.id)
-                guard current == change.before.overrides, cached?.stamp == change.before.stamp else {
+                let before = change.before
+                let live = (try? before.media.readableURL()).flatMap(PhotoStamp.init)
+                guard current == before.overrides, cached?.stamp == before.stamp,
+                      live == before.liveStamp else {
                     throw PhotoEditError(message: "照片信息已变化，请重新打开照片分类后再试。")
                 }
                 values[change.id] = change.overrides
