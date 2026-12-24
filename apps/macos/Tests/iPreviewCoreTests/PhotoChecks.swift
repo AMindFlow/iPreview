@@ -122,6 +122,14 @@ extension CatalogChecks {
         try await restore.restorePortableBackup(backup, preview: preview, dataDirectory: dest)
         let restored = try await restore.indexPhotos(restore.snapshot().media)
         try verify(restored.map(\.fields) == latest.map(\.fields))
+        try fixtures.sql("""
+            UPDATE photo_index SET metadata = json_set(metadata, '$.stamp', json('{"modified":1234,"size":512}'))
+            WHERE media_id = \(photos[0].id)
+            """)
+        let rebuilt = try await reopened.indexPhotos(persisted.media)
+        try verify(rebuilt == latest)
+        let validStamps = try fixtures.scalar("SELECT COUNT(*) FROM photo_index WHERE json_extract(metadata,'$.stamp.device') IS NOT NULL")
+        try verify(validStamps == 5)
         let originalAlbums = persisted.albums
         try await expectAsyncError((any Error).self) {
             try await reopened.createAlbum(named: "失效引用", mediaIDs: [photos[0].id, -1])

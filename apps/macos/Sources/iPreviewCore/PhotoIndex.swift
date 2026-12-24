@@ -126,9 +126,14 @@ extension Catalog {
         }.first
         guard let row else { return (nil, PhotoOverrides()) }
         let decoder = JSONDecoder()
-        let cached = row.0.isEmpty ? nil : try decoder.decode(PhotoMetadata.self, from: Data(row.0.utf8))
         let edits = row.1.isEmpty ? PhotoOverrides() : try decoder.decode(PhotoOverrides.self, from: Data(row.1.utf8))
-        return (cached, edits)
+        guard !row.0.isEmpty else { return (nil, edits) }
+        do {
+            return (try decoder.decode(PhotoMetadata.self, from: Data(row.0.utf8)), edits)
+        } catch is DecodingError {
+            // An obsolete cache stamp can be rebuilt. User corrections must always decode independently.
+            return (nil, edits)
+        }
     }
 
     private func cachePhotos(_ rows: [[SQLiteValue]]) throws {
