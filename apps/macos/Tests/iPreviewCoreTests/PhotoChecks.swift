@@ -104,6 +104,10 @@ extension CatalogChecks {
             """, url: link)
         try verify(page.url == link && page.title == "海风 & 海浪" && page.author == "林一")
         try verify(page.caption == "雨后 海岸" && page.published == "2019-06-03")
+        for invalid in ["http://example.org/", "https://user@example.org/", "https://127.0.0.1/", "https://[::1]/",
+                        "https://localhost/", "https://printer.local/", "https://example.org:8443/", "file:///private/"] {
+            try await expectAsyncError(PhotoEditError.self) { try await PhotoSourcePage.fetch(invalid) }
+        }
         let graph = """
             <html><head><title>网站</title><script type="application/ld+json">{"@graph":[
               {"@type":"WebPage","@id":"https://example.org/revised#webpage"},

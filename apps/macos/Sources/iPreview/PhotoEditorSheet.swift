@@ -214,7 +214,7 @@ struct PhotoEditorSheet: View {
                                 if sourcePage?.url != source.trimmedPhotoInput { sourcePage = nil }
                             }
                         if photos.count == 1 {
-                            Button("核对网页来源…") { showingSource = true }
+                            Button("网页来源与搜图…") { showingSource = true }
                         }
                     }
                 }
