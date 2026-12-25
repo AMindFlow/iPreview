@@ -104,6 +104,17 @@ extension CatalogChecks {
             """, url: link)
         try verify(page.url == link && page.title == "海风 & 海浪" && page.author == "林一")
         try verify(page.caption == "雨后 海岸" && page.published == "2019-06-03")
+        let graph = """
+            <html><head><title>网站</title><script type="application/ld+json">{"@graph":[
+              {"@type":"WebSite","creator":{"name":"设计公司"}},
+              {"@type":"NewsArticle","url":"https://example.org/other","datePublished":"2000-01-01"},
+              {"@type":"Article","mainEntityOfPage":{"@id":"https://example.org/revised"},"headline":"原文","author":{"name":"作者"}}
+            ]}</script></head></html>
+            """
+        let article = try PhotoSourcePage.extract(html: graph, url: link)
+        try verify(article.title == "原文" && article.author == "作者" && article.published.isEmpty)
+        let ambiguous = try PhotoSourcePage.extract(html: graph, url: "https://example.org")
+        try verify(ambiguous.title == "网站" && ambiguous.author.isEmpty && ambiguous.published.isEmpty)
         let partial = try PhotoSourcePage.extract(html: "<html><head><title>无署名</title></head></html>", url: link)
         try verify(partial.title == "无署名" && partial.author.isEmpty && partial.published.isEmpty)
         for unsafe in ["<html><body>无元数据</body></html>", "<!ENTITY x SYSTEM 'file:///private'><title>&x;</title>"] {
