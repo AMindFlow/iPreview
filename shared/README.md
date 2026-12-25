@@ -31,3 +31,7 @@
 ### 人物分组
 
 [照片附表](migrations/photo-index.sql)中的 `photo_face_scans` 按媒体 ID 记录成功分析时的文件身份，含无脸照片。`photo_faces` 以左上角为原点保存归一化人脸框，关联媒体和 `photo_people` 中的人物。特征列仅供本地 Vision 使用，存放对齐人脸区域的 revision 2 图像特征向量。每张照片对一个人物最多一处归属。命名、拆分与合并在事务内保存，已人工处理的失联成员禁止通过重命名被覆盖。删除媒体时级联清理人脸并删除空组。便携 JSON 不导出人物姓名、分组和特征。Windows 暂未接入这些附表。
+
+### 照片原件备份
+
+[照片附表](migrations/photo-index.sql)中的 photo_originals 按媒体 ID 记录每次 JPEG 替换前后的 SHA-256 和版本 UUID。对应完整备份及恢复说明位于工作区 Photo Originals 的版本子目录。备份随工作区迁移，不进入便携 JSON。移除媒体时记录级联删除，已有备份文件保留。仅 macOS 已实现。请勿使用尚未支持该目录的客户端迁移含照片备份的工作区。

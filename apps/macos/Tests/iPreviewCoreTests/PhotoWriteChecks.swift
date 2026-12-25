@@ -49,6 +49,10 @@ extension CatalogChecks {
         let untouched = try paths.map { try Data(contentsOf: $0) }
         try verify(untouched == initial)
         let fresh = try await catalog.indexPhotos(media)
+        var tags = PhotoEdit()
+        tags.tags = .add(["仅标签"])
+        let libraryOnly = await catalog.previewPhotoWrites(try tags.preview(fresh))
+        try verify(libraryOnly.allSatisfy { !$0.writable })
         try verify(fresh.allSatisfy { $0.fields.location == place && $0.fields.tags == ["测试"] })
         // Simulate an external replacement and a failed database commit after staging.
         try initial[1].write(to: paths[4], options: .atomic)
@@ -83,6 +87,10 @@ extension CatalogChecks {
             let saved = try Data(contentsOf: copy)
             let beforePixels = try pixels(initial[i]), afterPixels = try pixels(now)
             try verify(now != initial[i] && saved == initial[i] && beforePixels == afterPixels)
+            let scan = Data([0xff, 0xda])
+            let oldStart = try required(initial[i].range(of: scan)?.lowerBound)
+            let newStart = try required(now.range(of: scan)?.lowerBound)
+            try verify(now[newStart...] == initial[i][oldStart...])
             try verify(after[i].original.taken == "2026-01-31 23:45:00 -03:30" && after[i].original.source == photos[i].original.source)
             let point = after[i].original.location
             try verify(abs((point.latitude ?? 0) - 35.111111) < 0.000001 && abs((point.longitude ?? 0) + 123.222222) < 0.000001)

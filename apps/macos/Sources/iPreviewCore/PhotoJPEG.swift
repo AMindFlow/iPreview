@@ -7,14 +7,12 @@ struct PhotoJPEG {
     let taken: String?
     let coordinates: (Double, Double)?
 
-    private static let unsupported = Mp3EditError.unsupportedContainer
-
     func updating(_ input: Data) throws -> Data {
-        let unsupported = Self.unsupported
+        let unsupported = Mp3EditError.unsupportedContainer
         guard input.startIndex == 0, input.starts(with: [0xff, 0xd8]), input.suffix(2) == Data([0xff, 0xd9]),
               let source = CGImageSourceCreateWithData(input as CFData, nil),
               CGImageSourceGetType(source) as String? == "public.jpeg",
-              CGImageSourceGetCount(source) == 1 else { throw unsupported }
+              CGImageSourceGetCount(source) == 1, CGImageSourceGetStatus(source) == .statusComplete else { throw unsupported }
         let signature: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0, 0]
         var found: Range<Int>?
         var start = 2
@@ -117,6 +115,7 @@ struct PhotoJPEG {
         var result = input
         result.replaceSubrange(range, with: [0xff, 0xe1, UInt8(size >> 8), UInt8(size & 255)] + signature + tiff)
         guard let updated = CGImageSourceCreateWithData(result as CFData, nil),
+              CGImageSourceGetStatus(updated) == .statusComplete,
               let props = CGImageSourceCopyPropertiesAtIndex(updated, 0, nil) as? [CFString: Any] else {
             throw Mp3EditError.verification
         }

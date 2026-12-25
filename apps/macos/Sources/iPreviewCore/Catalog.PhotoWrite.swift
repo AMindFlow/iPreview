@@ -109,7 +109,10 @@ extension Catalog {
         try requireWritableMedia(photo.media)
         let parent = try MetadataSourceDirectory(photo.media)
         guard PhotoStamp(parent.original) == photo.stamp else { throw Mp3EditError.changed }
-        guard FileManager.default.isWritableFile(atPath: parent.parent.path) else { throw Mp3EditError.unavailable }
+        guard FileManager.default.isWritableFile(atPath: parent.parent.path),
+              FileManager.default.isWritableFile(atPath: parent.original.path) else {
+            throw PhotoEditError(message: "原件或所在目录只读。")
+        }
         let file = try parent.openOriginal()
         defer { try? file.close() }
         return try photoData(file)
@@ -205,6 +208,9 @@ extension Catalog {
                 try requireWritableMedia(photo.media)
                 try parent.verifyLocation(for: photo.media)
                 let (cache, edits) = try cachedPhoto(plan.id)
+                let verified = try backup.openOriginal()
+                defer { try? verified.close() }
+                guard try photoData(verified) == bytes else { throw Mp3EditError.verification }
                 guard cache?.stamp == photo.stamp, edits == photo.overrides,
                       PhotoStamp(parent.original) == photo.stamp,
                       try parent.identity(of: name) == prepared,
@@ -219,6 +225,8 @@ extension Catalog {
                       let stamp = PhotoStamp(parent.original), var info = PhotoMetadata.read(parent.original, stamp: stamp)
                 else { throw Mp3EditError.changed }
                 try parent.sync()
+                try parent.verifyLocation(for: photo.media)
+                guard try parent.identity(of: photo.media.name) == prepared else { throw Mp3EditError.changed }
                 info.fields.tags = cache?.fields.tags ?? []
                 info.analyzed = cache?.analyzed ?? false
                 try database.execute("UPDATE photo_index SET metadata = ? WHERE media_id = ?", [try photoJSON(info), .integer(plan.id)])
