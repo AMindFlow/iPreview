@@ -5,7 +5,7 @@ import iPreviewCore
 @MainActor
 @Observable
 final class LibraryModel {
-    private var catalog: Catalog?
+    private(set) var catalog: Catalog?
     private(set) var isWorking = false
     private(set) var isChangingSourceMedia = false
     private(set) var canUndoSourceOperation = false
@@ -382,10 +382,10 @@ final class LibraryModel {
         }
     }
 
-    func createAlbum(named name: String) async -> Int64? {
+    func createAlbum(named name: String, mediaIDs: [Int64] = []) async -> Int64? {
         var created: Int64?
         await change(rebuildSearch: false) { catalog in
-            let id = try await catalog.createAlbum(named: name)
+            let id = try await catalog.createAlbum(named: name, mediaIDs: mediaIDs)
             created = id
         }
         return created

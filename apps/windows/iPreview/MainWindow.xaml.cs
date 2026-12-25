@@ -82,7 +82,7 @@ public sealed partial class MainWindow : Window
         backupTimer.Tick += (_, _) => CheckAutomaticBackup();
         AppWindow.Closing += (_, args) =>
         {
-            if (workspaceChangePending)
+            if (workspaceChangePending || photoLibraryOpen)
                 args.Cancel = true;
         };
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);

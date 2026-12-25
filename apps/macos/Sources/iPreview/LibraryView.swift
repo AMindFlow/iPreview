@@ -30,6 +30,7 @@ struct LibraryView: View {
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
     @ViewState private var mediaToReveal: MediaReveal?
+    @ViewState private var classifyingPhotos = false
     @ViewState private var creatingAlbum = false
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
@@ -123,7 +124,7 @@ struct LibraryView: View {
 
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
-            && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
+            && !creatingAlbum && !classifyingPhotos && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
             && reconnectPlan == nil && cleanupPlan == nil && scanReportSource == nil
             && organizationTarget == nil && mediaMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
@@ -144,7 +145,7 @@ struct LibraryView: View {
 
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
-              !creatingAlbum, albumDeletion == nil, sourceDeletion == nil, mediaTrash == nil,
+              !creatingAlbum, !classifyingPhotos, albumDeletion == nil, sourceDeletion == nil, mediaTrash == nil,
               addAlbumMedia == nil, organizationTarget == nil, mediaMetadata == nil, !settingsSheet,
               model.inspection == nil, model.error == nil,
               reconnectPlan == nil, cleanupPlan == nil, scanReportSource == nil else {
@@ -201,10 +202,19 @@ struct LibraryView: View {
         }
         .sheet(item: $cleanupPlan, onDismiss: focusBrowser) { plan in
             SourceMaintenanceSheet(title: "清理「\(plan.source.name)」的失效索引", path: nil,
-                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用和 \(plan.coverReferences) 条封面引用。原始文件保持原状。",
+                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用、\(plan.coverReferences) 条封面引用、\(plan.photoCorrections) 条照片修正和 \(plan.personReferences) 处人脸归属。原始文件保持原状。",
                                    paths: plan.paths, action: "清理") {
                 cleanupPlan = nil
                 Task { await model.cleanMissing(plan) }
+            }
+        }
+        .sheet(isPresented: $classifyingPhotos, onDismiss: focusBrowser) {
+            if let catalog = model.catalog {
+                PhotoLibrarySheet(catalog: catalog, media: model.snapshot.media) { name, ids in
+                    let created = await model.createAlbum(named: name, mediaIDs: ids)
+                    classifyingPhotos = false
+                    if let created { navigate(.virtual(created)) }
+                }
             }
         }
         .sheet(isPresented: $creatingAlbum, onDismiss: focusBrowser) {
@@ -268,7 +278,7 @@ struct LibraryView: View {
                 }
             }
         } message: { target in
-            Text("将删除「\(target.source.name)」的索引、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
+            Text("将删除「\(target.source.name)」的索引、照片修正、人物分组信息、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
         }
         .alert("将文件移到废纸篓？", isPresented: Binding(
             get: { mediaTrash != nil },
@@ -636,6 +646,13 @@ struct LibraryView: View {
             .buttonStyle(LibraryIconButtonStyle())
             .accessibilityIdentifier("show-global-search")
             .help("搜索所有媒体源（\(ShortcutAction.searchGlobal.label)）")
+            Button { classifyingPhotos = true } label: {
+                compactSidebarIcon("照片分类", symbol: "photo.stack", active: false)
+            }
+            .buttonStyle(LibraryIconButtonStyle())
+            .accessibilityLabel("照片分类")
+            .help("照片分类")
+            .disabled(!canChooseFolder)
             railFlyoutButton(.sources, symbol: "folder", active: page.sourceID != nil)
             railFlyoutButton(.albums, symbol: "square.stack", active: currentAlbumID != nil)
 
@@ -902,6 +919,11 @@ struct LibraryView: View {
                     }
                     globalSearchButton
                 }
+                sidebarRow("照片分类", icon: "photo.stack", active: false) {
+                    classifyingPhotos = true
+                }
+                .disabled(!canChooseFolder)
+                .accessibilityIdentifier("show-photo-classification")
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Label("源", systemImage: "folder")

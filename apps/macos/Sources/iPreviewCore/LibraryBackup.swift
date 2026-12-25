@@ -163,6 +163,7 @@ public struct PortableLibraryBackup: Sendable {
         let schemaVersion: Int
         let exportedAt: String
         let tables: [String: [[BackupValue]]]
+        let photoCorrections: [String: PhotoOverrides]?
     }
 
     private let payload: Payload
@@ -195,7 +196,8 @@ public struct PortableLibraryBackup: Sendable {
             } : values
         }
         payload = Payload(format: "ipreview-library", schemaVersion: 1,
-                          exportedAt: ISO8601DateFormatter().string(from: Date()), tables: tables)
+                          exportedAt: ISO8601DateFormatter().string(from: Date()), tables: tables,
+                          photoCorrections: try database.photoCorrections())
         try validate()
     }
 
@@ -246,7 +248,17 @@ public struct PortableLibraryBackup: Sendable {
         guard entities.count == 2, Set(entities) == ["source", "media"] else {
             throw LibraryBackupError.invalid("媒体标识序列无效。")
         }
+        if let corrections = payload.photoCorrections {
+            let images = Set(rows(.media).filter { $0[3].text == "image" }.map { String($0[0].number) })
+            guard corrections.allSatisfy({ images.contains($0.key) && $0.value.isValid }) else {
+                throw LibraryBackupError.invalid("照片修正包含无效字段或媒体引用。")
+            }
+        }
         try validateVideoWorks()
+    }
+
+    fileprivate var corrections: [Int64: PhotoOverrides] {
+        Dictionary(uniqueKeysWithValues: (payload.photoCorrections ?? [:]).map { (Int64($0.key)!, $0.value) })
     }
 
     private func validateVideoWorks() throws {
@@ -438,6 +450,7 @@ extension Catalog {
                 try database.repeated("INSERT INTO \(table.rawValue) (\(table.columns)) VALUES (\(placeholders))\(update)",
                                       bindings: bindings)
             }
+            try database.setPhotoCorrections(backup.corrections)
         }
         operationHistory = WorkspaceOperationHistory()
     }

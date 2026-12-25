@@ -2,6 +2,7 @@
 
 iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流、图片、常见视频和音频、多工作区、旧库迁移与媒体元信息。桌面交付范围分别记录在 [0.1.0](releases/0.1.0.md) 和 [0.2.0](releases/0.2.0.md)。[0.3.0 版本登记](releases/0.3.0.md)汇总 [#75](https://github.com/AMindFlow/iPreview/issues/75) 与用户指定的首版延续需求。[0.4.0 版本登记](releases/0.4.0.md)汇总备份、漫画、图片自动播放、视频和音乐功能的范围与验收。[0.4.1 版本登记](releases/0.4.1.md)记录本期元信息、图库与预览工作。
 
+- [0.5.0 macOS 与 Windows 照片分类与库内修正](releases/0.5.0.md) · [META-003](../specs/official/metadata.md#meta-003-照片分类与库内修正) · [META-005 原件写回](../specs/official/metadata.md#meta-005-照片原件写回与恢复) · [META-006 网页来源与搜图](../specs/official/metadata.md#meta-006-网页来源与逐张搜图) · [#136](https://github.com/AMindFlow/iPreview/issues/136)。
 - [0.4.3 版本登记](releases/0.4.3.md)汇总 LIB-006、[#126](https://github.com/AMindFlow/iPreview/issues/126)、[#127](https://github.com/AMindFlow/iPreview/issues/127)及 [#128](https://github.com/AMindFlow/iPreview/issues/128)。
 - [PRE-010 视频标题复制反馈](../specs/official/preview.md#pre-010-预览顶栏与媒体适配) · [#38](https://github.com/AMindFlow/iPreview/issues/38)。
 - [PRE-013 视频播放设置](../specs/official/preview.md#pre-013-视频播放设置) · [#135](https://github.com/AMindFlow/iPreview/issues/135)。
@@ -10,6 +11,7 @@ iPreview 重启并升级 picosmic。需求总范围包括旧版图库工作流�
 - [PLAT-003 旧版桌面安装与升级体验](../specs/superseded/platforms.md#plat-003-旧版桌面安装与升级体验)，用户已撤回。
 - [原始需求快照](requirements-original.md)保存用户提供的最初文档；其中路径与旧产品名称属于原文。下表逐项映射原始范围。
 - [一期验收登记册](releases/0.1.0.md)登记已交付功能、后续细化及 PR，实际行为由 `official/` 规格定义。
+- [META-004 照片人物自动分组](../specs/official/metadata.md#meta-004-照片人物自动分组) · [#145](https://github.com/AMindFlow/iPreview/issues/145) 从 [#136](https://github.com/AMindFlow/iPreview/issues/136) 独立立项，纳入 0.5.0 macOS 与 Windows 候选。
 - [未完成需求](backlog.md)单独登记部分完成、待实施、待决策和待验收项，使用原规格编号追踪。
 - [路线图](roadmap.md)记录先后依赖。[一期分工](phase-1-collaboration.md)和[二期分工](phase-2-collaboration.md)保留实际工作包及 DAG。[总体 Issue #3](https://github.com/AMindFlow/iPreview/issues/3)追踪整个产品。
 - [0.2.0 发布与验收](releases/0.2.0.md)记录交付范围和剩余工作。[预览体验 #57](https://github.com/AMindFlow/iPreview/issues/57)见 [PRE-007、010](../specs/official/preview.md#pre-007-space-打开和关闭预览)和[待验证的 PRE-008 增量](../specs/spike/preview.md#pre-008-长按方向键连续切换)。
