@@ -39,8 +39,8 @@ struct PhotoLibrarySheet: View {
             if !suspended { await index() }
         }
         .sheet(isPresented: Binding(get: { !editSelection.isEmpty }, set: { if !$0 { editSelection = [] } })) {
-            PhotoEditorSheet(photos: editSelection) { changes in
-                await save(changes, undoing: false)
+            PhotoEditorSheet(photos: editSelection, catalog: catalog) { changes, writes in
+                try await save(changes, writes: writes, undoing: false)
             }
         }
         .sheet(isPresented: Binding(get: { !albumIDs.isEmpty }, set: { if !$0 { albumIDs = [] } })) {
@@ -98,7 +98,10 @@ struct PhotoLibrarySheet: View {
                 .disabled(loading || selection.isEmpty)
                 Button("撤销上批修正", systemImage: "arrow.uturn.backward") {
                     guard let last = undo.last else { return }
-                    Task { await save(last, undoing: true) }
+                    Task {
+                        do { _ = try await save(last, writes: [], undoing: true) }
+                        catch { self.error = error.localizedDescription }
+                    }
                 }
                 .disabled(undo.isEmpty)
                 .help("仅撤销本次窗口中的库内修正，不修改原文件")
@@ -158,24 +161,30 @@ struct PhotoLibrarySheet: View {
         }
     }
 
-    private func save(_ changes: [PhotoChange], undoing: Bool) async {
+    private func save(_ changes: [PhotoChange], writes: [PhotoWritePlan], undoing: Bool) async throws -> [PhotoWriteResult] {
         saving = true
         defer { saving = false }
-        do {
+        if !changes.isEmpty {
             try await catalog.savePhotoChanges(changes)
-            let updates = Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0) })
-            for index in photos.indices {
-                if let change = updates[photos[index].id] {
-                    photos[index] = change.applying(to: photos[index])
-                }
-            }
             if undoing { undo.removeLast() } else { undo.append(changes.map(\.inverse)) }
-            selection.removeAll()
-            sortPhotos()
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
         }
+        let results = await catalog.applyPhotoWrites(writes)
+        let refreshed = Dictionary(uniqueKeysWithValues: results.compactMap(\.updated).map { ($0.id, $0) })
+        if !refreshed.isEmpty {
+            undo = undo.map { batch in
+                batch.map { change in refreshed[change.id].map { change.refreshed(using: $0) } ?? change }
+            }
+        }
+        let updates = Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0) })
+        for index in photos.indices {
+            let item = photos[index]
+            if let replaced = refreshed[item.id] { photos[index] = replaced }
+            else if let change = updates[item.id] { photos[index] = change.applying(to: item) }
+        }
+        selection.removeAll()
+        sortPhotos()
+        error = nil
+        return results
     }
 
     private func sortPhotos() {

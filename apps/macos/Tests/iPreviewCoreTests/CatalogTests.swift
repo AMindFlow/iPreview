@@ -42,6 +42,7 @@ struct CatalogChecks {
         }
 
         try await checkPhotos()
+        try await checkPhotoWrites()
         try await checkPeople()
         try checkPhotoSpreads()
         try checkVideoSeek()

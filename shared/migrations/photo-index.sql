@@ -32,3 +32,14 @@ BEGIN
 END;
 SELECT s.stamp, p.name, p.curated, f.bounds, f.feature FROM photo_face_scans s
 JOIN photo_faces f ON f.media_id = s.media_id JOIN photo_people p ON p.id = f.person_id LIMIT 0;
+
+-- Restore only from a local, verified copy of the same photo. Never included in portable JSON.
+CREATE TABLE IF NOT EXISTS photo_originals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    version TEXT NOT NULL UNIQUE,
+    before_hash TEXT NOT NULL,
+    after_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS photo_originals_media ON photo_originals(media_id, id);
+SELECT media_id, version, before_hash, after_hash FROM photo_originals LIMIT 0;

@@ -233,5 +233,10 @@ public struct PhotoChange: Identifiable, Sendable {
         return result
     }
     public var changed: Bool { before.overrides != overrides }
+    public func refreshed(using photo: ClassifiedPhoto) -> Self {
+        var base = photo
+        base.overrides = before.overrides
+        return Self(before: base, overrides: overrides)
+    }
     public var inverse: Self { Self(before: after, overrides: before.overrides) }
 }

@@ -21,7 +21,7 @@ struct PhotoStamp: Codable, Equatable, Sendable {
     }
 }
 
-private struct PhotoMetadata: Codable, Equatable, Sendable {
+struct PhotoMetadata: Codable, Equatable, Sendable {
     var stamp: PhotoStamp
     var fields: PhotoFields
     var analyzed = false
@@ -94,7 +94,7 @@ private enum PhotoReader {
     }
 }
 
-private func photoJSON(_ value: some Encodable) throws -> SQLiteValue {
+func photoJSON(_ value: some Encodable) throws -> SQLiteValue {
     .text(String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
 }
 
@@ -120,7 +120,7 @@ extension Database {
 }
 
 extension Catalog {
-    private func cachedPhoto(_ id: Int64) throws -> (PhotoMetadata?, PhotoOverrides) {
+    func cachedPhoto(_ id: Int64) throws -> (PhotoMetadata?, PhotoOverrides) {
         let row = try database.select("SELECT metadata, corrections FROM photo_index WHERE media_id = ?", [.integer(id)]) {
             (textColumn($0, 0), textColumn($0, 1))
         }.first

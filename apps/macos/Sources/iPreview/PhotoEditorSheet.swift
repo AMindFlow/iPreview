@@ -3,7 +3,8 @@ import iPreviewCore
 
 struct PhotoEditorSheet: View {
     let photos: [ClassifiedPhoto]
-    let commit: ([PhotoChange]) async -> Void
+    let catalog: Catalog
+    let commit: ([PhotoChange], [PhotoWritePlan]) async throws -> [PhotoWriteResult]
     @Environment(\.dismiss) private var dismiss
     private enum TimeMode { case keep, fill, shift, set }
     private enum TagMode { case keep, add, remove, replace }
@@ -22,6 +23,10 @@ struct PhotoEditorSheet: View {
     @ViewState private var sourcePage: PhotoSourcePage?
     @ViewState private var showingSource = false
     @ViewState private var reset = false
+    @ViewState private var writeOriginals = false
+    @ViewState private var writes: [PhotoWritePlan] = []
+    @ViewState private var results: [PhotoWriteResult] = []
+    @ViewState private var restoring = false
     @ViewState private var preview: [PhotoChange]?
     @ViewState private var error: String?
     @ViewState private var saving = false
@@ -29,11 +34,16 @@ struct PhotoEditorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(preview == nil ? "修正照片信息" : "确认库内修正").font(.title2.bold())
+                Text(!results.isEmpty ? "原件处理结果" : restoring ? "确认恢复原件" :
+                        preview == nil ? "修正照片信息" : "确认照片修正").font(.title2.bold())
                 Spacer()
-                Label("仅保存在资料库，不修改原文件", systemImage: "lock").foregroundStyle(.secondary)
+                if restoring || writeOriginals {
+                    Label("先备份再替换 · 库内撤销不会恢复原件", systemImage: "externaldrive").foregroundStyle(.orange)
+                } else {
+                    Label("仅保存在资料库，不修改原文件", systemImage: "lock").foregroundStyle(.secondary)
+                }
             }
-            if preview == nil {
+            if preview == nil && !restoring {
                 controls
             }
             List {
@@ -41,11 +51,22 @@ struct PhotoEditorSheet: View {
                     let photo = photos[index]
                     VStack(alignment: .leading, spacing: 5) {
                         Text("\(photo.media.source.name) / \(photo.media.relativePath)").fontWeight(.medium)
-                        value("原片与识别", photo.original)
-                        value("当前", photo.fields)
-                        if let change = preview?[index] {
-                            value(change.changed ? "保存后" : "保持不变", change.after.fields)
-                                .foregroundStyle(change.changed ? Color.accentColor : Color.secondary)
+                        if !results.isEmpty {
+                            let result = results[index]
+                            Text(result.message).foregroundStyle(result.updated != nil ? Color.primary : .orange)
+                            if let backup = result.backup {
+                                Button("在访达中显示备份") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }
+                            }
+                        } else {
+                            value("原片与识别", photo.original)
+                            value("当前", photo.fields)
+                            if let change = preview?[index] {
+                                value(change.changed ? "保存后" : "保持不变", change.after.fields)
+                                    .foregroundStyle(change.changed ? Color.accentColor : Color.secondary)
+                            }
+                            if !writes.isEmpty {
+                                Text(writes[index].summary).foregroundStyle(writes[index].writable ? Color.orange : .secondary)
+                            }
                         }
                     }
                     .padding(.vertical, 4)
@@ -53,30 +74,10 @@ struct PhotoEditorSheet: View {
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             if let error { Text(error).foregroundStyle(.red) }
-            HStack {
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).help("取消（Esc）")
-                Spacer()
-                if let preview {
-                    let changed = preview.filter(\.changed)
-                    Text("\(photos.count) 张中将修正 \(changed.count) 张").foregroundStyle(.secondary)
-                    Button("返回修改") { self.preview = nil }
-                    Button("保存到资料库") {
-                        saving = true
-                        Task {
-                            await commit(changed)
-                            dismiss()
-                        }
-                    }
-                    .disabled(changed.isEmpty)
-                    .buttonStyle(.borderedProminent)
-                } else {
-                    Button("预览 \(photos.count) 张") { prepare() }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
+            footer
         }
         .padding(22)
-        .frame(width: 780, height: 560)
+        .frame(width: 820, height: 570)
         .disabled(saving)
         .interactiveDismissDisabled(saving)
         .sheet(isPresented: $showingSource) {
@@ -100,9 +101,73 @@ struct PhotoEditorSheet: View {
         }
     }
 
+    @ViewBuilder private var footer: some View {
+        let count = writes.filter(\.writable).count
+        if !results.isEmpty {
+            HStack {
+                let completed = results.filter { $0.updated != nil }.count
+                Text("成功 \(completed) 张，跳过或失败 \(results.count - completed) 张。库内修正保留。")
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        } else {
+            if writeOriginals && !restoring {
+                Text("仅写本次修改的 JPEG 完整时刻、时区和 GPS。日期补录、地名和标签仅留库内。旧信息可能保留在文件中。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                if preview == nil && !restoring {
+                    Toggle("同时写入原文件", isOn: $writeOriginals).disabled(reset)
+                    if photos.count == 1 { Button("恢复原件…") { previewRestore() } }
+                }
+                Spacer()
+                if saving { ProgressView().controlSize(.small) }
+                if restoring {
+                    Button("确认恢复原件") { save([]) }.buttonStyle(.borderedProminent)
+                } else if let preview {
+                    let changed = preview.filter(\.changed)
+                    Text("库内修正 \(changed.count) 张" + (writeOriginals ? " · 原件可写 \(count) / \(photos.count) 张" : ""))
+                    Button("返回修改") { self.preview = nil; writes = []; error = nil }
+                    Button(count > 0 ? "保存并写入 \(count) 张原件" : "保存到资料库") { save(changed) }
+                        .disabled(changed.isEmpty && count == 0)
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("预览 \(photos.count) 张") { prepare() }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+    }
+
+    private func previewRestore() {
+        guard let photo = photos.first else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                writes = [try await catalog.previewPhotoRestore(photo)]
+                restoring = true
+                error = nil
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func save(_ changes: [PhotoChange]) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                results = try await commit(changes, writes)
+                error = nil
+                if results.isEmpty { dismiss() }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("恢复为原片信息和自动标签", isOn: $reset)
+                .onChange(of: reset) { if reset { writeOriginals = false } }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
                     Picker("拍摄时间", selection: $timeMode) {
@@ -219,7 +284,19 @@ struct PhotoEditorSheet: View {
                 edit.page = sourcePage
             }
         }
-        do { preview = try edit.preview(photos) }
+        do {
+            let changes = try edit.preview(photos)
+            if writeOriginals && !reset {
+                saving = true
+                Task {
+                    writes = await catalog.previewPhotoWrites(changes)
+                    preview = changes
+                    saving = false
+                }
+            } else {
+                preview = changes
+            }
+        }
         catch { self.error = error.localizedDescription }
     }
 }
