@@ -9,6 +9,7 @@ struct PhotoLibrarySheet: View {
     @ViewState private var photos: [ClassifiedPhoto] = []
     @ViewState private var filter = PhotoFilter()
     @ViewState private var options = PhotoOptions()
+    @ViewState private var showingPeople = false
     @ViewState private var selection: Set<Int64> = []
     @ViewState private var editSelection: [ClassifiedPhoto] = []
     @ViewState private var albumIDs: [Int64] = []
@@ -19,14 +20,48 @@ struct PhotoLibrarySheet: View {
     @ViewState private var progress = ""
     @ViewState private var error: String?
 
-    private var suspended: Bool { paused || !editSelection.isEmpty || !albumIDs.isEmpty || saving }
+    private var suspended: Bool { showingPeople || paused || !editSelection.isEmpty || !albumIDs.isEmpty || saving }
 
     var body: some View {
+        Group {
+            if showingPeople {
+                PeopleBrowser(catalog: catalog, photos: photos, back: { showingPeople = false },
+                              createAlbum: { albumIDs = $0 })
+            } else {
+                library
+            }
+        }
+        .padding(22)
+        .frame(width: 900, height: 610)
+        .interactiveDismissDisabled(saving)
+        .onChange(of: filter) { selection.removeAll() }
+        .task(id: suspended, priority: .utility) {
+            if !suspended { await index() }
+        }
+        .sheet(isPresented: Binding(get: { !editSelection.isEmpty }, set: { if !$0 { editSelection = [] } })) {
+            PhotoEditorSheet(photos: editSelection) { changes in
+                await save(changes, undoing: false)
+            }
+        }
+        .sheet(isPresented: Binding(get: { !albumIDs.isEmpty }, set: { if !$0 { albumIDs = [] } })) {
+            NewAlbumSheet { name in
+                let ids = albumIDs
+                saving = true
+                Task { await create(name, ids) }
+            }
+        }
+    }
+
+    private var library: some View {
         let results = filter == PhotoFilter() ? photos : photos.filter(filter.matches)
-        VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("照片分类", systemImage: "photo.stack").font(.title2.bold())
                 Text("\(results.count) / \(photos.count) 张").foregroundStyle(.secondary)
+                Button("人物", systemImage: "person.2") { showingPeople = true }
+                    .help("在本机自动分组人脸，按人物查找照片")
+                    .accessibilityIdentifier("show-photo-people")
+                    .disabled(loading || saving)
                 Spacer()
                 if !progress.isEmpty {
                     if !suspended { ProgressView().controlSize(.small) }
@@ -76,25 +111,6 @@ struct PhotoLibrarySheet: View {
                     .help("完成（Esc）")
             }
             .disabled(saving)
-        }
-        .padding(22)
-        .frame(width: 900, height: 610)
-        .interactiveDismissDisabled(saving)
-        .onChange(of: filter) { selection.removeAll() }
-        .task(id: suspended, priority: .utility) {
-            if !suspended { await index() }
-        }
-        .sheet(isPresented: Binding(get: { !editSelection.isEmpty }, set: { if !$0 { editSelection = [] } })) {
-            PhotoEditorSheet(photos: editSelection) { changes in
-                await save(changes, undoing: false)
-            }
-        }
-        .sheet(isPresented: Binding(get: { !albumIDs.isEmpty }, set: { if !$0 { albumIDs = [] } })) {
-            NewAlbumSheet { name in
-                let ids = albumIDs
-                saving = true
-                Task { await create(name, ids) }
-            }
         }
     }
 

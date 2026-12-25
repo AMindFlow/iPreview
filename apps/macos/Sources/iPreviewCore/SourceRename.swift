@@ -307,6 +307,8 @@ struct SourceRename {
             SELECT 1 FROM album_media WHERE media_id = ?1
             UNION ALL SELECT 1 FROM source_album_cover_media WHERE media_id = ?1
             UNION ALL SELECT 1 FROM photo_index WHERE media_id = ?1 AND corrections IS NOT NULL
+            UNION ALL SELECT 1 FROM photo_faces f JOIN photo_people p ON p.id = f.person_id
+                WHERE f.media_id = ?1 AND p.curated = 1
             UNION ALL SELECT 1 FROM video_works WHERE video_id = ?1
             UNION ALL SELECT 1 FROM video_work_images WHERE media_id = ?1
             LIMIT 1

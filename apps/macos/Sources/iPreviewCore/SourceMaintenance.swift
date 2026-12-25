@@ -19,6 +19,7 @@ public struct SourceCleanupPlan: Identifiable, Sendable, Equatable {
     public let collectionReferences: Int
     public let coverReferences: Int
     public let photoCorrections: Int
+    public let personReferences: Int
     let mediaIDs: [Int64]
     let rootIdentity: String
     let version: Int64
@@ -82,8 +83,12 @@ extension Catalog {
         let corrections = try referenceCount(
             "SELECT p.media_id FROM photo_index p JOIN media m ON m.id = p.media_id WHERE m.source_id = ? AND p.corrections IS NOT NULL",
             in: source, to: ids)
+        let people = try referenceCount(
+            "SELECT f.media_id FROM photo_faces f JOIN media m ON m.id = f.media_id WHERE m.source_id = ?",
+            in: source, to: ids)
         let plan = SourceCleanupPlan(source: source, paths: missing.map(\.path), collectionReferences: collectionReferences,
-                                     coverReferences: coverReferences, photoCorrections: corrections, mediaIDs: missing.map(\.id),
+                                     coverReferences: coverReferences, photoCorrections: corrections,
+                                     personReferences: people, mediaIDs: missing.map(\.id),
                                      rootIdentity: identity, version: version)
         return (plan, scan)
     }

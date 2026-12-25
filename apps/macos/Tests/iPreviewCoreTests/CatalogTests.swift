@@ -7,6 +7,11 @@ import iPreviewCore
 struct CatalogChecks {
     static func main() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.count == 2, arguments[0] == "--check-people" {
+            try await checkPeople(portraits: URL(fileURLWithPath: arguments[1], isDirectory: true))
+            print("iPreview macOS Vision people checks passed")
+            return
+        }
         if arguments == ["--check-portable-backup"] {
             try await checkPortableBackup()
             print("iPreview macOS portable backup checks passed")
@@ -37,6 +42,7 @@ struct CatalogChecks {
         }
 
         try await checkPhotos()
+        try await checkPeople()
         try checkPhotoSpreads()
         try checkVideoSeek()
         try checkLayouts()

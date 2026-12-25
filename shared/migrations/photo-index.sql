@@ -5,3 +5,30 @@ CREATE TABLE IF NOT EXISTS photo_index (
     corrections TEXT
 );
 SELECT media_id, metadata, corrections FROM photo_index LIMIT 0;
+
+-- A scan row also records successful detection with no faces. No pixels are stored.
+CREATE TABLE IF NOT EXISTS photo_face_scans (
+    media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    stamp TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_people (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    curated INTEGER NOT NULL DEFAULT 0 CHECK (curated IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS photo_faces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_id INTEGER NOT NULL REFERENCES photo_face_scans(media_id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES photo_people(id),
+    bounds TEXT NOT NULL,
+    feature BLOB NOT NULL,
+    UNIQUE (person_id, media_id)
+);
+CREATE INDEX IF NOT EXISTS photo_faces_media ON photo_faces(media_id);
+CREATE TRIGGER IF NOT EXISTS forget_empty_person AFTER DELETE ON photo_faces
+BEGIN
+    DELETE FROM photo_people WHERE id = OLD.person_id
+        AND NOT EXISTS (SELECT 1 FROM photo_faces WHERE person_id = OLD.person_id);
+END;
+SELECT s.stamp, p.name, p.curated, f.bounds, f.feature FROM photo_face_scans s
+JOIN photo_faces f ON f.media_id = s.media_id JOIN photo_people p ON p.id = f.person_id LIMIT 0;

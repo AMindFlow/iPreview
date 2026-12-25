@@ -1,0 +1,87 @@
+import Foundation
+import iPreviewCore
+
+extension CatalogChecks {
+    // The default run uses fixed memberships so CI needs no personal photos or model-specific labels.
+    // --check-people accepts an isolated two-directory portrait fixture and runs real Vision detection.
+    static func checkPeople(portraits: URL? = nil) async throws {
+        let fixtures = try Fixtures()
+        let data = fixtures.databaseDirectory
+        let catalog = try Catalog(directory: data)
+        let plain = fixtures.directory("Plain")
+        try photoSamples(in: plain)
+        var folders = [plain]
+        if let portraits {
+            for folder in ["A", "B"] {
+                let target = fixtures.directory(folder)
+                try FileManager.default.copyItem(at: portraits.appendingPathComponent(folder), to: target)
+                folders.append(target)
+            }
+        }
+        for folder in folders {
+            let inspection = try SourceScanner.inspect(folder, dataDirectory: data)
+            try await catalog.importSource(root: inspection.root, candidate: required(inspection.candidates.first))
+        }
+        let snapshot = try await catalog.snapshot()
+        let photos = try await catalog.indexPhotos(snapshot.media)
+        if portraits == nil {
+            let ids = photos.map(\.id)
+            try fixtures.sql("""
+                INSERT INTO photo_face_scans SELECT media_id, json_extract(metadata, '$.stamp') FROM photo_index;
+                INSERT INTO photo_people(id) VALUES(1), (2);
+                INSERT INTO photo_faces(person_id, media_id, bounds, feature) VALUES
+                    (1, \(ids[0]), '[[0.1,0.2],[0.3,0.4]]', zeroblob(8)),
+                    (1, \(ids[1]), '[[0.1,0.2],[0.3,0.4]]', zeroblob(8)),
+                    (2, \(ids[1]), '[[0.5,0.2],[0.3,0.4]]', zeroblob(8)),
+                    (2, \(ids[2]), '[[0.5,0.2],[0.3,0.4]]', zeroblob(8));
+                """)
+        }
+        try await catalog.analyzePeople(in: photos) { _ in }
+        let groups = try await catalog.people(in: photos)
+        if portraits != nil {
+            print(groups.map { $0.faces.map(\.media.name).sorted() })
+            let expected = [["bookshop.jpg", "garden.jpg", "home.jpg", "street.jpg"],
+                            ["cafe.jpg", "garden.jpg", "park.jpg", "street.jpg"]]
+            try verify(Set(groups.map { $0.faces.map(\.media.name).sorted() }) == Set(expected))
+        }
+        try verify(groups.count == 2 && groups.allSatisfy { $0.name.isEmpty && $0.matches($0.title) })
+        let person = groups[0], other = groups[1]
+        let shared = try required(person.faces.first { face in other.faces.contains { $0.media == face.media } })
+        try await expectAsyncError(PhotoEditError.self) { try await catalog.mergePerson(other, into: person) }
+        try await catalog.namePerson(person, name: "  小林 Alex  ")
+        let named = try required(try await catalog.people(in: photos).first { $0.matches("alex") })
+        try verify(named.matches("小林") && named.name == "小林 Alex")
+        try await expectAsyncError(PhotoEditError.self) { try await catalog.namePerson(person, name: "过期") }
+        try await expectAsyncError(PhotoEditError.self) {
+            try await catalog.splitPerson(named, faceIDs: Set(named.faces.map(\.id)))
+        }
+        let ids = named.faces.map(\.media.id)
+        let album = try await catalog.createAlbum(named: "人物快照", mediaIDs: ids)
+        let split = try await catalog.splitPerson(named, faceIDs: [shared.id])
+        for source in snapshot.sources {
+            try await catalog.update(source: source, entries: SourceScanner.rescan(source))
+        }
+        let reopened = try Catalog(directory: data)
+        let reloaded = try await reopened.snapshot()
+        let indexed = try await reopened.indexPhotos(reloaded.media)
+        try await reopened.analyzePeople(in: indexed) { _ in }
+        let updated = try await reopened.people(in: indexed)
+        try verify(updated.count == 3 && reloaded.albums.first(where: { $0.id == album })?.mediaIDs == ids)
+        let detached = try required(updated.first { $0.id == split })
+        let remaining = try required(updated.first { $0.matches("小林") })
+        try verify(detached.faces.map(\.id) == [shared.id] && remaining.faces.count == ids.count - 1)
+        try verify(updated.first(where: { $0.id == other.id })?.faces.map(\.id) == other.faces.map(\.id))
+        try await reopened.mergePerson(detached, into: remaining)
+        let merged = try await reopened.people(in: indexed)
+        try verify(merged.count == 2 && merged.first(where: { $0.id == named.id })?.faces.map(\.media.id) == ids)
+        let backup = String(decoding: try await reopened.portableBackup().encoded(), as: UTF8.self)
+        try verify(!backup.contains("小林") && !backup.contains("photo_faces"))
+        for source in reloaded.sources {
+            try await reopened.deleteSource(source.id, expectedDataVersion: reloaded.dataVersion)
+        }
+        for table in ["photo_face_scans", "photo_faces", "photo_people"] {
+            let count = try fixtures.scalar("SELECT COUNT(*) FROM \(table)")
+            try verify(count == 0)
+        }
+    }
+}
