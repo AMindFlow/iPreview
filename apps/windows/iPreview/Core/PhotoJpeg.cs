@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -156,13 +155,7 @@ internal sealed class PhotoJpeg
     public PhotoFields Fields()
     {
         var exif = Child(0x8769);
-        string time = Text(exif, 0x9003), zone = Text(exif, 0x9011);
-        if (DateTime.TryParseExact(time, "yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-        {
-            time = date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-            if (PhotoFields.ValidTime(time + " " + zone)) time += " " + zone;
-        }
-        else time = "";
+        string time = PhotoFields.ExifTime(Text(exif, 0x9003), Text(exif, 0x9011));
         var gps = Child(0x8825);
         double? Coordinate(int tag, string positive, string negative)
         {

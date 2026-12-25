@@ -27,9 +27,18 @@ internal sealed record PhotoFields(string Taken, PhotoPlace Location, string[] T
 {
     public static readonly PhotoFields Blank = new("", new(), [], "");
     public override string ToString() => $"{(Taken.Length == 0 ? "未知日期" : Taken)}  ·  {Location}  ·  {string.Join("、", Tags)}\n{Source} {Page}".Trim();
-    public static bool ValidTime(string text) => text == "" || DateTimeOffset.TryParseExact(text,
+    public static bool ValidTime(string text) => text == "" ||
+        (text.Length is 10 or 19 or 26 && DateTimeOffset.TryParseExact(text,
         ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss zzz"], CultureInfo.InvariantCulture,
-        DateTimeStyles.AssumeUniversal, out _);
+        DateTimeStyles.AssumeUniversal, out _));
+
+    internal static string ExifTime(string? original, string? offset)
+    {
+        if (!DateTime.TryParseExact(original, "yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+            return "";
+        var time = date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        return ValidTime(time + " " + offset) ? time + " " + offset : time;
+    }
     public static bool ValidSource(string text) => Uri.TryCreate(text, UriKind.Absolute, out var url)
         && url.Scheme is "http" or "https" && url.UserInfo == "" && url.Host != "" && !text.Any(char.IsControl)
         && !text.Contains('\\') && url.IsWellFormedOriginalString();

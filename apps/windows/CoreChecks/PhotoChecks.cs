@@ -31,6 +31,14 @@ internal static class PhotoChecks
         using var db = new Catalog(directory);
         var jpeg = await Sample(BitmapEncoder.JpegEncoderId);
         var original = new PhotoJpeg(jpeg).Update("2024-02-29 23:45:00 +11:00", new("", -33.86, 151.21));
+        Require(!PhotoFields.ValidTime("2024-02-29 23:45:00 +8:00") && PhotoFields.ValidTime("2024-02-29 23:45:00 +08:00"),
+            "portable timestamps require canonical timezone offsets");
+        using (var stream = new MemoryStream(original))
+        {
+            var fields = await PhotoVision.ReadProperties(stream);
+            Require(fields.Taken == "2024-02-29 23:45:00 +11:00" && fields.Location.Nearby(new("", -33.86, 151.21)),
+                "WIC original time, offset and GPS");
+        }
         var paths = new[] { "a.jpg", "b.jpg", "c.png" }.Select(n => Path.Combine(root, n)).ToArray();
         File.WriteAllBytes(paths[0], original);
         File.WriteAllBytes(paths[1], new PhotoJpeg(jpeg).Update("2024-02-29 23:55:00 +11:00", null));

@@ -30,23 +30,31 @@ internal sealed class PhotoVision
         { throw new IOException("无法读取图片信息。", e); }
     }
 
-    private static async Task<PhotoFields> ReadProperties(Stream stream)
+    internal static async Task<PhotoFields> ReadProperties(Stream stream)
     {
         using var input = stream.AsRandomAccessStream();
         var decoder = await BitmapDecoder.CreateAsync(input);
+        string ifd = decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId ? "/app1/ifd/" : "/ifd/";
+        string exif = ifd + "exif/";
+        string gps = ifd + "gps/";
+        var original = exif + "{ushort=36867}";
+        var offset = exif + "{ushort=36881}";
         var props = await decoder.BitmapProperties.GetPropertiesAsync(
-            ["System.Photo.DateTaken", "System.GPS.Latitude", "System.GPS.Longitude",
-             "System.GPS.LatitudeRef", "System.GPS.LongitudeRef", "System.ItemUrl"]);
+            ["System.Photo.DateTaken", "System.ItemUrl", original, offset,
+             gps + "{ushort=1}", gps + "{ushort=2}", gps + "{ushort=3}", gps + "{ushort=4}"]);
         object? Field(string key) => props.TryGetValue(key, out var v) ? v.Value : null;
-        double? Coordinate(string key, string plus, string minus)
+        double? Coordinate(int tag, string plus, string minus)
         {
-            if (Field(key) is not double[] { Length: 3 } d || Field(key + "Ref") is not string sign ||
-                (sign != plus && sign != minus)) return null;
-            return (sign == minus ? -1 : 1) * (d[0] + d[1] / 60 + d[2] / 3600);
+            if (Field(gps + $"{{ushort={tag}}}") is not string sign || (sign != plus && sign != minus) ||
+                Field(gps + $"{{ushort={tag + 1}}}") is not ulong[] { Length: 3 } d) return null;
+            // WIC stores each EXIF rational in a UInt64 with the numerator in the low 32 bits.
+            static double Ratio(ulong v) => (uint)v / (double)(v >> 32);
+            return (sign == minus ? -1 : 1) * (Ratio(d[0]) + Ratio(d[1]) / 60 + Ratio(d[2]) / 3600);
         }
-        var place = new PhotoPlace("", Coordinate("System.GPS.Latitude", "N", "S"), Coordinate("System.GPS.Longitude", "E", "W"));
-        string time = Field("System.Photo.DateTaken") is DateTimeOffset date ?
-            date.DateTime.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) : "";
+        var place = new PhotoPlace("", Coordinate(1, "N", "S"), Coordinate(3, "E", "W"));
+        string time = PhotoFields.ExifTime(Field(original) as string, Field(offset) as string);
+        if (time == "" && Field("System.Photo.DateTaken") is DateTimeOffset date)
+            time = date.DateTime.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
         return new(time, place.Valid ? place : new(), [], Field("System.ItemUrl") is string url && PhotoFields.ValidSource(url) ? url : "");
     }
 
