@@ -29,16 +29,17 @@ public struct PhotoSourcePage: Codable, Equatable, Sendable {
             if meta[key] == nil { meta[key] = content }
         }
         typealias Object = [String: Any]
-        var articles: [Object] = []
+        var articles: [(node: Object, story: Bool)] = []
         for script in try doc.nodes(forXPath: "//script[@type='application/ld+json']") {
             guard let raw = script.stringValue,
                   let json = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) else { continue }
             let items = json as? [Object] ?? (json as? Object).map { [$0] } ?? []
             for node in items + items.flatMap({ $0["@graph"] as? [Object] ?? [] }) {
                 let types = node["@type"] as? [String] ?? (node["@type"] as? String).map { [$0] } ?? []
-                if types.contains(where: { $0.hasSuffix("Article") || ["BlogPosting", "WebPage", "ImageObject"].contains($0) })
+                let story = types.contains { $0.hasSuffix("Article") || $0 == "BlogPosting" }
+                if story || types.contains("WebPage") || types.contains("ImageObject")
                     || (types.isEmpty && (node["headline"] != nil || node["datePublished"] != nil)) {
-                    articles.append(node)
+                    articles.append((node, story))
                 }
             }
         }
@@ -47,19 +48,21 @@ public struct PhotoSourcePage: Codable, Equatable, Sendable {
             let main = node["mainEntityOfPage"]
             return main as? String ?? (main as? Object)?["@id"] as? String ?? node["url"] as? String ?? node["@id"] as? String
         }
-        let matching = articles.filter { node in
-            guard let link = address(node) else { return false }
-            return link == url || link.hasPrefix(url + "#")
+        let base = URL(string: url)
+        let matching = articles.filter { item in
+            guard let link = address(item.node), let target = URL(string: link, relativeTo: base) else { return false }
+            return target.absoluteString.split(separator: "#", maxSplits: 1).first == url.split(separator: "#", maxSplits: 1).first
         }
-        let candidates = matching.isEmpty ? articles : matching
-        if candidates.count == 1, let node = candidates.first, !matching.isEmpty || address(node) == nil {
+        let stories = matching.filter(\.story)
+        let candidates = !stories.isEmpty ? stories : matching.isEmpty ? articles : matching
+        if candidates.count == 1, let node = candidates.first?.node, !matching.isEmpty || address(node) == nil {
             let author = node["author"] ?? node["creator"]
             let names = (author as? [Object] ?? []).compactMap { $0["name"] as? String }
             meta["ld-author"] = clean(author as? String ?? (author as? Object)?["name"] as? String
                 ?? names.joined(separator: "、"))
-            meta["headline"] = clean(node["headline"] as? String ?? node["name"] as? String)
+            meta["headline"] = clean(node["headline"] as? String ?? node["name"] as? String) ?? meta["headline"]
             meta["datePublished"] = clean(node["datePublished"] as? String)
-            meta["caption"] = clean(node["caption"] as? String)
+            meta["caption"] = clean(node["caption"] as? String) ?? meta["caption"]
         }
         let title = clean(try doc.nodes(forXPath: "//title").first?.stringValue)
         let captions = try doc.nodes(forXPath: "//div[@class='ipreview-caption']")
