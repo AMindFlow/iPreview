@@ -1,0 +1,93 @@
+using System.Text.Json;
+
+namespace IPreview;
+
+internal sealed partial class Catalog
+{
+    internal static string? PhotoStamp(Media media)
+    {
+        try
+        {
+            using var file = File.OpenRead(MediaFiles.OpenPath(media));
+            return $"{SourceRename.Identity(file.SafeFileHandle)}:{file.Length}:{File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks}";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    internal List<Photo> IndexPhotos(IEnumerable<Media> images, Func<Media, PhotoFields> read,
+        CancellationToken token)
+    {
+        var rows = database.Query("SELECT media_id,metadata,corrections FROM photo_index",
+            row => (Id: row.Number(0), Cache: row.NullableText(1), Saved: row.NullableText(2))).ToDictionary(r => r.Id);
+        List<Photo> result = [];
+        foreach (var media in images.Where(m => m.IsImage))
+        {
+            token.ThrowIfCancellationRequested();
+            var row = rows.GetValueOrDefault(media.Id);
+            var stamp = PhotoStamp(media);
+            PhotoCache? cache = null;
+            if (row.Cache != null)
+            {
+                try { cache = JsonSerializer.Deserialize<PhotoCache>(row.Cache); }
+                catch (JsonException) { /* Rebuild automatic metadata without losing corrections. */ }
+                if (cache?.Original is not { Taken: not null, Location: not null, Tags: not null, Source: not null })
+                    cache = null;
+            }
+            if (stamp != null && stamp != cache?.Stamp)
+            {
+                try
+                {
+                    var original = read(media);
+                    if (PhotoStamp(media) != stamp) throw new IOException("照片已变化。");
+                    cache = new(stamp, original, false);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    cache = null;
+                }
+                database.InTransaction(() =>
+                {
+                    database.Execute("DELETE FROM photo_face_scans WHERE media_id=? AND stamp<>?", media.Id, stamp);
+                    database.Execute("""
+                        INSERT INTO photo_index(media_id,metadata) VALUES(?,?)
+                        ON CONFLICT(media_id) DO UPDATE SET metadata=excluded.metadata
+                        """, media.Id, cache == null ? null : JsonSerializer.Serialize(cache));
+                });
+            }
+            result.Add(new(media, stamp, cache, row.Saved));
+        }
+        return result;
+    }
+
+    private void CheckPhoto(Photo photo)
+    {
+        var m = photo.Media;
+        if (PhotoStamp(m) != photo.Stamp || database.Query("""
+            SELECT 1 FROM media m JOIN sources s ON s.id=m.source_id LEFT JOIN photo_index i ON i.media_id=m.id
+            WHERE m.id=? AND m.source_id=? AND m.relative_path COLLATE BINARY=? AND s.path COLLATE BINARY=?
+            AND m.kind='image' AND i.corrections IS ?
+            """, _ => true, m.Id, m.Source.Id, m.RelativePath, m.Source.Path, photo.Saved).Count != 1)
+            throw new IOException($"{m.FileName} 已变化，请重新打开照片分类。");
+    }
+
+    internal void SavePhotos(List<PhotoChange> changes) => database.InTransaction(() =>
+    {
+        foreach (var change in changes)
+        {
+            CheckPhoto(change.Before);
+            database.Execute("""
+                INSERT INTO photo_index(media_id,corrections) VALUES(?,?)
+                ON CONFLICT(media_id) DO UPDATE SET corrections=excluded.corrections
+                """, change.Id, change.Next);
+        }
+    });
+
+    internal long PhotoAlbum(string name, List<Photo> results) => database.InTransaction(() =>
+    {
+        if (string.IsNullOrWhiteSpace(name) || results.Count == 0) throw new IOException("请填写合集名称并选择非空结果。");
+        database.Execute("INSERT INTO albums(name) VALUES(?)", name.Trim());
+        long id = database.Query("SELECT last_insert_rowid()", r => r.Number(0)).Single();
+        for (int i = 0; i < results.Count; i++) InsertAlbumMember(id, results[i].Media.Id, i);
+        return id;
+    });
+}

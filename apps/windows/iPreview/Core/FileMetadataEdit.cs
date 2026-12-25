@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace IPreview;
 
-internal sealed class FileMetadataEdit
+internal sealed partial class FileMetadataEdit
 {
     private const string Changed = "源文件在编辑期间已变化。请重新打开元信息。";
     private const string Unavailable = "只能编辑可安全写入的 NTFS 本地文件。";
@@ -112,6 +112,12 @@ internal sealed class FileMetadataEdit
     {
         title = restores is null && string.IsNullOrWhiteSpace(title) ? "" : title;
         artist = restores is null && string.IsNullOrWhiteSpace(artist) ? "" : artist;
+        return Replace(title, artist, dataDirectory, (replace, _, _) => commit(replace), restores);
+    }
+
+    private string? Replace(string title, string artist, string dataDirectory,
+        Action<Action,Guid,string> commit, Guid? restores)
+    {
         var path = ResolvePath();
         using var pinnedParent = SourceRename.OpenParent(Media.Source, Media.RelativePath);
         var parent = Path.GetDirectoryName(path)!;
@@ -132,7 +138,7 @@ internal sealed class FileMetadataEdit
             using (var source = OpenOriginal(path))
             {
                 RequireExpected(source);
-                if (title == Title && artist == Artist)
+                if (!Media.IsImage && title == Title && artist == Artist)
                     return null;
 
                 backup = MakeBackup(dataDirectory, id, path, source);
@@ -143,10 +149,15 @@ internal sealed class FileMetadataEdit
                 using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                 {
                     stageIdentity = SourceRename.Identity(output.SafeFileHandle);
-                    RenderAndVerify(verified, output, title, artist);
+                    if (Media.IsImage)
+                    {
+                        output.Write(PhotoBytes(verified));
+                        output.Flush(true);
+                    }
+                    else RenderAndVerify(verified, output, title, artist);
                     output.Position = 0;
                     afterHash = Digest(output);
-                    backup.Prepare(new FileMetadataVersion(
+                    if (!Media.IsImage) backup.Prepare(new FileMetadataVersion(
                         id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Title, Artist, title, artist, restores,
                         PayloadSHA256, expected.Hash.ToLowerInvariant(), afterHash, Media.Source.Id, Media.Id));
                 }
@@ -163,6 +174,13 @@ internal sealed class FileMetadataEdit
                     {
                         if (SourceRename.Identity(final) != expected.Identity || PathIdentity(staged) != stageIdentity)
                             throw new IOException(Changed);
+                        using var stage = File.OpenRead(staged);
+                        using var saved = File.OpenRead(backup.FilePath);
+                        if (SourceRename.Identity(stage.SafeFileHandle) != stageIdentity ||
+                            SourceRename.Identity(saved.SafeFileHandle) != backup.FileIdentity ||
+                            Digest(stage) != afterHash || Digest(saved) != expected.Hash.ToLowerInvariant())
+                            throw new IOException(Verification);
+                        stage.Dispose(); // ReplaceFile needs write access to the staged file.
                         attempted = true;
                         File.Replace(staged, path, displaced);
                     }
@@ -172,8 +190,8 @@ internal sealed class FileMetadataEdit
                     using var published = OpenOriginal(path);
                     if (SourceRename.Identity(published.SafeFileHandle) != stageIdentity || Digest(published) != afterHash)
                         throw new IOException(Changed);
-                    backup.Publish();
-                });
+                    if (!Media.IsImage) backup.Publish();
+                }, id, afterHash);
                 completed = true;
             }
             catch (Exception error) when (attempted && (error is IOException or UnauthorizedAccessException or Sqlite.Failure))
@@ -286,14 +304,14 @@ internal sealed class FileMetadataEdit
 
     private OriginalBackup MakeBackup(string dataDirectory, Guid id, string original, FileStream source)
     {
-        var root = FileMetadataHistory.Root(dataDirectory, Media);
+        var root = Media.IsImage ? Path.Combine(dataDirectory, "Photo Originals") : FileMetadataHistory.Root(dataDirectory, Media);
         Directory.CreateDirectory(root);
         FileMetadataHistory.RequireOrdinaryDirectory(root);
-        var track = FileMetadataHistory.Track(dataDirectory, Media);
+        var track = Media.IsImage ? root : FileMetadataHistory.Track(dataDirectory, Media);
         Directory.CreateDirectory(track);
         FileMetadataHistory.RequireOrdinaryDirectory(track);
-        var originalName = FileMetadataHistory.OriginalName(Media);
-        var backup = new OriginalBackup(FileMetadataHistory.Bundle(dataDirectory, Media, id), originalName);
+        var originalName = Media.IsImage ? "original.jpg" : FileMetadataHistory.OriginalName(Media);
+        var backup = new OriginalBackup(Path.Combine(track, id.ToString("D")), originalName);
         if (!CreateDirectoryW(backup.Path, IntPtr.Zero))
             throw new IOException(Verification, Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
         try

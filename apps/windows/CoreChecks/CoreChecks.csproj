@@ -1,13 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../iPreview/PhotoVision.cs" Link="PhotoVision.cs" />
     <Compile Include="../iPreview/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../../shared/migrations/photo-index.sql" LogicalName="iPreview.Migrations.photo-index.sql" />
     <EmbeddedResource Include="../../../shared/migrations/001-initial.sql"
                       LogicalName="iPreview.Migrations.001-initial.sql" />
     <EmbeddedResource Include="../../../shared/migrations/002-pending-rename.sql"
