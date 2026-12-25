@@ -121,6 +121,15 @@ extension CatalogChecks {
             <script type="application/ld+json">{"@type":"Article","url":"/revised","author":"作者"}</script>
             """, url: link)
         try verify(mixed.title == "标题" && mixed.caption == "图注" && mixed.author == "作者")
+        let withBase = """
+            <html><head><base href="/other/"><title>页面</title>
+            <script type="application/ld+json">{"@type":"Article","url":"story","author":"乙"}</script>
+            </head></html>
+            """
+        for (path, author) in [("current", ""), ("other", "乙")] {
+            let resolved = try PhotoSourcePage.extract(html: withBase, url: "https://example.org/\(path)/story")
+            try verify(resolved.author == author)
+        }
         let partial = try PhotoSourcePage.extract(html: "<html><head><title>无署名</title></head></html>", url: link)
         try verify(partial.title == "无署名" && partial.author.isEmpty && partial.published.isEmpty)
         for unsafe in ["<html><body>无元数据</body></html>", "<!ENTITY x SYSTEM 'file:///private'><title>&x;</title>"] {

@@ -48,7 +48,9 @@ public struct PhotoSourcePage: Codable, Equatable, Sendable {
             let main = node["mainEntityOfPage"]
             return main as? String ?? (main as? Object)?["@id"] as? String ?? node["url"] as? String ?? node["@id"] as? String
         }
-        let base = URL(string: url)
+        let document = URL(string: url)
+        let href = try doc.nodes(forXPath: "//base/@href").first?.stringValue
+        let base = href.flatMap { URL(string: $0, relativeTo: document)?.absoluteURL } ?? document
         let matching = articles.filter { item in
             guard let link = address(item.node), let target = URL(string: link, relativeTo: base) else { return false }
             return target.absoluteString.split(separator: "#", maxSplits: 1).first == url.split(separator: "#", maxSplits: 1).first
