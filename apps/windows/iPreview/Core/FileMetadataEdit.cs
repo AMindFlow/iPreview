@@ -157,7 +157,8 @@ internal sealed partial class FileMetadataEdit
                     else RenderAndVerify(verified, output, title, artist);
                     output.Position = 0;
                     afterHash = Digest(output);
-                    if (!Media.IsImage) backup.Prepare(new FileMetadataVersion(
+                    if (!Media.IsImage)
+                        backup.Prepare(new FileMetadataVersion(
                         id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Title, Artist, title, artist, restores,
                         PayloadSHA256, expected.Hash.ToLowerInvariant(), afterHash, Media.Source.Id, Media.Id));
                 }
@@ -174,13 +175,15 @@ internal sealed partial class FileMetadataEdit
                     {
                         if (SourceRename.Identity(final) != expected.Identity || PathIdentity(staged) != stageIdentity)
                             throw new IOException(Changed);
-                        using var stage = File.OpenRead(staged);
-                        using var saved = File.OpenRead(backup.FilePath);
-                        if (SourceRename.Identity(stage.SafeFileHandle) != stageIdentity ||
-                            SourceRename.Identity(saved.SafeFileHandle) != backup.FileIdentity ||
-                            Digest(stage) != afterHash || Digest(saved) != expected.Hash.ToLowerInvariant())
-                            throw new IOException(Verification);
-                        stage.Dispose(); // ReplaceFile needs write access to the staged file.
+                        using var saved = Media.IsImage ? File.OpenRead(backup.FilePath) : null;
+                        if (saved != null)
+                        {
+                            using var stage = File.OpenRead(staged);
+                            if (SourceRename.Identity(stage.SafeFileHandle) != stageIdentity ||
+                                SourceRename.Identity(saved.SafeFileHandle) != backup.FileIdentity ||
+                                Digest(stage) != afterHash || Digest(saved) != expected.Hash.ToLowerInvariant())
+                                throw new IOException(Verification);
+                        }
                         attempted = true;
                         File.Replace(staged, path, displaced);
                     }

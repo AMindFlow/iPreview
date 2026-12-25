@@ -7,7 +7,8 @@ namespace IPreview;
 internal sealed record PhotoPlace(string Name = "", double? Latitude = null, double? Longitude = null)
 {
     [JsonIgnore] public bool Empty => Name == "" && Latitude == null;
-    [JsonIgnore] public bool Valid => Name != null && ((Latitude == null && Longitude == null) ||
+    [JsonIgnore]
+    public bool Valid => Name != null && ((Latitude == null && Longitude == null) ||
         (Latitude is >= -90 and <= 90 && Longitude is >= -180 and <= 180));
     public override string ToString() => Empty ? "未知地点" : Latitude == null ? Name :
         FormattableString.Invariant($"{Name} {Latitude:F5}, {Longitude:F5}").Trim();
@@ -16,9 +17,9 @@ internal sealed record PhotoPlace(string Name = "", double? Latitude = null, dou
     {
         if (Latitude is not double a || other.Latitude is not double b) return false;
         const double rad = Math.PI / 180;
-        double d = Math.Pow(Math.Sin((a-b)*rad/2), 2) + Math.Cos(a*rad)*Math.Cos(b*rad)*
-            Math.Pow(Math.Sin((Longitude!.Value-other.Longitude!.Value)*rad/2), 2);
-        return d <= Math.Pow(Math.Sin(0.5/6371), 2);
+        double d = Math.Pow(Math.Sin((a - b) * rad / 2), 2) + Math.Cos(a * rad) * Math.Cos(b * rad) *
+            Math.Pow(Math.Sin((Longitude!.Value - other.Longitude!.Value) * rad / 2), 2);
+        return d <= Math.Pow(Math.Sin(0.5 / 6371), 2);
     }
 }
 
@@ -112,8 +113,11 @@ internal sealed record PhotoEdit(PhotoTime Time = PhotoTime.Keep, string Value =
         c = Tags switch
         {
             PhotoTags.Add => c with { Removed = c.Removed.Except(labels).ToArray(), Added = c.Added.Union(labels.Except(fields.Tags)).ToArray() },
-            PhotoTags.Remove => c with { Added = c.Added.Except(labels).ToArray(),
-                Removed = c.ReplaceTags ? [] : c.Removed.Union(labels.Intersect(photo.Original.Tags)).ToArray() },
+            PhotoTags.Remove => c with
+            {
+                Added = c.Added.Except(labels).ToArray(),
+                Removed = c.ReplaceTags ? [] : c.Removed.Union(labels.Intersect(photo.Original.Tags)).ToArray()
+            },
             PhotoTags.Replace => c with { ReplaceTags = true, Added = labels.Distinct().ToArray(), Removed = [] },
             _ => c
         };

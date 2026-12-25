@@ -32,11 +32,15 @@ internal sealed record PhotoPage(string Url, string Title, string Author, string
             throw new IOException("仅支持公开 HTTPS 域名和标准端口。");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        var ips = await Dns.GetHostAddressesAsync(uri.IdnHost, AddressFamily.InterNetwork, timeout.Token);
+        IPAddress[] ips;
+        try { ips = await Dns.GetHostAddressesAsync(uri.IdnHost, AddressFamily.InterNetwork, timeout.Token); }
+        catch (SocketException e) { throw new IOException("域名解析失败，请检查网址与网络，或粘贴源码。", e); }
         if (ips.Length == 0 || !ips.All(IsPublic)) throw new IOException("需要公开 IPv4 地址。");
         using var handler = new SocketsHttpHandler
         {
-            AllowAutoRedirect = false, UseCookies = false, UseProxy = false,
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            UseProxy = false,
             ConnectCallback = async (_, ct) =>
             {
                 var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);

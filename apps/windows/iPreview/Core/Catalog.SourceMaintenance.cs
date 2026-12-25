@@ -3,8 +3,13 @@ namespace IPreview;
 internal sealed record SourceReconnectPlan(Source Source, string Directory, int MatchingCount,
     IReadOnlyList<string> MissingPaths, HashSet<string> ScannedPaths, string RootIdentity, long Version);
 
+internal sealed record PhotoReferences(int Corrections,int Faces,int Originals)
+{
+    public override string ToString() => $"同时移除 {Corrections} 条照片修正、{Faces} 项人脸归属和 {Originals} 条原件恢复记录。已备份的原件文件保留。";
+}
+
 internal sealed record SourceCleanupPlan(Source Source, IReadOnlyList<string> Paths, int CollectionReferences,
-    int CoverReferences, int VideoWorkReferences, IReadOnlyList<long> MediaIds, string RootIdentity, long Version);
+    int CoverReferences, int VideoWorkReferences, PhotoReferences Photos, IReadOnlyList<long> MediaIds, string RootIdentity, long Version);
 
 internal sealed class SourceMaintenanceChangedException() :
     InvalidOperationException("媒体源或索引在确认期间已发生变化。请重新检查目标和受影响的条目。");
@@ -50,6 +55,14 @@ internal sealed partial class Catalog
         return scan.Summary;
     }
 
+    internal PhotoReferences CountPhotoReferences(long source, HashSet<long>? ids = null)
+    {
+        int Count(string sql) => database.Query(sql, r => r.Number(0), source).Count(id => ids == null || ids.Contains(id));
+        return new(Count("SELECT media_id FROM photo_index JOIN media ON media.id=media_id WHERE source_id=? AND corrections IS NOT NULL"),
+            Count("SELECT media_id FROM photo_faces JOIN media ON media.id=media_id WHERE source_id=?"),
+            Count("SELECT media_id FROM photo_originals JOIN media ON media.id=media_id WHERE source_id=?"));
+    }
+
     public async Task<SourceCleanupPlan> PreviewCleanupAsync(Source source, CancellationToken token) =>
         (await InspectCleanupAsync(source, token)).Plan;
 
@@ -91,7 +104,7 @@ internal sealed partial class Catalog
             WHERE video.source_id = ?;
             """, row => (row.Text(0), row.Text(1), Enum.Parse<VideoWorkImageRole>(row.Text(2), ignoreCase: true)), source.Id)
             .Count(reference => !retainedWorkImages.Contains(reference));
-        return (new(source, missing.Select(item => item.Path).ToArray(), collectionReferences, coverReferences, workReferences,
+        return (new(source, missing.Select(item => item.Path).ToArray(), collectionReferences, coverReferences, workReferences, CountPhotoReferences(source.Id, ids),
             missing.Select(item => item.Id).ToArray(), identity, version), scan);
     }
 
@@ -101,7 +114,7 @@ internal sealed partial class Catalog
         token.ThrowIfCancellationRequested();
         if (plan.Version != latest.Version || plan.RootIdentity != latest.RootIdentity ||
             plan.CollectionReferences != latest.CollectionReferences || plan.CoverReferences != latest.CoverReferences ||
-            plan.VideoWorkReferences != latest.VideoWorkReferences ||
+            plan.VideoWorkReferences != latest.VideoWorkReferences || plan.Photos != latest.Photos ||
             !plan.MediaIds.SequenceEqual(latest.MediaIds) || !plan.Paths.SequenceEqual(latest.Paths))
             throw new SourceMaintenanceChangedException();
         database.InTransaction(() =>
