@@ -1146,7 +1146,7 @@ struct CatalogChecks {
         try verify(originalA.albums.map(\.name) == ["Only A"])
         try verify(originalB.albums.map(\.name) == ["Only B"])
         for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
-                     WorkspaceDirectory.backupSettingsName] {
+                     "Photo Originals/backup/original.jpg", WorkspaceDirectory.backupSettingsName] {
             try fixtures.file("Data/\(file)")
         }
         try fixtures.sql("PRAGMA journal_mode = WAL;")
@@ -1167,7 +1167,7 @@ struct CatalogChecks {
         let after = try Data(contentsOf: sourceFile)
         try verify(after == before)
         for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
-                     WorkspaceDirectory.backupSettingsName] {
+                     "Photo Originals/backup/original.jpg", WorkspaceDirectory.backupSettingsName] {
             let original = try Data(contentsOf: first.appending(path: file))
             let duplicate = try Data(contentsOf: target.appending(path: file))
             try verify(duplicate == original)

@@ -37,6 +37,12 @@ extension CatalogChecks {
         edit.fillEmptyOnly = false
         edit.tags = .add(["测试"])
         let changes = try edit.preview(photos)
+        try fixtures.sql("""
+            INSERT INTO photo_face_scans SELECT media_id, json_extract(metadata, '$.stamp') FROM photo_index;
+            INSERT INTO photo_people(id,name,curated) VALUES (1,'小林',1);
+            INSERT INTO photo_faces(person_id, media_id, bounds, feature)
+                VALUES (1, \(photos[0].id), '[[0.1,0.2],[0.3,0.4]]', zeroblob(8));
+            """)
         let plans = await catalog.previewPhotoWrites(changes)
         try verify(plans.map(\.writable) == [true, true, true, false, true, false])
         try await catalog.savePhotoChanges(changes)
@@ -56,6 +62,12 @@ extension CatalogChecks {
         let reopened = try Catalog(directory: db)
         let after = try await reopened.indexPhotos(media)
         try verify(after.map(\.fields) == fresh.map(\.fields))
+        let target = root.appendingPathComponent("Migrated")
+        try manager.createDirectory(at: target, withIntermediateDirectories: false)
+        let moved = try await reopened.migrateWorkspace(to: target, workspaceRoots: [db], sourceRoots: [folder],
+                                                        installation: root.appendingPathComponent("Install"))
+        let movedPhotos = try await moved.indexPhotos(media)
+        _ = try await moved.previewPhotoRestore(movedPhotos[0])
         func pixels(_ bytes: Data) throws -> Data {
             let source = try required(CGImageSourceCreateWithData(bytes as CFData, nil))
             let image = try required(CGImageSourceCreateImageAtIndex(source, 0, nil))
@@ -87,6 +99,10 @@ extension CatalogChecks {
             let inverse = changes[i].inverse.refreshed(using: try required(restored[0].updated))
             try await reopened.savePhotoChanges([inverse])
         }
+        let finalPhotos = try await reopened.indexPhotos(media)
+        try await reopened.analyzePeople(in: finalPhotos) { _ in }
+        let groups = try await reopened.people(in: finalPhotos)
+        try verify(groups.count == 1 && groups.first?.name == "小林" && groups.first?.faces.first?.media.id == photos[0].id)
         let remaining = try manager.contentsOfDirectory(atPath: folder.path)
         try verify(!remaining.contains { $0.hasPrefix(".ipreview-") })
     }

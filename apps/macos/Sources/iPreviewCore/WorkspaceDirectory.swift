@@ -72,6 +72,7 @@ public final class WorkspaceLock: Sendable {
 public enum WorkspaceDirectory {
     public static let backupSettingsName = "library-backup-settings.json"
     public static let mediaOriginalsName = "Media Originals"
+    static let photoOriginalsName = "Photo Originals"
 
     public enum Opening: Sendable {
         case existing
@@ -223,7 +224,8 @@ extension Catalog {
         do {
             try writeWorkspaceDatabase(to: stagedDatabase)
             let settingsName = WorkspaceDirectory.backupSettingsName
-            let histories = [Mp3MetadataHistory.directoryName, WorkspaceDirectory.mediaOriginalsName]
+            let histories = [Mp3MetadataHistory.directoryName, WorkspaceDirectory.mediaOriginalsName,
+                             WorkspaceDirectory.photoOriginalsName]
             let managed = [settingsName] + histories
             for name in managed {
                 let original = directory.appending(path: name)

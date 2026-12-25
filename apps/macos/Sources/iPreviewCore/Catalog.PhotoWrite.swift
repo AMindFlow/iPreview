@@ -115,7 +115,19 @@ extension Catalog {
         return try photoData(file)
     }
 
-    private var photoOriginals: URL { directory.appendingPathComponent("Photo Originals", isDirectory: true) }
+    // Foundation shortens these two system aliases when preparing a migrated workspace.
+    // Use the physical prefix for O_NOFOLLOW_ANY without following user-created symlinks.
+    private var photoWorkspace: URL {
+        let path = directory.path
+        if path.hasPrefix("/var/") || path.hasPrefix("/tmp/") {
+            return URL(fileURLWithPath: "/private" + path, isDirectory: true)
+        }
+        return directory
+    }
+
+    private var photoOriginals: URL {
+        photoWorkspace.appendingPathComponent(WorkspaceDirectory.photoOriginalsName, isDirectory: true)
+    }
 
     private func replacement(_ action: PhotoWriteAction, for bytes: Data) throws -> Data {
         switch action {
@@ -154,7 +166,7 @@ extension Catalog {
             try note.synchronize()
             try backup.sync()
             try Mp3MetadataEdit.syncDirectory(at: photoOriginals)
-            try Mp3MetadataEdit.syncDirectory(at: directory)
+            try Mp3MetadataEdit.syncDirectory(at: photoWorkspace)
             return backup
         } catch {
             backup.discard()
