@@ -64,6 +64,7 @@ public struct PhotoFields: Codable, Equatable, Sendable {
     public var location = PhotoLocation()
     public var tags: [String] = []
     public var source = ""
+    public var page: PhotoSourcePage?
 
     public var day: String { String(taken.prefix(10)) }
 
@@ -83,9 +84,11 @@ struct PhotoOverrides: Codable, Equatable, Sendable {
     var removed: Set<String> = []
     var replaceTags = false
     var source: String?
+    var page: PhotoSourcePage?
 
     var isValid: Bool {
         PhotoClock.valid(taken ?? "") && (location?.isValid ?? true)
+            && (page == nil || page?.url == source)
             && (source?.isEmpty != false || PhotoFields.validSource(source ?? ""))
     }
 
@@ -93,7 +96,7 @@ struct PhotoOverrides: Codable, Equatable, Sendable {
         let tags = replaceTags ? added.sorted() :
             (added.isEmpty && removed.isEmpty ? original.tags : Set(original.tags).subtracting(removed).union(added).sorted())
         return PhotoFields(taken: taken ?? original.taken, location: location ?? original.location,
-                           tags: tags, source: source ?? original.source)
+                           tags: tags, source: source ?? original.source, page: page)
     }
 }
 
@@ -154,6 +157,7 @@ public struct PhotoEdit: Sendable {
     public var fillEmptyOnly = true
     public var tags = TagChange.keep
     public var source: String?
+    public var page: PhotoSourcePage?
     public var reset = false
 
     public init() {}
@@ -171,6 +175,9 @@ public struct PhotoEdit: Sendable {
         guard location?.isValid != false else { throw PhotoEditError(message: "纬度应在 ±90 内，经度应在 ±180 内，请同时填写。") }
         if let source, !source.isEmpty, !PhotoFields.validSource(source) {
             throw PhotoEditError(message: "请填写完整的 HTTP 或 HTTPS 来源网址。")
+        }
+        if let page, photos.count != 1 || page.url != source {
+            throw PhotoEditError(message: "网页信息只能用于已确认该网址的单张照片。")
         }
         return try photos.map { photo in
             var next = photo.overrides
@@ -191,7 +198,10 @@ public struct PhotoEdit: Sendable {
                 }
             }
             if let location, !fillEmptyOnly || current.location.isEmpty { next.location = location }
-            if let source { next.source = source }
+            if let source {
+                if source != current.source || page != nil { next.page = page }
+                next.source = source
+            }
             switch tags {
             case .keep: break
             case .add(let values):

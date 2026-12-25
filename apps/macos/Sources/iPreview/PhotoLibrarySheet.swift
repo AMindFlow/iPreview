@@ -300,6 +300,9 @@ private struct PhotoResultRow: View {
                 Text(fields.tags.isEmpty ? "无标签" : fields.tags.joined(separator: " · "))
                     .lineLimit(2).help(fields.tags.joined(separator: "、"))
                 if !fields.source.isEmpty {
+                    if let page = fields.page {
+                        Text(page.summary).lineLimit(2).font(.caption).help(page.summary)
+                    }
                     Label(fields.source, systemImage: "link").font(.caption).foregroundStyle(.secondary)
                         .help(fields.source)
                 }

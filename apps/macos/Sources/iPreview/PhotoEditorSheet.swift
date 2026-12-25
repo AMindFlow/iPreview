@@ -19,6 +19,8 @@ struct PhotoEditorSheet: View {
     @ViewState private var tags = ""
     @ViewState private var editSource = false
     @ViewState private var source = ""
+    @ViewState private var sourcePage: PhotoSourcePage?
+    @ViewState private var showingSource = false
     @ViewState private var reset = false
     @ViewState private var preview: [PhotoChange]?
     @ViewState private var error: String?
@@ -77,6 +79,15 @@ struct PhotoEditorSheet: View {
         .frame(width: 780, height: 560)
         .disabled(saving)
         .interactiveDismissDisabled(saving)
+        .sheet(isPresented: $showingSource) {
+            if let photo = photos.first {
+                PhotoSourceSheet(photo: photo, address: source, candidate: sourcePage) { page in
+                    sourcePage = page
+                    source = page.url
+                    editSource = true
+                }
+            }
+        }
         .onAppear {
             guard photos.count == 1, let current = photos.first?.fields else { return }
             date = current.taken
@@ -85,6 +96,7 @@ struct PhotoEditorSheet: View {
             longitude = current.location.longitude.map { String($0) } ?? ""
             fillOnly = current.location.isEmpty
             source = current.source
+            sourcePage = current.page
         }
     }
 
@@ -130,8 +142,16 @@ struct PhotoEditorSheet: View {
                 }
                 GridRow {
                     Toggle("修正来源链接", isOn: $editSource)
-                    TextField("粘贴网址，不会联网访问，留空清除", text: $source)
-                        .disabled(!editSource)
+                    HStack {
+                        TextField("粘贴网址，留空清除", text: $source)
+                            .disabled(!editSource)
+                            .onChange(of: source) {
+                                if sourcePage?.url != source.trimmedPhotoInput { sourcePage = nil }
+                            }
+                        if photos.count == 1 {
+                            Button("核对网页来源…") { showingSource = true }
+                        }
+                    }
                 }
             }
             .disabled(reset)
@@ -144,7 +164,8 @@ struct PhotoEditorSheet: View {
             Text(title).frame(width: 82, alignment: .leading).foregroundStyle(.secondary)
             Text([fields.taken.isEmpty ? "—" : fields.taken, fields.location.display,
                   fields.tags.isEmpty ? "无标签" : fields.tags.joined(separator: "、"),
-                  fields.source.isEmpty ? "无来源" : fields.source].joined(separator: "  ·  "))
+                  fields.source.isEmpty ? "无来源" : fields.source,
+                  fields.page?.summary ?? ""].filter { !$0.isEmpty }.joined(separator: "  ·  "))
                 .textSelection(.enabled)
         }
         .font(.callout)
@@ -193,7 +214,10 @@ struct PhotoEditorSheet: View {
             case .remove: edit.tags = .remove(values)
             case .replace: edit.tags = .replace(values)
             }
-            if editSource { edit.source = source.trimmedPhotoInput }
+            if editSource {
+                edit.source = source.trimmedPhotoInput
+                edit.page = sourcePage
+            }
         }
         do { preview = try edit.preview(photos) }
         catch { self.error = error.localizedDescription }

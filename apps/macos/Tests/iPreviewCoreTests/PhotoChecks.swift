@@ -96,10 +96,36 @@ extension CatalogChecks {
         single.source = "file:///private"
         try expectError(PhotoEditError.self) { try single.preview([plan[2].after]) }
         single.source = "https://example.org/revised"
+        let link = "https://example.org/revised"
+        let page = try PhotoSourcePage.extract(html: """
+            <html><head><title>默认标题</title><meta content="海风 &amp; 海浪" property="og:title">
+            <script type="application/ld+json">{"@graph":[{"author":{"name":"林一"},"datePublished":"2019-06-03"}]}</script>
+            </head><body><figure><figcaption>雨后 <b>海岸</b></figcaption></figure></body></html>
+            """, url: link)
+        try verify(page.url == link && page.title == "海风 & 海浪" && page.author == "林一")
+        try verify(page.caption == "雨后 海岸" && page.published == "2019-06-03")
+        let partial = try PhotoSourcePage.extract(html: "<html><head><title>无署名</title></head></html>", url: link)
+        try verify(partial.title == "无署名" && partial.author.isEmpty && partial.published.isEmpty)
+        for unsafe in ["<html><body>无元数据</body></html>", "<!ENTITY x SYSTEM 'file:///private'><title>&x;</title>"] {
+            try expectError(PhotoEditError.self) { try PhotoSourcePage.extract(html: unsafe, url: link) }
+        }
+        var sourceOnly = PhotoEdit()
+        sourceOnly.source = link
+        sourceOnly.page = page
+        let attributed = try required(sourceOnly.preview([plan[2].after]).first)
+        try verify(attributed.after.taken.isEmpty && attributed.inverse.after.fields == plan[2].after.fields)
+        try expectError(PhotoEditError.self) { try sourceOnly.preview(photos) }
+        sourceOnly.source = "https://example.org/changed"
+        try expectError(PhotoEditError.self) { try sourceOnly.preview([attributed.after]) }
+        sourceOnly.page = nil
+        let relinked = try required(sourceOnly.preview([attributed.after]).first)
+        try verify(relinked.after.fields.page == nil)
+        single.page = page
         single.tags = .remove(["假期"])
         try await catalog.savePhotoChanges(single.preview([plan[2].after]))
         let changed = try await catalog.indexPhotos(snapshot.media)
         try verify(changed[2].fields.taken == "2024-03-01" && changed[2].fields.tags == ["海边"])
+        try verify(changed[2].fields.page == page)
         try verify(changed[2].fields.source == single.source && changed[2].original == photos[2].original)
         filter.place = .named("海港")
         filter.tags = ["假期", "海边"]
