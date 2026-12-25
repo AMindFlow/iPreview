@@ -76,6 +76,22 @@ extension CatalogChecks {
         try verify(merged.count == 2 && merged.first(where: { $0.id == named.id })?.faces.map(\.media.id) == ids)
         let backup = String(decoding: try await reopened.portableBackup().encoded(), as: UTF8.self)
         try verify(!backup.contains("小林") && !backup.contains("photo_faces"))
+        // Re-enter People with the original sheet snapshot after a shared portrait goes offline, then changes.
+        let original = try shared.media.readableURL()
+        let offline = original.appendingPathExtension("offline")
+        try FileManager.default.moveItem(at: original, to: offline)
+        try await reopened.analyzePeople(in: indexed) { _ in }
+        let retained = try await reopened.people(in: indexed)
+        try verify(retained.flatMap(\.faces).contains { $0.id == shared.id })
+        let blank = plain.appendingPathComponent("03-web.jpg")
+        let replacement = blank == original ? plain.appendingPathComponent("01-phone.jpg") : blank
+        try FileManager.default.copyItem(at: replacement, to: original)
+        try await reopened.analyzePeople(in: indexed) { _ in }
+        let refreshed = try await reopened.people(in: indexed)
+        try verify(refreshed.count == 2 && refreshed.allSatisfy { $0.faces.count == ids.count - 1 })
+        try verify(!refreshed.flatMap(\.faces).contains { $0.media.id == shared.media.id })
+        let scans = try fixtures.scalar("SELECT COUNT(*) FROM photo_face_scans WHERE media_id = \(shared.media.id)")
+        try verify(scans == 1)
         for source in reloaded.sources {
             try await reopened.deleteSource(source.id, expectedDataVersion: reloaded.dataVersion)
         }

@@ -13,6 +13,7 @@ struct PeopleBrowser: View {
     @ViewState private var preview: PhotoPerson?
     @ViewState private var photoIndex = 0
     @ViewState private var remaining = 0
+    @ViewState private var scanComplete = false
     @ViewState private var paused = false
     @ViewState private var saving = false
     @ViewState private var error: String?
@@ -70,12 +71,13 @@ struct PeopleBrowser: View {
         .disabled(saving)
         .interactiveDismissDisabled(saving)
         .task(id: suspended, priority: .utility) {
-            guard !suspended else { return }
+            guard !suspended, !scanComplete else { return }
             do {
                 try await catalog.analyzePeople(in: photos) { progress in
                     guard !Task.isCancelled else { return }
                     people = progress.people
                     remaining = progress.remaining
+                    scanComplete = progress.remaining == 0
                     if selection == nil { selection = people.first?.id }
                     if let last = progress.lastFailure {
                         error = "\(progress.failed) 张分析失败。\(last)"

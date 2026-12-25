@@ -8,9 +8,9 @@ struct FaceDescriptor: Sendable {
     let bounds: CGRect
     let feature: [Float]
 
-    static func detect(_ photo: ClassifiedPhoto) async throws -> [Self] {
-        let url = try photo.media.readableURL()
-        guard let stamp = photo.liveStamp, PhotoStamp(url) == stamp,
+    static func detect(_ media: Media, stamp: PhotoStamp) async throws -> [Self] {
+        let url = try media.readableURL()
+        guard PhotoStamp(url) == stamp,
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,

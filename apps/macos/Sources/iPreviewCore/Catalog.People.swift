@@ -65,20 +65,22 @@ extension Catalog {
     }
 
     // Exclude changed files from the starting centers before classifying any new image.
-    private func pendingFaces(_ photos: [ClassifiedPhoto]) throws -> [ClassifiedPhoto] {
+    private func pendingFaces(_ photos: [ClassifiedPhoto]) throws -> [(media: Media, stamp: PhotoStamp)] {
         let scans = try database.select("SELECT media_id, stamp FROM photo_face_scans") {
             (sqlite3_column_int64($0, 0), textColumn($0, 1))
         }
         let stamps = Dictionary(uniqueKeysWithValues: scans)
-        var pending: [ClassifiedPhoto] = []
+        var pending: [(Media, PhotoStamp)] = []
         var changed: [[SQLiteValue]] = []
         for photo in photos {
-            guard let live = photo.liveStamp else { continue } // Retain offline memberships.
+            try Task.checkCancellation()
+            // The classification sheet can stay open while files change. Keep offline memberships.
+            guard let url = try? photo.media.readableURL(), let live = PhotoStamp(url) else { continue }
             if let raw = stamps[photo.id] {
                 if try JSONDecoder().decode(PhotoStamp.self, from: Data(raw.utf8)) == live { continue }
                 changed.append([.integer(photo.id)])
             }
-            if photo.readable { pending.append(photo) }
+            pending.append((photo.media, live))
         }
         if !changed.isEmpty {
             try database.transaction {
@@ -102,7 +104,7 @@ extension Catalog {
             try Task.checkCancellation()
             let faces: [FaceDescriptor]
             do {
-                faces = try await FaceDescriptor.detect(photo)
+                faces = try await FaceDescriptor.detect(photo.media, stamp: photo.stamp)
             } catch {
                 try Task.checkCancellation()
                 failed += 1
@@ -110,7 +112,7 @@ extension Catalog {
                 continue
             }
             try Task.checkCancellation()
-            try storeFaces(faces, photo: photo, groups: &groups)
+            try storeFaces(faces, mediaID: photo.media.id, stamp: photo.stamp, groups: &groups)
             if ContinuousClock.now - lastUpdate > .seconds(1), index + 1 < pending.count {
                 await report(try PeopleProgress(people: people(byID: media), remaining: pending.count - index - 1,
                                                 failed: failed, lastFailure: lastFailure))
@@ -121,12 +123,13 @@ extension Catalog {
         await report(try PeopleProgress(people: people(byID: media), remaining: 0, failed: failed, lastFailure: lastFailure))
     }
 
-    private func storeFaces(_ faces: [FaceDescriptor], photo: ClassifiedPhoto, groups: inout FaceGroups) throws {
+    private func storeFaces(_ faces: [FaceDescriptor], mediaID: Int64, stamp: PhotoStamp,
+                            groups: inout FaceGroups) throws {
         let encoder = JSONEncoder()
         let matches = groups.assignments(for: faces)
         try database.transaction {
             try database.execute("INSERT INTO photo_face_scans(media_id, stamp) VALUES (?, ?)",
-                                 [.integer(photo.id), .text(String(decoding: try encoder.encode(photo.liveStamp), as: UTF8.self))])
+                                 [.integer(mediaID), .text(String(decoding: try encoder.encode(stamp), as: UTF8.self))])
             for (index, face) in faces.enumerated() {
                 let person: Int64
                 if let matched = matches[index] {
@@ -138,7 +141,7 @@ extension Catalog {
                 let bounds = String(decoding: try encoder.encode(face.bounds), as: UTF8.self)
                 try database.execute("""
                     INSERT INTO photo_faces(media_id, person_id, bounds, feature) VALUES (?, ?, ?, ?)
-                    """, [.integer(photo.id), .integer(person), .text(bounds), .blob(face.feature.withUnsafeBytes { Data($0) })])
+                    """, [.integer(mediaID), .integer(person), .text(bounds), .blob(face.feature.withUnsafeBytes { Data($0) })])
                 groups.include(face.feature, in: person)
             }
         }
