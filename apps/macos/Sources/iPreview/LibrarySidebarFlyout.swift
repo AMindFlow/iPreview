@@ -21,6 +21,7 @@ struct LibrarySidebarFlyout: View {
         var enabled = true
         var section: String? = nil
         var shortcut: String? = nil
+        var badge: String? = nil
         let action: () -> Void
     }
 
@@ -116,7 +117,14 @@ struct LibrarySidebarFlyout: View {
                 .accessibilityAddTraits(.isHeader)
         }
         Button(action: row.action) {
-            Label(row.title, systemImage: row.symbol)
+            HStack {
+                Label(row.title, systemImage: row.symbol)
+                if let badge = row.badge {
+                    Spacer()
+                    Text(badge).font(.caption2).padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(.tint.opacity(0.13), in: Capsule()).fixedSize()
+                }
+            }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)

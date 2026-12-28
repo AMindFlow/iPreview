@@ -152,7 +152,7 @@ struct AlbumOrderItem<Content: View, Avatar: View>: View {
     let canReorder: Bool
     let content: Content
     let avatar: Avatar
-    let click: (Int) -> Void
+    let click: (Int, NSEvent.ModifierFlags) -> Void
     let start: () -> Void
     let commit: (VirtualAlbum, Int) -> Void
 

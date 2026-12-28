@@ -45,6 +45,9 @@ extension CatalogChecks {
             try verify(Set(groups.map { $0.faces.map(\.media.name).sorted() }) == Set(expected))
         }
         try verify(groups.count == 2 && groups.allSatisfy { $0.name.isEmpty && $0.matches($0.title) })
+        let suggestions = try await catalog.recommendations(for: snapshot.media, excluding: [])
+        try verify(suggestions.filter { $0.dimension == "人物" }.map(\.members) ==
+                   groups.map { Set($0.faces.map { $0.media.id }) })
         let person = groups[0], other = groups[1]
         let shared = try required(person.faces.first { face in other.faces.contains { $0.media == face.media } })
         try await expectAsyncError(PhotoEditError.self) { try await catalog.mergePerson(other, into: person) }

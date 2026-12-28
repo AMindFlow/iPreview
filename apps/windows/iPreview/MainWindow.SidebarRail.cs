@@ -142,6 +142,9 @@ public sealed partial class MainWindow
     {
         var flyout = (Flyout)sender;
         var rows = SidebarRailRows(flyout, "新建合集…", CreateAlbum);
+        var suggestions = new StackPanel();
+        rows.Children.Add(suggestions);
+        PopulateRecommendations(suggestions, flyout);
         foreach (var entry in AlbumNavigation.Items.OfType<Navigation>())
         {
             var row = SidebarRailRow(entry.Label, current.Album == entry.Album ? "\uE73E" : "\uE7B8");

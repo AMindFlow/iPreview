@@ -246,6 +246,25 @@
                                 <FontIcon Glyph="&#xE710;" FontSize="13" />
                             </Button>
                         </Grid>
+                        <StackPanel Background="Transparent" PointerEntered="HoverRecommendations" PointerExited="LeaveRecommendations">
+                            <Grid Height="39">
+                                <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.10"
+                                        CornerRadius="7" Margin="10,7,10,0" />
+                                <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.12"
+                                        CornerRadius="7" Margin="5,4,5,3" />
+                                <Button Click="ToggleRecommendations" HorizontalAlignment="Stretch" Margin="0,0,0,7"
+                                        Style="{StaticResource LibrarySubtleButton}" HorizontalContentAlignment="Left"
+                                        AutomationProperties.Name="智能推荐" ToolTipService.ToolTip="悬停展开，点击固定或收起">
+                                    <StackPanel Orientation="Horizontal" Spacing="9">
+                                        <FontIcon x:Name="RecommendationIcon" Glyph="&#xEB9F;" FontSize="16"
+                                                  Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="智能推荐" />
+                                        <FontIcon Glyph="&#xE70D;" FontSize="10" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <StackPanel x:Name="RecommendationRows" Visibility="Collapsed" Spacing="2" />
+                        </StackPanel>
                         <ListView x:Name="AlbumNavigation" SelectionMode="Single" IsItemClickEnabled="True"
                                   IsMultiSelectCheckBoxEnabled="False" ItemClick="Navigate" PreviewKeyDown="NavigationListKeyDown"
                                   ItemTemplate="{StaticResource NavigationEntryTemplate}" ItemContainerStyle="{StaticResource SidebarEntryStyle}"
@@ -344,10 +363,6 @@
                                            HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4.5,0,0,0"
                                            Fill="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Grid>
-                        </Button>
-                        <Button Click="OpenPhotoLibrary" Style="{StaticResource LibraryIconButton}" HorizontalAlignment="Center"
-                                AutomationProperties.Name="照片分类" ToolTipService.ToolTip="照片分类">
-                            <FontIcon Glyph="&#xEB9F;" FontSize="15" />
                         </Button>
                         <Button x:Name="SettingsButton" Click="ShowSettings" Style="{StaticResource LibraryIconButton}" HorizontalAlignment="Center"
                                 AutomationProperties.Name="设置" ToolTipService.ToolTip="设置">

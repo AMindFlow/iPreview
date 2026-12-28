@@ -4,7 +4,18 @@ import iPreviewCore
 struct PhotoLibrarySheet: View {
     let catalog: Catalog
     let media: [Media]
-    let create: (String, [Int64]) async -> Void
+    let albums: [VirtualAlbum]
+    let recommendation: PhotoRecommendation?
+    let editingDirectly: Bool
+    let create: (String, [Int64], Int64?) async -> Void
+    @ViewState private var members: Set<Int64>?
+    @ViewState private var draftName = ""
+    @ViewState private var adding = false
+    @ViewState private var previewItems: [Media] = []
+    @ViewState private var previewIndex = 0
+    @ViewState private var merging: VirtualAlbum?
+    @ViewState private var directEditor = false
+    @FocusState private var listFocused: Bool
     @Environment(\.dismiss) private var dismiss
     @ViewState private var photos: [ClassifiedPhoto] = []
     @ViewState private var filter = PhotoFilter()
@@ -20,11 +31,20 @@ struct PhotoLibrarySheet: View {
     @ViewState private var progress = ""
     @ViewState private var error: String?
 
-    private var suspended: Bool { showingPeople || paused || !editSelection.isEmpty || !albumIDs.isEmpty || saving }
+    private var suspended: Bool { !previewItems.isEmpty || merging != nil || showingPeople || paused || !editSelection.isEmpty || !albumIDs.isEmpty || saving }
 
     var body: some View {
         Group {
-            if showingPeople {
+            if !previewItems.isEmpty {
+                PhotoGroupPreview(title: draftName.isEmpty ? "照片" : draftName, items: previewItems,
+                                  index: $previewIndex) {
+                    selection = [previewItems[previewIndex].id]
+                    previewItems = []
+                } edit: {
+                    let current = previewItems[previewIndex]
+                    editSelection = photos.filter { $0.id == current.id }
+                }
+            } else if showingPeople {
                 PeopleBrowser(catalog: catalog, photos: photos, back: { showingPeople = false },
                               createAlbum: { albumIDs = $0 })
             } else {
@@ -38,30 +58,44 @@ struct PhotoLibrarySheet: View {
         .task(id: suspended, priority: .utility) {
             if !suspended { await index() }
         }
-        .sheet(isPresented: Binding(get: { !editSelection.isEmpty }, set: { if !$0 { editSelection = [] } })) {
+        .sheet(isPresented: Binding(get: { !editSelection.isEmpty }, set: { if !$0 { editSelection = [] } }), onDismiss: {
+            if directEditor && undo.isEmpty { dismiss() }
+            directEditor = false
+        }) {
             PhotoEditorSheet(photos: editSelection, catalog: catalog) { changes, writes in
                 try await save(changes, writes: writes, undoing: false)
             }
         }
         .sheet(isPresented: Binding(get: { !albumIDs.isEmpty }, set: { if !$0 { albumIDs = [] } })) {
-            NewAlbumSheet { name in
+            NewAlbumSheet(initialName: draftName) { name in
                 let ids = albumIDs
                 saving = true
-                Task { await create(name, ids) }
+                Task { await create(name, ids, nil) }
             }
         }
     }
 
     private var library: some View {
-        let results = filter == PhotoFilter() ? photos : photos.filter(filter.matches)
+        let results = photos.filter { photo in
+            if let members, members.contains(photo.id) == adding { return false }
+            return filter.matches(photo)
+        }
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("照片分类", systemImage: "photo.stack").font(.title2.bold())
+                if members != nil {
+                    Image(systemName: "sparkles").foregroundStyle(Color.ipreviewAccent)
+                    TextField("合集名称", text: $draftName).textFieldStyle(.roundedBorder).frame(maxWidth: 215)
+                    Text(recommendation?.dimension ?? "").foregroundStyle(.secondary)
+                } else {
+                    Label(editingDirectly ? "照片信息" : "全部照片", systemImage: "photo.stack").font(.title2.bold())
+                }
                 Text("\(results.count) / \(photos.count) 张").foregroundStyle(.secondary)
-                Button("人物", systemImage: "person.2") { showingPeople = true }
+                if members == nil && !editingDirectly {
+                    Button("人物", systemImage: "person.2") { showingPeople = true }
                     .help("在本机自动分组人脸，按人物查找照片")
                     .accessibilityIdentifier("show-photo-people")
                     .disabled(loading || saving)
+                }
                 Spacer()
                 if !progress.isEmpty {
                     if !suspended { ProgressView().controlSize(.small) }
@@ -71,6 +105,23 @@ struct PhotoLibrarySheet: View {
                     }
                 }
             }
+            if members != nil {
+                HStack {
+                    if adding {
+                        Button("取消添加") { resetFilter(adding: false) }
+                        Button("添加所选（\(selection.count)）") {
+                            members?.formUnion(selection)
+                            resetFilter(adding: false)
+                        }.disabled(selection.isEmpty)
+                    } else {
+                        Button("添加照片…") { resetFilter(adding: true) }
+                        Button("移出推荐") { members?.subtract(selection); selection = [] }.disabled(selection.isEmpty)
+                        Button("重置") { members = recommendation?.members; draftName = recommendation?.name ?? ""; resetFilter(adding: false) }
+                    }
+                    Text(adding ? "选择要补入的照片" : "仅调整本次推荐，完成后丢弃未建合集的成员调整。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.disabled(loading || saving)
+            }
             PhotoFilterBar(options: options, filter: $filter)
             List(results, selection: $selection) { photo in
                 PhotoResultRow(photo: photo) {
@@ -79,6 +130,13 @@ struct PhotoLibrarySheet: View {
                 .tag(photo.id)
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
+            .focused($listFocused)
+            .onAppear { if !loading { listFocused = true } }
+            .onKeyPress(.space) {
+                guard !results.isEmpty else { return .ignored }
+                startPreview(results)
+                return .handled
+            }
             .overlay {
                 if results.isEmpty && !loading {
                     ContentUnavailableView(photos.isEmpty ? "媒体库中没有照片" : "没有符合条件的照片",
@@ -92,9 +150,13 @@ struct PhotoLibrarySheet: View {
                     selection = selection.count == results.count ? [] : Set(results.map(\.id))
                 }
                 .disabled(loading || results.isEmpty)
+                Button("预览") { startPreview(results) }
+                    .disabled(results.isEmpty)
+                    .help("预览（Space）")
                 Button("修正所选（\(selection.count)）") {
                     editSelection = results.filter { selection.contains($0.id) }
                 }
+                .keyboardShortcut(ShortcutAction.metadata.shortcut)
                 .disabled(loading || selection.isEmpty)
                 Button("撤销上批修正", systemImage: "arrow.uturn.backward") {
                     guard let last = undo.last else { return }
@@ -106,15 +168,43 @@ struct PhotoLibrarySheet: View {
                 .disabled(undo.isEmpty)
                 .help("仅撤销本次窗口中的库内修正，不修改原文件")
                 Spacer()
-                Button("从当前结果创建合集") { albumIDs = results.map(\.id) }
-                    .disabled(loading || results.isEmpty)
-                    .buttonStyle(.borderedProminent)
+                if !adding && !editingDirectly {
+                    Menu("并入合集") {
+                        ForEach(albums) { album in
+                            Button(album.name) { merging = album }
+                        }
+                    }.fixedSize().disabled(albums.isEmpty || results.isEmpty)
+                    Button("从当前结果创建合集") { albumIDs = results.map(\.id) }
+                        .disabled(loading || results.isEmpty)
+                        .buttonStyle(.borderedProminent)
+                }
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .help("完成（Esc）")
             }
             .disabled(saving)
         }
+        .alert("并入已有合集", isPresented: Binding(get: { merging != nil }, set: { if !$0 { merging = nil } }),
+               presenting: merging) { album in
+            Button("取消", role: .cancel) {}
+            Button("并入") {
+                saving = true
+                Task { await create("", results.map(\.id), album.id) }
+            }
+        } message: { album in
+            Text("将当前结果的 \(results.count) 张照片加入「\(album.name)」，已有成员不会重复添加。")
+        }
+    }
+
+    private func resetFilter(adding: Bool) {
+        self.adding = adding
+        selection = []
+        filter = PhotoFilter()
+    }
+
+    private func startPreview(_ results: [ClassifiedPhoto]) {
+        previewIndex = results.firstIndex { selection.contains($0.id) } ?? 0
+        previewItems = results.map(\.media)
     }
 
     private func index() async {
@@ -128,10 +218,20 @@ struct PhotoLibrarySheet: View {
                     try Task.checkCancellation()
                     indexed.append(contentsOf: batch)
                 }
+                members = recommendation?.members
+                draftName = recommendation?.name ?? ""
                 photos = indexed
                 sortPhotos()
                 loading = false
+                progress = ""
+                listFocused = !editingDirectly
+                if editingDirectly {
+                    directEditor = true
+                    editSelection = photos
+                    return
+                }
             }
+            guard !editingDirectly else { return }
             let pending = photos.indices.filter { photos[$0].readable && !photos[$0].analyzed }
             var failed = 0
             for start in stride(from: 0, to: pending.count, by: 16) {

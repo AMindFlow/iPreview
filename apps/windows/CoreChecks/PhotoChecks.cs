@@ -46,6 +46,11 @@ internal static class PhotoChecks
         var source = db.Import(root, Layout.Flat, paths.Select(p => new ScannedMedia(Path.GetFileName(p), MediaKind.Image)).ToList());
         List<Photo> Read() => db.IndexPhotos(db.Read().Media.OrderBy(m => m.FileName), PhotoVision.Read, default);
         var photos = Read();
+        var suggested = await db.Recommendations(db.Read().Media, [], PhotoVision.Read, default);
+        Require(suggested.Single().Dimension == "日期" && suggested.Single().Members.SetEquals([photos[0].Media.Id, photos[1].Media.Id]),
+            "only same-day unmanaged photos group together");
+        Require((await db.Recommendations(db.Read().Media, [photos[0].Media.Id], PhotoVision.Read, default)).Count == 0,
+            "album members and singletons stay out of recommendations");
         Require(photos[0].Fields.Matches("2024-02", "", [], new("", -33.861, 151.21)) &&
             photos[1].Fields.Matches("", "未知地点", [], null) && photos[2].Fields.Taken == "", "original time, nearby and missing fields");
         var fill = new PhotoEdit(PhotoTime.FillDate, "2020-06-01", new("海港"));
@@ -113,6 +118,10 @@ internal static class PhotoChecks
         for (int i = 0; i < 3; i++) db.CacheAnalysis(photos[i], ["合成"], i == 0 ? [a] : i == 1 ? [b] : [a, b], known, true, .82);
         var groups = db.People();
         Require(groups.Count == 2 && groups.All(g => g.Faces.Count == 2) && db.FaceFeatures().Count == 4, "shared photos");
+        suggested = await db.Recommendations(db.Read().Media, [], PhotoVision.Read, default);
+        Require(suggested.Count(g => g.Dimension == "人物" && g.Members.Count == 2) == 2 &&
+            suggested.Any(g => g.Dimension == "标签" && g.Name == "合成" && g.Members.Count == 3),
+            "recommendations include both people in a shared photo and automatic labels");
         db.NamePerson(groups[0].Id, "小林");
         db.SplitPerson(groups[0], [groups[0].Faces[0].Id]);
         db.MergePeople(groups[0].Id, db.People().Last().Id);

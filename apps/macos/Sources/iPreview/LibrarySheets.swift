@@ -125,6 +125,11 @@ struct SourceMaintenanceSheet: View {
 }
 
 struct NewAlbumSheet: View {
+    init(initialName: String = "", confirm: @escaping (String) -> Void) {
+        _name = ViewState(initialValue: initialName)
+        self.confirm = confirm
+    }
+
     let confirm: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool

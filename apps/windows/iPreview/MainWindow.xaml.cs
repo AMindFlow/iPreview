@@ -130,6 +130,7 @@ public sealed partial class MainWindow : Window
 
     private void Reload(long? selected = null, Navigation? destination = null)
     {
+        CollapseRecommendations();
         BackFromVideoWork();
         var snapshot = Database.Read();
         current = destination ?? current;
@@ -857,6 +858,17 @@ public sealed partial class MainWindow : Window
             }
             return;
         }
+        if (action == Shortcut.Metadata && Selection is { } target)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) await ShowMediaMetadataAsync(target.Media);
+            return;
+        }
+        if (action is Shortcut.Remove or Shortcut.Rename && browser.SelectedItems.Count > 1)
+        {
+            args.Handled = true;
+            return;
+        }
         if (action == Shortcut.Remove && current.Album is long album)
         {
             args.Handled = true;
@@ -1044,7 +1056,7 @@ public sealed partial class MainWindow : Window
         PreviewTitle.Visibility = Visibility.Visible;
     }
 
-    private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
+    private async void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (HandlePlaybackSettingsEscape(args) || playbackSettingsMenu.IsOpen)
             return;
@@ -1069,6 +1081,12 @@ public sealed partial class MainWindow : Window
         }
         if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args, action))
             return;
+        if (action == Shortcut.Metadata)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) await ShowMediaMetadataAsync(previewTiles[previewIndex].Media);
+            return;
+        }
         if (ReferenceEquals(focus, PlaybackSettingsButton))
             return;
         if (action == Shortcut.Lock && VideoControls.Visibility == Visibility.Visible)

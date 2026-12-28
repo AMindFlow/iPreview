@@ -53,7 +53,11 @@ public sealed partial class MainWindow
             && (location.Folder is null || item.RelativePath.StartsWith(location.Folder, StringComparison.Ordinal)));
     }
 
-    private void GoToLibrary(object sender, RoutedEventArgs args) => NavigateFromContent(Library);
+    private void GoToLibrary(object sender, RoutedEventArgs args)
+    {
+        if (current == Library) FocusSelectedMedia();
+        else NavigateFromContent(Library);
+    }
 
     private void FindInLibrary(KeyRoutedEventArgs args)
     {

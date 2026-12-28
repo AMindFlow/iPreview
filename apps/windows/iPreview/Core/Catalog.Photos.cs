@@ -14,11 +14,47 @@ internal sealed partial class Catalog
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    internal List<Photo> IndexPhotos(IEnumerable<Media> images, Func<Media, PhotoFields> read,
-        CancellationToken token)
+    private Dictionary<long, (string? Cache, string? Saved)> PhotoRows() =>
+        database.Query("SELECT media_id,metadata,corrections FROM photo_index",
+            row => (Id: row.Number(0), Cache: row.NullableText(1), Saved: row.NullableText(2)))
+            .ToDictionary(r => r.Id, r => (r.Cache, r.Saved));
+
+    internal Task<List<PhotoRecommendation>> Recommendations(List<Media> images, HashSet<long> managed,
+        Func<Media, PhotoFields> read, CancellationToken token,
+        Func<List<Photo>, Task>? classify = null, IProgress<List<PhotoRecommendation>>? initial = null)
     {
-        var rows = database.Query("SELECT media_id,metadata,corrections FROM photo_index",
-            row => (Id: row.Number(0), Cache: row.NullableText(1), Saved: row.NullableText(2))).ToDictionary(r => r.Id);
+        // Snapshot SQLite on the owning thread. Hover work neither holds the database nor writes to it.
+        var rows = PhotoRows();
+        var people = People();
+        var scans = ScannedFaces();
+        return Task.Run(async () =>
+        {
+            var photos = ReadPhotos(images.Where(m => m.Available && !managed.Contains(m.Id)), read, token, rows, null);
+            if (classify != null && photos.Any(p => p.Cache is { Analyzed: false }))
+            {
+                initial?.Report(PhotoRecommendation.Groups(photos, managed, people, scans));
+                await classify(photos);
+            }
+            return PhotoRecommendation.Groups(photos, managed, people, scans);
+        }, token);
+    }
+
+    internal List<Photo> IndexPhotos(IEnumerable<Media> images, Func<Media, PhotoFields> read,
+        CancellationToken token) => ReadPhotos(images, read, token, PhotoRows(), CachePhoto);
+
+    private void CachePhoto(long id, string stamp, PhotoCache? cache) => database.InTransaction(() =>
+    {
+        database.Execute("DELETE FROM photo_face_scans WHERE media_id=? AND stamp<>?", id, stamp);
+        database.Execute("""
+            INSERT INTO photo_index(media_id,metadata) VALUES(?,?)
+            ON CONFLICT(media_id) DO UPDATE SET metadata=excluded.metadata
+            """, id, cache == null ? null : JsonSerializer.Serialize(cache));
+    });
+
+    private static List<Photo> ReadPhotos(IEnumerable<Media> images, Func<Media, PhotoFields> read,
+        CancellationToken token, Dictionary<long, (string? Cache, string? Saved)> rows,
+        Action<long, string, PhotoCache?>? store)
+    {
         List<Photo> result = [];
         foreach (var media in images.Where(m => m.IsImage))
         {
@@ -45,14 +81,7 @@ internal sealed partial class Catalog
                 {
                     cache = null;
                 }
-                database.InTransaction(() =>
-                {
-                    database.Execute("DELETE FROM photo_face_scans WHERE media_id=? AND stamp<>?", media.Id, stamp);
-                    database.Execute("""
-                        INSERT INTO photo_index(media_id,metadata) VALUES(?,?)
-                        ON CONFLICT(media_id) DO UPDATE SET metadata=excluded.metadata
-                        """, media.Id, cache == null ? null : JsonSerializer.Serialize(cache));
-                });
+                store?.Invoke(media.Id, stamp, cache);
             }
             result.Add(new(media, stamp, cache, row.Saved));
         }
@@ -67,7 +96,7 @@ internal sealed partial class Catalog
             WHERE m.id=? AND m.source_id=? AND m.relative_path COLLATE BINARY=? AND s.path COLLATE BINARY=?
             AND m.kind='image' AND i.corrections IS ?
             """, _ => true, m.Id, m.Source.Id, m.RelativePath, m.Source.Path, photo.Saved).Count != 1)
-            throw new IOException($"{m.FileName} 已变化，请重新打开照片分类。");
+            throw new IOException($"{m.FileName} 已变化，请重新打开照片信息。");
     }
 
     internal void SavePhotos(List<PhotoChange> changes) => database.InTransaction(() =>

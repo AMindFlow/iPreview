@@ -32,13 +32,13 @@ struct PeopleBrowser: View {
         let current = matches.first(where: { $0.id == selection }) ?? matches.first
         Group {
             if let preview {
-                PersonPreview(person: preview, index: $photoIndex) { self.preview = nil }
+                PhotoGroupPreview(title: preview.title, items: preview.faces.map(\.media), index: $photoIndex) { self.preview = nil }
             } else {
                 VStack(spacing: 14) {
                     HStack {
-                        Button("照片分类", systemImage: "chevron.left", action: back)
+                        Button("全部照片", systemImage: "chevron.left", action: back)
                             .keyboardShortcut(.cancelAction)
-                            .help("返回照片分类（Esc）")
+                            .help("返回全部照片（Esc）")
                         Text("人物").font(.title2.bold())
                         Text("\(people.count) 组").foregroundStyle(.secondary)
                         Spacer()
@@ -289,30 +289,36 @@ private struct FaceThumbnail: View {
     }
 }
 
-private struct PersonPreview: View {
-    let person: PhotoPerson
+struct PhotoGroupPreview: View {
+    let title: String
+    let items: [Media]
     @Binding var index: Int
     let close: () -> Void
+    var edit: (() -> Void)? = nil
 
     var body: some View {
-        let item = person.faces[index].media
+        let item = items[index]
         VStack(spacing: 12) {
             HStack {
-                Button("返回人物", systemImage: "chevron.left", action: close)
-                    .keyboardShortcut(.cancelAction).help("返回人物（Esc）")
-                Text(person.title).font(.headline).lineLimit(1)
+                Button("返回列表", systemImage: "chevron.left", action: close)
+                    .keyboardShortcut(.cancelAction).help("返回列表（Esc）")
+                Text(title).font(.headline).lineLimit(1)
                 Spacer()
                 Text(item.name).lineLimit(1).truncationMode(.middle)
-                Text("\(index + 1) / \(person.faces.count)").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(index + 1) / \(items.count)").monospacedDigit().foregroundStyle(.secondary)
             }
             PhotoCanvas(media: item).id(item.id)
                 .background(.black, in: .rect(cornerRadius: 8))
                 .clipShape(.rect(cornerRadius: 8))
             HStack {
+                if let edit {
+                    Button("媒体元信息", action: edit).keyboardShortcut(ShortcutAction.metadata.shortcut)
+                }
+                Button("收起预览", action: close).keyboardShortcut(.space, modifiers: [])
                 Button("上一张", systemImage: "chevron.left") { index -= 1 }
                     .keyboardShortcut(.leftArrow, modifiers: []).disabled(index == 0).help("上一张（←）")
                 Button("下一张", systemImage: "chevron.right") { index += 1 }
-                    .keyboardShortcut(.rightArrow, modifiers: []).disabled(index + 1 == person.faces.count).help("下一张（→）")
+                    .keyboardShortcut(.rightArrow, modifiers: []).disabled(index + 1 == items.count).help("下一张（→）")
             }
         }
     }

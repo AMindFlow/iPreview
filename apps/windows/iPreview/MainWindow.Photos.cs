@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
@@ -12,18 +13,21 @@ public sealed partial class MainWindow
 {
     private bool photoLibraryOpen;
 
-    private async void OpenPhotoLibrary(object sender, RoutedEventArgs args)
+    private async Task ShowPhotos(PhotoRecommendation? group, List<Media>? selection = null)
     {
         if (busy || catalog == null) return;
+        CollapseRecommendations();
         photoLibraryOpen = true;
         SetBusy(true);
         try
         {
-            var browser = new PhotoBrowser(Database, Root, media.Where(m => m.IsImage).ToList());
+            var browser = new PhotoBrowser(Database, Root, selection ?? media.Where(m => m.IsImage).ToList(),
+                group, albums, selection != null, args => Resolve(args, ShortcutScene.Library) == Shortcut.Metadata);
             await browser.Show();
-            Reload();
+            if (browser.SavedAlbum is long id)
+                Reload(destination: new Navigation("", Album: id));
         }
-        catch (Exception error) when (LibraryBackupFailure(error)) { ShowNotice("照片分类", error.Message); }
+        catch (Exception error) when (LibraryBackupFailure(error)) { ShowNotice("全部照片", error.Message); }
         finally
         {
             photoLibraryOpen = false;
@@ -37,6 +41,15 @@ internal sealed partial class PhotoBrowser
 {
     private readonly Catalog db;
     private readonly List<Media> images;
+    private readonly List<Album> albums;
+    private readonly PhotoRecommendation? group;
+    private readonly bool editingDirectly;
+    private readonly Func<KeyRoutedEventArgs, bool> metadataKey;
+    private HashSet<long>? members;
+    private string draftName;
+    private bool adding;
+    private long? currentPhoto;
+    internal long? SavedAlbum { get; private set; }
     private readonly ContentDialog dialog;
     private readonly StackPanel body = new() { Spacing = 10 };
     private readonly TextBlock status = Note("");
@@ -53,10 +66,17 @@ internal sealed partial class PhotoBrowser
     private bool working;
     private Action? back;
 
-    public PhotoBrowser(Catalog db, FrameworkElement root, List<Media> images)
+    public PhotoBrowser(Catalog db, FrameworkElement root, List<Media> images,
+        PhotoRecommendation? group, List<Album> albums, bool editingDirectly, Func<KeyRoutedEventArgs, bool> metadataKey)
     {
         this.db = db;
         this.images = images;
+        this.albums = albums;
+        this.group = group;
+        this.editingDirectly = editingDirectly;
+        this.metadataKey = metadataKey;
+        members = group == null ? null : [.. group.Members];
+        draftName = group?.Name ?? "";
         height = Math.Clamp(root.ActualHeight - 210, 280, 760);
         width = Math.Clamp(root.ActualWidth - 125, 320, 900);
         status.Visibility = Visibility.Collapsed;
@@ -83,7 +103,11 @@ internal sealed partial class PhotoBrowser
             if (working) { e.Cancel = true; scan?.Cancel(); }
             else if (back != null) { e.Cancel = true; back(); }
         };
-        dialog.Opened += async (_, _) => await Run(() => Load(true));
+        dialog.Opened += async (_, _) => await Run(async () =>
+        {
+            await Load(!editingDirectly);
+            if (editingDirectly && all.Count != 0) Editor(all);
+        });
     }
 
     internal async Task Show() => await dialog.ShowWithShortcutTipsAsync();
@@ -143,7 +167,7 @@ internal sealed partial class PhotoBrowser
     {
         using var cancellation = new CancellationTokenSource();
         scan = cancellation;
-        Page(peopleMode ? "人物" : "照片分类", null, new ProgressBar { IsIndeterminate = true });
+        Page(peopleMode ? "人物" : "全部照片", null, new ProgressBar { IsIndeterminate = true });
         dialog.CloseButtonText = "停止扫描";
         status.Text = $"正在核对 {images.Count} 张照片…";
         int failed = 0;
@@ -207,6 +231,7 @@ internal sealed partial class PhotoBrowser
         personId = person?.Id;
         var faces = person?.Faces.ToDictionary(f => f.MediaId);
         var results = all.Where(p => peopleMode ? faces?.ContainsKey(p.Media.Id) == true :
+            (members == null || members.Contains(p.Media.Id) != adding) &&
             p.Fields.Matches(date, place, Labels(tags), nearby)).OrderByDescending(p => p.Fields.Taken).ThenBy(p => p.Media.Id).ToList();
         offset = offset >= results.Count ? 0 : Math.Max(offset, 0);
         var list = new ListView { SelectionMode = ListViewSelectionMode.Multiple, HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -218,6 +243,22 @@ internal sealed partial class PhotoBrowser
         void Counts() => count.Text = $"{results.Count} / {all.Count} 张　已选 {Selection().Count} 张　" +
             (results.Count == 0 ? "" : $"第 {offset / PageSize + 1} / {(results.Count + PageSize - 1) / PageSize} 页");
         list.SelectionChanged += (_, _) => { everything = false; Counts(); };
+        list.PreviewKeyDown += async (_, e) =>
+        {
+            if (metadataKey(e))
+            {
+                e.Handled = true;
+                if (!e.KeyStatus.WasKeyDown) await Run(() => { Editor(Selection()); return Task.CompletedTask; });
+                return;
+            }
+            if (e.Key != VirtualKey.Space || working || results.Count == 0) return;
+            e.Handled = true;
+            if (e.KeyStatus.WasKeyDown) return;
+            var index = list.SelectedIndex;
+            if (FocusManager.GetFocusedElement(dialog.XamlRoot) is ListViewItem focused && list.IndexFromContainer(focused) >= 0)
+                index = list.IndexFromContainer(focused);
+            Preview(results, offset + Math.Max(0, index));
+        };
         for (int i = offset; i < Math.Min(results.Count, offset + PageSize); i++)
         {
             int index = i;
@@ -256,12 +297,22 @@ internal sealed partial class PhotoBrowser
             }
             list.Items.Add(new ListViewItem { Tag = photo, Content = line });
         }
+        if (currentPhoto is long previous)
+        {
+            var target = list.Items.OfType<ListViewItem>().FirstOrDefault(row => ((Photo)row.Tag).Media.Id == previous);
+            if (target != null)
+            {
+                list.SelectedItem = target;
+                list.Loaded += (_, _) => { list.ScrollIntoView(target); target.Focus(FocusState.Programmatic); };
+            }
+            currentPhoto = null;
+        }
         Counts();
         var mode = ButtonFor(peopleMode ? "全部照片" : "人物", async () =>
         {
             peopleMode = !peopleMode; offset = 0; await Load(peopleMode);
         });
-        var toolbar = Row(mode);
+        var toolbar = group == null && !editingDirectly ? Row(mode) : Row();
         if (peopleMode) PeopleTools(toolbar, people, person, Selection);
         else
         {
@@ -277,7 +328,6 @@ internal sealed partial class PhotoBrowser
         }
         var actions = Row(ButtonFor("全选结果", () => { list.SelectAll(); everything = true; Counts(); }),
             ButtonFor("修正所选", () => Editor(Selection())),
-            ButtonFor("从当前结果创建合集", () => Album(results)),
             ButtonFor("撤销上批修正", async () =>
             {
                 if (undo.Count == 0) throw new IOException("本次窗口没有可撤销的修正。");
@@ -286,9 +336,46 @@ internal sealed partial class PhotoBrowser
                 await Load(false);
                 status.Text = "已撤销库内修正，原文件未改动。";
             }));
+        if (!adding && !editingDirectly)
+        {
+            actions.Children.Add(ButtonFor("从当前结果创建合集", () => Album(results)));
+            if (albums.Count > 0) actions.Children.Add(ButtonFor("并入合集…", () => Merge(results)));
+        }
         if (offset > 0) actions.Children.Add(ButtonFor("上一页", () => { offset -= PageSize; Browse(); }));
         if (offset + PageSize < results.Count) actions.Children.Add(ButtonFor("下一页", () => { offset += PageSize; Browse(); }));
-        Page(peopleMode ? "人物" : "照片分类", null, toolbar, actions, count, list);
+        if (group != null)
+        {
+            void ChangeMode(bool add)
+            {
+                adding = add;
+                date = place = tags = "";
+                nearby = null;
+                offset = 0;
+                Browse();
+            }
+            var name = Input("合集名称", draftName, 225);
+            name.TextChanged += (_, _) => draftName = name.Text;
+            var draft = adding
+                ? Row(ButtonFor("取消添加", () => ChangeMode(false)), ButtonFor("添加所选", () =>
+                {
+                    members!.UnionWith(Selection().Select(p => p.Media.Id));
+                    ChangeMode(false);
+                }))
+                : Row(name, ButtonFor("添加照片…", () => ChangeMode(true)), ButtonFor("移出推荐", () =>
+                {
+                    members!.ExceptWith(Selection().Select(p => p.Media.Id));
+                    Browse();
+                }), ButtonFor("重置", () =>
+                {
+                    members = [.. group.Members];
+                    draftName = group.Name;
+                    ChangeMode(false);
+                }));
+            Page($"✦ 智能推荐 · {group.Dimension}", null, draft,
+                Note(adding ? "选择要补入的照片。" : "仅调整本次推荐，关闭时丢弃未建合集的成员调整。"),
+                toolbar, actions, count, list);
+        }
+        else Page(peopleMode ? "人物" : editingDirectly ? "照片信息" : "全部照片", null, toolbar, actions, count, list);
         if (!peopleMode)
             status.Text = string.Join("  ·  ", new[] { date, place, tags, nearby == null ? "" : "附近 1 公里 · " + nearby }.Where(s => s != ""));
         if (peopleMode && people.Count == 0) status.Text = "未找到匹配的人物。";
@@ -298,9 +385,30 @@ internal sealed partial class PhotoBrowser
 
     private void Album(List<Photo> results)
     {
-        var name = Input("合集名称", "", 350);
+        var name = Input("合集名称", draftName, 350);
         Page("从当前结果创建合集", Browse, Note($"保留当前 {results.Count} 张的引用，后续不会自动加入新照片。"), name,
-            ButtonFor("创建", () => { db.PhotoAlbum(name.Text, results); Browse(); status.Text = "合集已创建。"; }));
+            ButtonFor("创建", () => FinishAlbum(db.PhotoAlbum(name.Text, results))));
+    }
+
+    private void Merge(List<Photo> results)
+    {
+        if (results.Count == 0) throw new IOException("当前结果为空。");
+        var target = Menu("目标合集", albums.Select(a => a.Name).ToArray());
+        Page("并入已有合集", Browse, target, Note($"将当前结果的 {results.Count} 张照片加入目标合集，已有成员不会重复添加。"),
+            ButtonFor("确认并入", () =>
+            {
+                var album = albums[target.SelectedIndex];
+                db.AppendToAlbum(album.Id, results.Select(p => p.Media.Id).ToList());
+                FinishAlbum(album.Id);
+            }));
+    }
+
+    private void FinishAlbum(long id)
+    {
+        SavedAlbum = id;
+        back = null;
+        working = false;
+        dialog.Hide();
     }
 
     private void Preview(List<Photo> photos, int index)
@@ -310,6 +418,8 @@ internal sealed partial class PhotoBrowser
         var info = Note(photo.Media.DisplayPath + "\n" + photo.Fields);
         if (photo.Stamp != null)
             info.Text += "\n文件修改时间　" + File.GetLastWriteTime(MediaFiles.OpenPath(photo.Media)).ToString("g");
+        currentPhoto = photo.Media.Id;
+        offset = index / PageSize * PageSize;
         var buttons = Row(ButtonFor("返回列表", Browse));
         void Step(int delta)
         {
@@ -318,8 +428,20 @@ internal sealed partial class PhotoBrowser
         }
         if (index > 0) buttons.Children.Add(ButtonFor("上一张", () => Step(-1)));
         if (index + 1 < photos.Count) buttons.Children.Add(ButtonFor("下一张", () => Step(1)));
-        buttons.KeyDown += (_, e) =>
+        buttons.PreviewKeyDown += (_, e) =>
         {
+            if (metadataKey(e))
+            {
+                e.Handled = true;
+                if (!e.KeyStatus.WasKeyDown && !working) Editor([photo]);
+                return;
+            }
+            if (e.Key == VirtualKey.Space)
+            {
+                e.Handled = true;
+                if (!e.KeyStatus.WasKeyDown) Browse();
+                return;
+            }
             if (e.Key is VirtualKey.Left or VirtualKey.Right)
             { e.Handled = true; Step(e.Key == VirtualKey.Left ? -1 : 1); }
         };

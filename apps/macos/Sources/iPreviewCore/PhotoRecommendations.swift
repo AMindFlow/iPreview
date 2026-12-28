@@ -1,0 +1,73 @@
+import Foundation
+import SQLite3
+
+public struct PhotoRecommendation: Identifiable, Sendable {
+    public let id: String
+    public let dimension: String
+    public let name: String
+    public let members: Set<Int64>
+
+    public static func groups(_ photos: [ClassifiedPhoto], excluding managed: Set<Int64>,
+                              people: [PhotoPerson] = []) -> [Self] {
+        var groups: [String: [String: Set<Int64>]] = [:]
+        var eligible: Set<Int64> = []
+        for photo in photos where photo.readable && !managed.contains(photo.id) {
+            eligible.insert(photo.id)
+            let fields = photo.fields
+            if !fields.day.isEmpty { groups["日期", default: [:]][fields.day, default: []].insert(photo.id) }
+            let place = fields.location
+            var name = place.name
+            if name.isEmpty, let lat = place.latitude, let lon = place.longitude {
+                name = String(format: "%.2f, %.2f", lat, lon)
+            }
+            if !name.isEmpty { groups["地点", default: [:]][name, default: []].insert(photo.id) }
+            for tag in fields.tags where !tag.isEmpty {
+                groups["标签", default: [:]][tag, default: []].insert(photo.id)
+            }
+        }
+        var result: [Self] = []
+        for person in people {
+            let ids = eligible.intersection(person.faces.map { $0.media.id })
+            if ids.count > 1 {
+                result.append(Self(id: "person-\(person.id)", dimension: "人物", name: person.title, members: ids))
+            }
+        }
+        for dimension in ["地点", "日期", "标签"] {
+            for (name, ids) in (groups[dimension] ?? [:]).sorted(by: {
+                $0.value.count == $1.value.count ? $0.key < $1.key : $0.value.count > $1.value.count
+            }) where ids.count > 1 {
+                result.append(Self(id: dimension + name, dimension: dimension, name: name, members: ids))
+            }
+        }
+        return result
+    }
+}
+
+extension Catalog {
+    public func recommendations(for media: [Media], excluding managed: Set<Int64>,
+                                initial: (@MainActor @Sendable ([PhotoRecommendation]) -> Void)? = nil) async throws -> [PhotoRecommendation] {
+        let images = media.filter { $0.kind == .image && $0.isAvailable && !managed.contains($0.id) }
+        var photos: [ClassifiedPhoto] = []
+        for start in stride(from: 0, to: images.count, by: 64) {
+            photos += try await indexPhotos(Array(images[start...].prefix(64)))
+        }
+        // Only reuse previously opted-in face scans for the same version of the file.
+        let stamps = try database.select("SELECT media_id, stamp FROM photo_face_scans") {
+            (sqlite3_column_int64($0, 0), textColumn($0, 1))
+        }
+        let scanned = try Dictionary(uniqueKeysWithValues: stamps).mapValues {
+            try JSONDecoder().decode(PhotoStamp.self, from: Data($0.utf8))
+        }
+        let people = try people(in: photos.filter { $0.readable && scanned[$0.id] == $0.stamp })
+        let groups = PhotoRecommendation.groups(photos, excluding: managed, people: people)
+        let pending = photos.filter { $0.readable && !$0.analyzed }
+        guard let initial, !pending.isEmpty else { return groups }
+        await initial(groups)
+        var updates: [Int64: ClassifiedPhoto] = [:]
+        for start in stride(from: 0, to: pending.count, by: 16) {
+            let batch = try await classifyPhotos(Array(pending[start...].prefix(16)))
+            for photo in batch.updates { updates[photo.id] = photo }
+        }
+        return PhotoRecommendation.groups(photos.map { updates[$0.id] ?? $0 }, excluding: managed, people: people)
+    }
+}

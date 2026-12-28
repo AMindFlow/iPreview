@@ -71,7 +71,7 @@ internal sealed partial class PhotoBrowser
         source.TextChanged += (_, _) => { if (page?.Url != source.Text.Trim()) { page = null; evidence.Text = ""; } };
         var panel = Column(Note(single ? first.Media.FileName + "\n" + first.Fields : $"已选 {selected.Count} 张。保存前逐张核对差异。"),
             Row(time, value), Row(changePlace, fill), Row(name, lat, lon), Row(tagMode, labels));
-        void Return() => Page("修正所选", Browse, panel);
+        void Return() => Page("照片信息", editingDirectly && undo.Count == 0 ? null : Browse, panel);
         if (single)
         {
             panel.Children.Add(Row(source, ButtonFor("网页来源与搜图", () =>
@@ -148,7 +148,7 @@ internal sealed partial class PhotoBrowser
         await Load(false);
         if (plans.Count == 0) { status.Text = "已保存库内修正。"; return; }
         var panel = Column(Note(changes.Count > 0 ? $"库内已保存 {changes.Count} 张。撤销库内修正不会恢复原件。" : "库内修正保持不变。"),
-            ButtonFor("返回照片分类", Browse));
+            ButtonFor("返回列表", Browse));
         if (folder != null) panel.Children.Add(ButtonFor("查看备份目录", async () =>
             await Launcher.LaunchFolderPathAsync(Path.GetDirectoryName(folder)!)));
         panel.Children.Add(Note(string.Join("\n\n", lines)));

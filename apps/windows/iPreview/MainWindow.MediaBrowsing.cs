@@ -138,7 +138,7 @@ public sealed partial class MainWindow
             if (!ReferenceEquals(Filmstrip.ItemsSource, tiles))
                 FilmstripImage.Source = null;
             Filmstrip.ItemsSource = FilmstripPane.Visibility == Visibility.Visible ? tiles : null;
-            browser.SelectionMode = SelectingAlbumMembers ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
+            browser.SelectionMode = SelectingAlbumMembers ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Extended;
             if (SelectingAlbumMembers)
                 RestoreAlbumRemovalSelection(browser);
             else

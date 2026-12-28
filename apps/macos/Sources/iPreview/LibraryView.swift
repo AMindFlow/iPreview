@@ -31,6 +31,11 @@ struct LibraryView: View {
     @ViewState private var searchDomain: LibrarySearchDomain?
     @ViewState private var mediaToReveal: MediaReveal?
     @ViewState private var classifyingPhotos = false
+    @ViewState private var recommendation: PhotoRecommendation?
+    @ViewState private var railRecommendations: [PhotoRecommendation] = []
+    @ViewState private var informationPhotos: [Media] = []
+    @ViewState private var multiSelection: Set<Int64> = []
+    @ViewState private var rangeAnchor: Int64?
     @ViewState private var creatingAlbum = false
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
@@ -208,12 +213,23 @@ struct LibraryView: View {
                 Task { await model.cleanMissing(plan) }
             }
         }
-        .sheet(isPresented: $classifyingPhotos, onDismiss: focusBrowser) {
+        .sheet(isPresented: $classifyingPhotos, onDismiss: {
+            recommendation = nil
+            informationPhotos = []
+            if preview == nil { focusBrowser() }
+        }) {
             if let catalog = model.catalog {
-                PhotoLibrarySheet(catalog: catalog, media: model.snapshot.media) { name, ids in
-                    let created = await model.createAlbum(named: name, mediaIDs: ids)
+                PhotoLibrarySheet(catalog: catalog, media: informationPhotos.isEmpty ? model.snapshot.media : informationPhotos,
+                                  albums: model.snapshot.albums, recommendation: recommendation,
+                                  editingDirectly: !informationPhotos.isEmpty) { name, ids, destination in
+                    let target: Int64?
+                    if let destination {
+                        target = await model.add(mediaIDs: ids, to: destination) ? destination : nil
+                    } else {
+                        target = await model.createAlbum(named: name, mediaIDs: ids)
+                    }
                     classifyingPhotos = false
-                    if let created { navigate(.virtual(created)) }
+                    if let target { navigate(.virtual(target)) }
                 }
             }
         }
@@ -646,13 +662,6 @@ struct LibraryView: View {
             .buttonStyle(LibraryIconButtonStyle())
             .accessibilityIdentifier("show-global-search")
             .help("搜索所有媒体源（\(ShortcutAction.searchGlobal.label)）")
-            Button { classifyingPhotos = true } label: {
-                compactSidebarIcon("照片分类", symbol: "photo.stack", active: false)
-            }
-            .buttonStyle(LibraryIconButtonStyle())
-            .accessibilityLabel("照片分类")
-            .help("照片分类")
-            .disabled(!canChooseFolder)
             railFlyoutButton(.sources, symbol: "folder", active: page.sourceID != nil)
             railFlyoutButton(.albums, symbol: "square.stack", active: currentAlbumID != nil)
 
@@ -731,6 +740,12 @@ struct LibraryView: View {
             let y = min(max(8, railAnchors[kind]?.minY ?? 8), max(8, geometry.size.height - height - 8))
             panel
                 .id(kind)
+                .task(id: model.snapshot.dataVersion) {
+                    if kind == .albums {
+                        await model.loadRecommendations { groups, _ in railRecommendations = groups }
+                    }
+                }
+                .onDisappear { if kind == .albums { railRecommendations = [] } }
                 .frame(height: height)
                 .background {
                     if railFlyoutLocked {
@@ -782,7 +797,20 @@ struct LibraryView: View {
             }
             return rows
         case .albums:
-            return model.snapshot.albums.map { album in
+            let recommended = LibrarySidebarFlyout.Row(id: "recommendations", title: "智能推荐 · 全部照片",
+                                                       symbol: "sparkles") {
+                dismissRailFlyout()
+                classifyingPhotos = true
+            }
+            let suggestions = railRecommendations.map { group in
+                LibrarySidebarFlyout.Row(id: "auto-" + group.id, title: group.name, symbol: "sparkles",
+                                         badge: group.dimension) {
+                    dismissRailFlyout()
+                    recommendation = group
+                    classifyingPhotos = true
+                }
+            }
+            return [recommended] + suggestions + model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
@@ -919,11 +947,6 @@ struct LibraryView: View {
                     }
                     globalSearchButton
                 }
-                sidebarRow("照片分类", icon: "photo.stack", active: false) {
-                    classifyingPhotos = true
-                }
-                .disabled(!canChooseFolder)
-                .accessibilityIdentifier("show-photo-classification")
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Label("源", systemImage: "folder")
@@ -999,6 +1022,11 @@ struct LibraryView: View {
                     .frame(height: 32)
                     .foregroundStyle(.secondary)
 
+                    PhotoRecommendations(model: model) { group in
+                        recommendation = group
+                        classifyingPhotos = true
+                    }
+                    .disabled(!canChooseFolder)
                     ForEach(model.snapshot.albums) { album in
                         sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
                             navigate(.virtual(album.id))
@@ -1201,13 +1229,16 @@ struct LibraryView: View {
                 }
             }
 
-            if scope.source != nil || scope.virtualAlbum != nil || selected != nil {
+            if page == .library || scope.source != nil || scope.virtualAlbum != nil {
                 HStack(spacing: 10) {
                     Text(scope.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    if multiSelection.count > 1, removalSelection == nil {
+                        Text("已选 \(multiSelection.count) 项").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer(minLength: 6)
                     if let source = scope.source {
                         if model.scanSummaries[source.id] != nil {
@@ -1361,6 +1392,7 @@ struct LibraryView: View {
                 .help("添加媒体")
                 .disabled(model.isWorking)
                 Button("调整") {
+                    clearMultiSelection()
                     removalSelection = []
                     focusBrowser()
                 }
@@ -1565,6 +1597,11 @@ struct LibraryView: View {
                     .focusEffectDisabled()
                     .focused($focus, equals: .browser)
                     .onKeyPress { press in
+                        if removalSelection == nil, press.modifiers == .command, press.key == "a" {
+                            multiSelection = Set(items.map(\.id))
+                            selected = selected ?? items.first?.id
+                            return .handled
+                        }
                         if (removalSelection == nil ? ShortcutAction.browseBack : .removalCancel).matches(press) {
                             if albumOrder.cancel() { return .handled }
                             if removalSelection != nil {
@@ -1589,15 +1626,20 @@ struct LibraryView: View {
                                 beginRename(SourceNameEdit(media: items[index]))
                             }
                         } else {
-                            guard let key = browseDirection(press) else { return .ignored }
+                            let extending = removalSelection == nil && press.modifiers.intersection([.shift, .command, .control, .option]) == .shift
+                            guard let key = extending ? press.key : browseDirection(press),
+                                  [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key) else { return .ignored }
                             guard let destination = layout.neighbor(of: index, toward: key, count: items.count) else { return .handled }
-                            selected = items[destination].id
+                            select(items[destination], among: items, flags: extending ? .shift : [])
                             reader.scrollTo(items[destination].id, anchor: browseMode == .list ? nil : .center)
                         }
                         return .handled
                     }
                     .onChange(of: BrowserPresentation(page: page, items: items), initial: true) { _, updated in
                         browserPresentation = updated
+                        if !multiSelection.isEmpty {
+                            multiSelection.formIntersection(updated.items.map(\.id))
+                        }
                         let selectionIsBeingRemoved = removalInFlight?.page == page && removalInFlight?.targetID == selected
                         if !selectionIsBeingRemoved, !updated.items.contains(where: { $0.id == selected }) {
                             selected = updated.items.first(where: { $0.id != clearedMediaID })?.id
@@ -1709,9 +1751,14 @@ struct LibraryView: View {
     private func browseItem<Label: View>(_ item: Media, among items: [Media], album: VirtualAlbum?, layout: BrowseLayout,
                                         @ViewBuilder label: () -> Label) -> some View {
         let adjusting = removalSelection != nil
-        let click: (Int) -> Void = { count in
-            selected = item.id
+        let click: (Int, NSEvent.ModifierFlags) -> Void = { count, modifiers in
             focus = .browser
+            if !adjusting && count == 1 {
+                select(item, among: items, flags: modifiers)
+                return
+            }
+            clearMultiSelection()
+            selected = item.id
             if adjusting {
                 toggleRemoval(item.id)
             } else if count == 2 {
@@ -1729,8 +1776,9 @@ struct LibraryView: View {
                 }
             }
             .contextMenu {
-                if item.kind != .image, !adjusting {
-                    Button("媒体元信息") { mediaMetadata = item }
+                if !adjusting {
+                    Button("媒体元信息") { showInformation(item, among: items) }
+                        .disabled(!canShowInformation(item, among: items))
                 }
                 if let album, !adjusting {
                     Button(LibraryMediaRemovalCommand.albumTitle, role: .destructive) {
@@ -1792,7 +1840,34 @@ struct LibraryView: View {
     }
 
     private func isMediaSelected(_ mediaID: Int64) -> Bool {
-        removalSelection?.contains(mediaID) ?? (selected == mediaID)
+        removalSelection?.contains(mediaID) ?? (multiSelection.isEmpty ? selected == mediaID : multiSelection.contains(mediaID))
+    }
+
+    private func clearMultiSelection() {
+        multiSelection = []
+        rangeAnchor = nil
+    }
+
+    private func select(_ item: Media, among items: [Media], flags: NSEvent.ModifierFlags) {
+        if flags.contains(.shift), let anchor = rangeAnchor ?? selected,
+           let start = items.firstIndex(where: { $0.id == anchor }),
+           let end = items.firstIndex(where: { $0.id == item.id }) {
+            rangeAnchor = anchor
+            let range = items[min(start, end)...max(start, end)].map(\.id)
+            multiSelection = flags.contains(.command) ? multiSelection.union(range) : Set(range)
+        } else if flags.contains(.command) {
+            rangeAnchor = item.id
+            if multiSelection.isEmpty, let selected { multiSelection.insert(selected) }
+            if !multiSelection.insert(item.id).inserted {
+                multiSelection.remove(item.id)
+                selected = items.first { multiSelection.contains($0.id) }?.id
+                return
+            }
+        } else {
+            clearMultiSelection()
+            rangeAnchor = item.id
+        }
+        selected = item.id
     }
 
     private func toggleRemoval(_ mediaID: Int64) {
@@ -1869,6 +1944,11 @@ struct LibraryView: View {
 
     private func navigate(_ page: LibraryPage, selecting folder: LibraryPage? = nil, selectingMedia mediaID: Int64? = nil) {
         pendingSourceShortcuts.removeAll()
+        if page == .library, self.page == page, mediaID == nil {
+            focusBrowser()
+            return
+        }
+        clearMultiSelection()
         if self.page != page { folderScroll = ScrollPosition() }
         self.page = page
         removalSelection = nil
@@ -1974,7 +2054,7 @@ struct LibraryView: View {
     }
 
     private var canReceiveSourceShortcuts: Bool {
-        canChooseFolder && titleEdit == nil && removalSelection == nil && albumOrder.drag == nil
+        canChooseFolder && titleEdit == nil && removalSelection == nil && albumOrder.drag == nil && multiSelection.count < 2
     }
 
     private var canStartSourceMenuAction: Bool {
@@ -2174,7 +2254,7 @@ struct LibraryView: View {
 
     private func open(_ item: Media, among items: [Media], layout: BrowseLayout) {
         guard !model.isWorking else { return }
-        if searchDomain == nil { selected = item.id }
+        if searchDomain == nil { clearMultiSelection(); selected = item.id }
         preview = PreviewSession(items: items, selection: item.id, layout: layout)
     }
 
@@ -2204,7 +2284,7 @@ struct LibraryView: View {
     }
 
     private func metadataAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
-        guard mediaMetadata == nil else { return nil }
+        guard mediaMetadata == nil, !classifyingPhotos else { return nil }
         let item: Media?
         if let preview {
             item = preview.closingSelection == nil ? preview.media : nil
@@ -2214,8 +2294,21 @@ struct LibraryView: View {
             guard canChooseFolder, titleEdit == nil, removalSelection == nil else { return nil }
             item = scope.items.first { $0.id == selected }
         }
-        guard let item, item.kind != .image else { return nil }
-        return { mediaMetadata = item }
+        guard let item else { return nil }
+        let items = preview == nil && videoWorkPreview == nil ? scope.items : [item]
+        guard canShowInformation(item, among: items) else { return nil }
+        return { showInformation(item, among: items) }
+    }
+
+    private func canShowInformation(_ item: Media, among items: [Media]) -> Bool {
+        guard multiSelection.count > 1, multiSelection.contains(item.id), items.count > 1 else { return true }
+        return items.allSatisfy { !multiSelection.contains($0.id) || $0.kind == .image }
+    }
+
+    private func showInformation(_ item: Media, among items: [Media]) {
+        guard item.kind == .image else { mediaMetadata = item; return }
+        informationPhotos = multiSelection.contains(item.id) ? items.filter { multiSelection.contains($0.id) } : [item]
+        classifyingPhotos = true
     }
 }
 

@@ -194,7 +194,7 @@ extension Catalog {
                 let live = (try? before.media.readableURL()).flatMap(PhotoStamp.init)
                 guard current == before.overrides, cached?.stamp == before.stamp,
                       live == before.liveStamp else {
-                    throw PhotoEditError(message: "照片信息已变化，请重新打开照片分类后再试。")
+                    throw PhotoEditError(message: "照片信息已变化，请重新打开照片信息后再试。")
                 }
                 values[change.id] = change.overrides
             }
