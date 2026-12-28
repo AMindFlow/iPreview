@@ -1622,7 +1622,7 @@ struct LibraryView: View {
                                 }
                             }
                         } else if ShortcutAction.rename.matches(press) {
-                            if press.phase == .down, removalSelection == nil, selected == items[index].id {
+                            if press.phase == .down, removalSelection == nil, multiSelection.count < 2, selected == items[index].id {
                                 beginRename(SourceNameEdit(media: items[index]))
                             }
                         } else {
@@ -1639,6 +1639,12 @@ struct LibraryView: View {
                         browserPresentation = updated
                         if !multiSelection.isEmpty {
                             multiSelection.formIntersection(updated.items.map(\.id))
+                            if let survivor = updated.items.first(where: { multiSelection.contains($0.id) }),
+                               selected.map(multiSelection.contains) != true {
+                                selected = survivor.id
+                                rangeAnchor = survivor.id
+                            }
+                            if multiSelection.count < 2 { multiSelection = [] }
                         }
                         let selectionIsBeingRemoved = removalInFlight?.page == page && removalInFlight?.targetID == selected
                         if !selectionIsBeingRemoved, !updated.items.contains(where: { $0.id == selected }) {

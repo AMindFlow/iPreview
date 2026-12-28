@@ -96,6 +96,8 @@ public sealed partial class MainWindow
         }
         var status = new TextBlock { Text = "正在整理推荐…", FontSize = 12, TextWrapping = TextWrapping.Wrap };
         rows.Children.Add(status);
+        void CancelOnClose(object? sender, object args) => request.Cancel();
+        if (flyout != null) flyout.Closed += CancelOnClose;
         try
         {
             var managed = albumMembers.Values.SelectMany(items => items).Select(m => m.Id).ToHashSet();
@@ -131,6 +133,10 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error) when (LibraryBackupFailure(error)) { status.Text = error.Message; }
-        finally { if (recommendationScan == request) recommendationScan = null; }
+        finally
+        {
+            if (flyout != null) flyout.Closed -= CancelOnClose;
+            if (recommendationScan == request) recommendationScan = null;
+        }
     }
 }
