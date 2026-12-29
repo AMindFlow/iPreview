@@ -16,6 +16,7 @@ struct LibraryView: View {
     @ViewState private var sidebarRevealed = false
     @ViewState private var sourcesExpanded = true
     @ViewState private var albumsExpanded = true
+    @ViewState private var sidebarHover = SidebarHover()
     @ViewState private var railFlyout: LibrarySidebarFlyoutKind?
     @ViewState private var railFlyoutFocused = false
     @ViewState private var railFlyoutLocked = false
@@ -966,7 +967,10 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     SidebarSectionHeader(title: "源", symbol: "folder", expanded: $sourcesExpanded,
                                          addTitle: "添加媒体源", addHelp: "添加媒体源（\(ShortcutAction.importFolder.label)）",
-                                         canAdd: canChooseFolder, add: chooseFolder)
+                                         canAdd: canChooseFolder, hovered: sidebarHover.current == .sources, add: chooseFolder)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: {
+                            sidebarHover.update(.sources, frame: $0)
+                        }
                     if sourcesExpanded {
                         ForEach(orderedSources) { source in
                             let root = SourceAlbumKey(sourceID: source.id, relativePath: "")
@@ -1016,8 +1020,12 @@ struct LibraryView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     SidebarSectionHeader(title: "合集", symbol: "square.stack", expanded: $albumsExpanded,
-                                         addTitle: "新建合集", addHelp: "新建合集", canAdd: !model.isWorking) {
+                                         addTitle: "新建合集", addHelp: "新建合集", canAdd: !model.isWorking,
+                                         hovered: sidebarHover.current == .albums) {
                         creatingAlbum = true
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: {
+                        sidebarHover.update(.albums, frame: $0)
                     }
                     if albumsExpanded {
                         ForEach(model.snapshot.albums) { album in
@@ -1025,12 +1033,21 @@ struct LibraryView: View {
                                 navigate(.virtual(album.id))
                             }
                         }
-                        PhotoRecommendations(presentation: $recommendationStack, groups: recommendations,
+                        PhotoRecommendations(presentation: $recommendationStack, inside: sidebarHover.current == .recommendations,
+                                             groups: recommendations,
                                              status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: {
+                                sidebarHover.update(.recommendations, frame: $0)
+                            }
                             .disabled(!canChooseFolder)
                     }
                 }
-                .onChange(of: albumsExpanded) { if !albumsExpanded { recommendationStack = .closed } }
+                .onChange(of: albumsExpanded) {
+                    if !albumsExpanded {
+                        sidebarHover.update(.recommendations, frame: .null)
+                        recommendationStack = .closed
+                    }
+                }
                 .padding(.top, 11)
             }
             .font(.callout)
@@ -1039,6 +1056,15 @@ struct LibraryView: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let point): sidebarHover.move(to: point)
+            case .ended: sidebarHover.move(to: nil)
+            }
+        }
+        .onChange(of: showsFullSidebar && canChooseFolder) { _, enabled in
+            if !enabled { sidebarHover.move(to: nil) }
+        }
         .onChange(of: page) { recommendationStack = .closed }
         .accessibilityLabel("媒体库导航")
         .accessibilityHidden(libraryOverlayShown)

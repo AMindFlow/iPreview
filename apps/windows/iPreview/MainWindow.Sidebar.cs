@@ -51,13 +51,12 @@ public sealed partial class MainWindow
         bool inside = false, touchReveal = false;
         void Reveal()
         {
-            bool visible = inside || touchReveal || toggle.FocusState is FocusState.Keyboard or FocusState.Programmatic
-                || add.FocusState is FocusState.Keyboard or FocusState.Programmatic;
+            bool visible = inside || touchReveal;
             foreach (UIElement control in new UIElement[] { arrow, add })
             {
                 control.OpacityTransition = workMotionSettings.AnimationsEnabled
                     ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) } : null;
-                control.Opacity = visible ? 1 : 0;
+                control.Opacity = visible || (control == add && add.FocusState == FocusState.Keyboard) ? 1 : 0;
             }
             add.IsHitTestVisible = visible;
         }
@@ -142,6 +141,7 @@ public sealed partial class MainWindow
             sidebarWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
             if (!sidebarWindowActive)
             {
+                CollapseRecommendations();
                 CloseSidebarRailMenus();
                 HideTemporarySidebar(animate: false);
             }
@@ -283,6 +283,9 @@ public sealed partial class MainWindow
 
     private void TrackSidebarPointer(object sender, PointerRoutedEventArgs args)
     {
+        // A layout change or pointer capture can skip the child panel's exit.
+        if (insideRecommendations && OutsideRow(RecommendationsSection, args))
+            LeaveRecommendations(sender, args);
         if (!SidebarEdgeAvailable)
             return;
         var pointer = args.GetCurrentPoint(LibraryView);
@@ -312,6 +315,7 @@ public sealed partial class MainWindow
         var pointer = args.GetCurrentPoint(LibraryView);
         if (pointer.PointerDeviceType != PointerDeviceType.Mouse || IsInsideLibrary(pointer.Position))
             return;
+        if (insideRecommendations) LeaveRecommendations(sender, args);
         pointerAtSidebarEdge = pointerInSidebarArea = false;
         SetSidebarDwell(temporarySidebarVisible ? SidebarDwell.Dismiss : SidebarDwell.None);
     }

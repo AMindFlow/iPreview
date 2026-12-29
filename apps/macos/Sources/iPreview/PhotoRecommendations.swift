@@ -18,17 +18,15 @@ extension LibraryModel {
 
 struct PhotoRecommendations: View {
     @Binding var presentation: SearchTagStackPresentation
+    let inside: Bool
     let groups: [PhotoRecommendation]
     let status: String
     let showAll: () -> Void
     let row: (PhotoRecommendation) -> RecommendationRow
-    @ViewState private var inside = false
     @FocusState private var focusedRow: PhotoRecommendation.ID?
     @FocusState private var allFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
-
-    private var keepOpen: Bool { inside || presentation == .pinned || focusedRow != nil || allFocused }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -78,14 +76,17 @@ struct PhotoRecommendations: View {
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: presentation.isExpanded)
         .contentShape(Rectangle())
-        .onContinuousHover { phase in
-            switch phase {
-            case .active:
-                if !inside { inside = true }
-                if enabled && presentation == .closed { presentation = .hovered }
-            case .ended:
-                inside = false
-                if presentation == .dismissed { presentation = .closed }
+        .onChange(of: inside, initial: true) { _, inside in
+            if inside && enabled && presentation == .closed { presentation = .hovered }
+            if !inside && presentation == .dismissed { presentation = .closed }
+        }
+        .onChange(of: focusedRow != nil || allFocused) { _, focused in
+            // Only keyboard navigation can extend a peek. Restored focus from
+            // a page change or sheet dismissal must not pin the list.
+            if focused && presentation == .hovered && NSApp.currentEvent?.type == .keyDown {
+                presentation = .focused
+            } else if !focused && presentation == .focused {
+                presentation = .hovered
             }
         }
         .onChange(of: presentation) { _, state in
@@ -96,11 +97,10 @@ struct PhotoRecommendations: View {
             if !enabled { presentation = .closed }
             else if inside { presentation = .hovered }
         }
-        .task(id: keepOpen) {
-            if !keepOpen && presentation == .hovered {
-                try? await Task.sleep(for: .milliseconds(180))
-                if !Task.isCancelled && presentation == .hovered { presentation = .closed }
-            }
+        .task(id: !inside && presentation == .hovered) {
+            guard !inside && presentation == .hovered else { return }
+            try? await Task.sleep(for: .milliseconds(180))
+            if !Task.isCancelled && presentation == .hovered { presentation = .closed }
         }
     }
 }
@@ -175,7 +175,7 @@ struct RecommendationRow: View {
             HStack(spacing: 2) {
                 if canMerge {
                     Button(action: merge) {
-                        Image(systemName: "arrow.triangle.merge")
+                        MergeAlbumIcon()
                             .frame(width: 25, height: 28).contentShape(Rectangle())
                     }
                     .accessibilityLabel("并入已有合集").help("并入已有合集…")
@@ -221,6 +221,29 @@ struct RecommendationRow: View {
             if canMerge { Button("并入已有合集", action: merge) }
             Button("隐藏这条推荐", action: hide)
         }
+    }
+}
+
+private struct MergeAlbumIcon: View {
+    var body: some View {
+        Path { path in
+            path.addLines([CGPoint(x: 7, y: 7), CGPoint(x: 5, y: 5), CGPoint(x: 2, y: 5)])
+            path.addQuadCurve(to: CGPoint(x: 1, y: 6), control: CGPoint(x: 1, y: 5))
+            path.addLine(to: CGPoint(x: 1, y: 15))
+            path.addQuadCurve(to: CGPoint(x: 2, y: 16), control: CGPoint(x: 1, y: 16))
+            path.addLine(to: CGPoint(x: 16, y: 16))
+            path.addQuadCurve(to: CGPoint(x: 17, y: 15), control: CGPoint(x: 17, y: 16))
+            path.addLine(to: CGPoint(x: 17, y: 8))
+            path.addQuadCurve(to: CGPoint(x: 16, y: 7), control: CGPoint(x: 17, y: 7))
+            path.addLine(to: CGPoint(x: 13, y: 7))
+            path.addLines([CGPoint(x: 7.5, y: 4.5), CGPoint(x: 7.5, y: 1), CGPoint(x: 13, y: 1),
+                           CGPoint(x: 15.5, y: 3.5), CGPoint(x: 15.5, y: 7)])
+            path.addLines([CGPoint(x: 13, y: 1), CGPoint(x: 13, y: 3.5), CGPoint(x: 15.5, y: 3.5)])
+            path.addLines([CGPoint(x: 10, y: 5.5), CGPoint(x: 10, y: 13)])
+            path.addLines([CGPoint(x: 7.25, y: 10.25), CGPoint(x: 10, y: 13), CGPoint(x: 12.75, y: 10.25)])
+        }
+        .stroke(style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+        .frame(width: 18, height: 18)
     }
 }
 

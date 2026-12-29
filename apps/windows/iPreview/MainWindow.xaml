@@ -7,8 +7,9 @@
           PointerCanceled="AlbumAdjustmentPointerInterrupted" PointerWheelChanged="AlbumAdjustmentPointerWheelChanged">
         <Grid.Resources>
             <ControlTemplate x:Key="MergeAlbumIcon" TargetType="ContentControl">
-                <Path Data="M2,15 L2,12 L8,8 L14,12 L14,15 M8,8 L8,1 M4,5 L8,1 L12,5"
-                      Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                <Path Data="M7,7 L5,5 H2 Q1,5 1,6 V15 Q1,16 2,16 H16 Q17,16 17,15 V8 Q17,7 16,7 H13 M7.5,4.5 V1 H13 L15.5,3.5 V7 M13,1 V3.5 H15.5 M10,5.5 V13 M7.25,10.25 L10,13 L12.75,10.25"
+                      Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.35"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
             </ControlTemplate>
             <Style x:Key="LibrarySubtleButton" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
                 <Setter Property="MinHeight" Value="32" />

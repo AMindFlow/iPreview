@@ -288,7 +288,7 @@ public sealed partial class MainWindow
             if (albums.Count > 0)
                 ActionButton("并入已有合集…", new ContentControl
                 {
-                    Width = 16, Height = 16, IsTabStop = false,
+                    Width = 18, Height = 18, IsTabStop = false,
                     Template = (ControlTemplate)Root.Resources["MergeAlbumIcon"]
                 }, async (_, _) => await Merge());
             ActionButton("隐藏这条推荐，可在设置中恢复", new Border

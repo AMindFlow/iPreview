@@ -141,6 +141,27 @@ struct LibrarySidebarFlyout: View {
     }
 }
 
+// Track the stationary viewport. Resizing the recommendation list under the
+// pointer must not lose the exit event, even when the sidebar scrolls.
+@MainActor @Observable
+final class SidebarHover {
+    enum Region { case sources, albums, recommendations }
+    private(set) var current: Region?
+    @ObservationIgnored private var frames: [Region: CGRect] = [:]
+    @ObservationIgnored private var point: CGPoint?
+
+    func update(_ region: Region, frame: CGRect) {
+        frames[region] = frame
+        move(to: point)
+    }
+
+    func move(to point: CGPoint?) {
+        self.point = point
+        let next = point.flatMap { location in frames.first { $0.value.contains(location) }?.key }
+        if next != current { current = next }
+    }
+}
+
 struct SidebarSectionHeader: View {
     let title: String
     let symbol: String
@@ -148,15 +169,13 @@ struct SidebarSectionHeader: View {
     let addTitle: String
     let addHelp: String
     let canAdd: Bool
+    let hovered: Bool
     let add: () -> Void
-    @ViewState private var hovered = false
-    private enum Action { case toggle, add }
-    @FocusState private var focused: Action?
+    @FocusState private var addFocused: Bool
+    @ViewState private var keyboardAdding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        let visible = hovered || focused != nil || voiceOver
         HStack(spacing: 4) {
             Button {
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { expanded.toggle() }
@@ -165,20 +184,23 @@ struct SidebarSectionHeader: View {
                     Label(title, systemImage: symbol)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .opacity(visible ? 1 : 0)
+                        .opacity(hovered ? 1 : 0)
                 }
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .focused($focused, equals: .toggle)
             .accessibilityLabel((expanded ? "收起" : "展开") + title)
             Spacer(minLength: 0)
             Button(action: add) {
                 Image(systemName: "plus").frame(width: 26, height: 26)
+                    .opacity(hovered || keyboardAdding ? 1 : 0)
             }
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
-            .focused($focused, equals: .add)
+            .allowsHitTesting(hovered)
+            .focused($addFocused)
+            .onChange(of: addFocused) { _, focused in
+                keyboardAdding = focused && NSApp.currentEvent?.type == .keyDown
+            }
+            .onChange(of: hovered) { if hovered { keyboardAdding = false } }
             .disabled(!canAdd)
             .accessibilityLabel(addTitle)
             .help(addHelp)
@@ -187,7 +209,6 @@ struct SidebarSectionHeader: View {
         .padding(.leading, 11).padding(.trailing, 4)
         .frame(height: 32)
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: visible)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
     }
 }
