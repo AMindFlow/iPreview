@@ -27,7 +27,7 @@ extension CatalogChecks {
         if portraits == nil {
             let ids = photos.map(\.id)
             try fixtures.sql("""
-                UPDATE photo_index SET metadata = json_set(metadata, '$.fields.tags', json('["adult","people","人物","海边"]'));
+                UPDATE photo_index SET metadata = json_set(metadata, '$.analyzed', json('true'), '$.fields.tags', json('["adult","people","人物","海边"]'));
                 INSERT INTO photo_face_scans SELECT media_id, json_extract(metadata, '$.stamp') FROM photo_index;
                 INSERT INTO photo_people(id) VALUES(1), (2);
                 INSERT INTO photo_faces(person_id, media_id, bounds, feature) VALUES
@@ -37,7 +37,8 @@ extension CatalogChecks {
                     (2, \(ids[2]), '[[0.5,0.2],[0.3,0.4]]', zeroblob(8));
                 """)
         }
-        try await catalog.analyzePeople(in: photos) { _ in }
+        let automatic = try await catalog.recommendations(for: snapshot.media, excluding: []) { _ in }
+        try verify(automatic.filter { $0.dimension == "人物" }.count == 2)
         let groups = try await catalog.people(in: photos)
         if portraits != nil {
             print(groups.map { $0.faces.map(\.media.name).sorted() })
@@ -54,10 +55,30 @@ extension CatalogChecks {
             let cached = try await catalog.indexPhotos(snapshot.media)
             try verify(cached.allSatisfy { $0.fields.tags.contains("people") })
         }
+        let hidden = try required(suggestions.first { $0.dimension == "人物" })
+        try await catalog.hideRecommendation(hidden)
+        let afterRestart = try Catalog(directory: data)
+        let visible = try await afterRestart.recommendations(for: snapshot.media.reversed(), excluding: [])
+        try verify(visible == suggestions.filter { $0.id != hidden.id })
+        if let label = suggestions.first(where: { $0.dimension == "标签" && $0.members.count > 2 }) {
+            try await catalog.hideRecommendation(label)
+            let changed = try await afterRestart.recommendations(for: snapshot.media, excluding: [try required(label.members.first)])
+            try verify(changed.contains { $0.id == label.id && $0.members.count == label.members.count - 1 })
+            try await catalog.restoreRecommendation(label.resultKey)
+        }
+        let dismissals = try await afterRestart.hiddenRecommendations()
+        try verify(dismissals.map(\.id) == [hidden.resultKey])
+        try await afterRestart.restoreRecommendation(hidden.resultKey)
+        let restored = try await catalog.recommendations(for: snapshot.media, excluding: [])
+        try verify(restored == suggestions)
         let person = groups[0], other = groups[1]
         let shared = try required(person.faces.first { face in other.faces.contains { $0.media == face.media } })
         try await expectAsyncError(PhotoEditError.self) { try await catalog.mergePerson(other, into: person) }
         try await catalog.namePerson(person, name: "  小林 Alex  ")
+        try await catalog.hideRecommendation(hidden)
+        let renamed = try await catalog.recommendations(for: snapshot.media, excluding: [])
+        try verify(!renamed.contains { $0.id == hidden.id })
+        try await catalog.restoreRecommendation(hidden.resultKey)
         let named = try required(try await catalog.people(in: photos).first { $0.matches("alex") })
         try verify(named.matches("小林") && named.name == "小林 Alex")
         try await expectAsyncError(PhotoEditError.self) { try await catalog.namePerson(person, name: "过期") }

@@ -52,7 +52,11 @@ public sealed partial class MainWindow
         var feedback = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Error, Title = "无法保存侧边栏设置" };
         panel.Children.Add(mode);
         panel.Children.Add(feedback);
-        if (catalog != null) panel.Children.Add(DistrictSettings(catalog));
+        if (catalog != null)
+        {
+            panel.Children.Add(DistrictSettings(catalog));
+            panel.Children.Add(HiddenRecommendationSettings(catalog));
+        }
         mode.SelectionChanged += (_, _) =>
         {
             var enabled = mode.SelectedIndex == 1;
@@ -105,7 +109,7 @@ public sealed partial class MainWindow
         {
             install.IsEnabled = enable.IsEnabled = remove.IsEnabled = false;
             feedback.Text = "正在处理边界…";
-            try { await operation(); Refresh(); }
+            try { await operation(); Refresh(); RefreshRecommendations(); }
             catch (Exception error) when (LibraryBackupFailure(error)) { Refresh(); feedback.Text = error.Message; }
             finally { install.IsEnabled = enable.IsEnabled = remove.IsEnabled = true; }
         }

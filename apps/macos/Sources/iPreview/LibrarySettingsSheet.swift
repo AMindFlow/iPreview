@@ -104,6 +104,8 @@ struct LibrarySettingsSheet: View {
             if let catalog = model.catalog {
                 Divider()
                 DistrictSettings(catalog: catalog)
+                Divider()
+                HiddenRecommendationSettings(catalog: catalog)
             }
             Spacer()
             HStack {
@@ -408,6 +410,48 @@ private struct DistrictSettings: View {
             do { try await action() } catch { self.error = error.localizedDescription }
             status = await catalog.districtStatus
             busy = false
+        }
+    }
+}
+
+private struct HiddenRecommendationSettings: View {
+    let catalog: Catalog
+    @State private var hidden: [HiddenRecommendation] = []
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("已隐藏的推荐合集", systemImage: "eye.slash").font(.headline)
+            if hidden.isEmpty {
+                Text("暂无隐藏的推荐").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVStack {
+                        ForEach(hidden) { group in
+                            HStack {
+                                Text(group.name).lineLimit(1)
+                                Spacer()
+                                Text("\(group.dimension) · \(group.count) 张").foregroundStyle(.secondary)
+                                Button("恢复") {
+                                    Task {
+                                        do {
+                                            try await catalog.restoreRecommendation(group.id)
+                                            hidden.removeAll { $0.id == group.id }
+                                            error = ""
+                                        } catch { self.error = error.localizedDescription }
+                                    }
+                                }
+                                .help("恢复后，仍符合条件的照片会重新出现在推荐合集中。")
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 92)
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        }
+        .task {
+            do { hidden = try await catalog.hiddenRecommendations() }
+            catch { self.error = error.localizedDescription }
         }
     }
 }

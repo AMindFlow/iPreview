@@ -94,6 +94,7 @@ public sealed partial class MainWindow : Window
         previewCopyTimer.Tick += (_, _) => ResetPreviewCopyFeedback();
         Closed += (_, _) =>
         {
+            recommendationScan?.Cancel();
             CancelAlbumAdjustmentPointer();
             browserSort.Cancel();
             previewSort.Cancel();
@@ -162,6 +163,7 @@ public sealed partial class MainWindow : Window
         ShowItems(selected);
         RefreshSearchTagsFromCatalog();
         RefreshMusicSessionFromCatalog();
+        RefreshRecommendations();
     }
 
     private void UpdateNavigationSelection()
@@ -616,6 +618,13 @@ public sealed partial class MainWindow : Window
             HideTemporarySidebar();
         }
         busy = value;
+        RecommendationStack.IsEnabled = !value && catalog != null;
+        if (value)
+        {
+            recommendationScan?.Cancel();
+            CollapseRecommendations();
+        }
+        else RefreshRecommendations();
         AddSourceButton.IsEnabled = !value && catalog is not null;
         SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
         CreateAlbumButton.IsEnabled = !value && catalog is not null;

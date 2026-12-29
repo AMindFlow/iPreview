@@ -16,6 +16,7 @@ final class LibraryModel {
     private(set) var searchIndex = SearchIndex(media: [])
     private(set) var searchRevision = 0
     private(set) var revision = 0
+    private(set) var recommendationRevision = 0
     private(set) var scanSummaries: [Int64: SourceScanSummary] = [:]
     var error: String?
     var inspection: SourceInspection?
@@ -660,6 +661,7 @@ final class LibraryModel {
             || loaded.dataVersion != snapshot.dataVersion else { return }
         cachedScope = nil
         snapshot = loaded
+        recommendationRevision += 1
         if mediaChanged {
             sourceAlbumKeys = Set(loaded.media.lazy.filter(\.existsInSource).map(SourceAlbumKey.init(media:)))
             if rebuildSearch { scheduleSearch(loaded) }

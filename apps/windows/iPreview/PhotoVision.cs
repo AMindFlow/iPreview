@@ -98,7 +98,7 @@ internal sealed class PhotoVision
         {
             detector ??= await FaceDetector.CreateAsync();
             // Slight head tilt can hide a second face in a group. Search rotated versions
-            // only on the people page and merge overlapping detections in original coordinates.
+            // for person grouping and merge overlapping detections in original coordinates.
             // A second, mirrored scale helps with faces close to an edge.
             var passes = new[] { (0.0, 1), (-0.24, 1), (0.24, 1), (-0.28, 2), (0.28, 2) };
             foreach (var (angle, step) in passes.Take(people ? passes.Length : 1))

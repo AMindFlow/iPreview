@@ -19,38 +19,89 @@ internal sealed partial class Catalog
             row => (Id: row.Number(0), Cache: row.NullableText(1), Saved: row.NullableText(2)))
             .ToDictionary(r => r.Id, r => (r.Cache, r.Saved));
 
-    internal Task<List<PhotoRecommendation>> Recommendations(List<Media> images, HashSet<long> managed,
+    internal async Task<List<PhotoRecommendation>> Recommendations(List<Media> images, HashSet<long> managed,
         Func<Media, PhotoFields> read, CancellationToken token,
-        Func<List<Photo>, Task>? classify = null, IProgress<List<PhotoRecommendation>>? initial = null)
+        Func<Media, bool, Task<(string[] Tags, List<FaceSample> Faces)>>? analyze = null,
+        Action<List<PhotoRecommendation>>? progress = null, bool detectFaces = true)
     {
-        // Snapshot SQLite on the owning thread. Hover work neither holds the database nor writes to it.
+        // SQLite stays on the owning context. Only file and vision work runs on workers.
         var rows = PhotoRows();
-        var people = People();
-        var scans = ScannedFaces();
-        return Task.Run(async () =>
+        var changes = new List<(long Id, string Stamp, PhotoCache? Cache)>();
+        var (photos, districts) = await Task.Run(() =>
         {
-            var districts = ActiveDistricts();
-            var photos = ReadPhotos(images.Where(m => m.Available && !managed.Contains(m.Id)), read, token, rows, null);
-            if (classify != null && photos.Any(p => p.Cache is { Analyzed: false }))
-            {
-                initial?.Report(PhotoRecommendation.Groups(photos, managed, people, scans, districts));
-                await classify(photos);
-            }
-            return PhotoRecommendation.Groups(photos, managed, people, scans, districts);
+            var available = images.Where(m => m.Available && !managed.Contains(m.Id));
+            return (ReadPhotos(available, read, token, rows, (id, stamp, cache) => changes.Add((id, stamp, cache))),
+                ActiveDistricts());
         }, token);
+        token.ThrowIfCancellationRequested();
+        if (analyze != null)
+        {
+            foreach (var batch in changes.Chunk(64))
+            {
+                token.ThrowIfCancellationRequested();
+                database.InTransaction(() =>
+                {
+                    foreach (var change in batch) StorePhoto(change.Id, change.Stamp, change.Cache);
+                });
+                await Task.Yield();
+            }
+            token.ThrowIfCancellationRequested();
+        }
+        var scans = ScannedFaces();
+        var hidden = HiddenRecommendations().Select(h => h.Key).ToHashSet();
+        List<PhotoRecommendation> Current() =>
+            PhotoRecommendation.Groups(photos, managed, People(), scans, districts)
+                .Where(g => hidden.Count == 0 || !hidden.Contains(g.ResultKey)).ToList();
+
+        if (analyze == null) return Current();
+        List<(long Person, float[] Feature)>? known = null;
+        var lastReport = System.Diagnostics.Stopwatch.StartNew();
+        progress?.Invoke(Current());
+        for (int i = 0; i < photos.Count; i++)
+        {
+            var photo = photos[i];
+            if (photo.Cache == null || photo.Stamp == null || photo.Cache.Stamp != photo.Stamp) continue;
+            bool faces = detectFaces && scans.GetValueOrDefault(photo.Media.Id) != photo.Stamp;
+            if (!faces && photo.Cache.Analyzed) continue;
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var result = await Task.Run(() => analyze(photo.Media, faces), token);
+                token.ThrowIfCancellationRequested();
+                known ??= detectFaces ? FaceFeatures() : [];
+                var tags = photo.Cache.Analyzed ? photo.Original.Tags : result.Tags;
+                CacheAnalysis(photo, tags, result.Faces, known, faces, 0.58);
+                if (faces) scans[photo.Media.Id] = photo.Stamp;
+                photos[i] = photo with { Cache = photo.Cache with { Analyzed = true, Original = photo.Original with { Tags = tags } } };
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                or System.Runtime.InteropServices.COMException or NotSupportedException)
+            {
+                // Leave this file pending for a later scan without dropping its other metadata.
+                continue;
+            }
+            if (lastReport.Elapsed.TotalSeconds >= 1)
+            {
+                progress?.Invoke(Current());
+                lastReport.Restart();
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return Current();
     }
 
     internal List<Photo> IndexPhotos(IEnumerable<Media> images, Func<Media, PhotoFields> read,
-        CancellationToken token) => ReadPhotos(images, read, token, PhotoRows(), CachePhoto);
+        CancellationToken token) => ReadPhotos(images, read, token, PhotoRows(),
+            (id, stamp, cache) => database.InTransaction(() => StorePhoto(id, stamp, cache)));
 
-    private void CachePhoto(long id, string stamp, PhotoCache? cache) => database.InTransaction(() =>
+    private void StorePhoto(long id, string stamp, PhotoCache? cache)
     {
         database.Execute("DELETE FROM photo_face_scans WHERE media_id=? AND stamp<>?", id, stamp);
         database.Execute("""
             INSERT INTO photo_index(media_id,metadata) VALUES(?,?)
             ON CONFLICT(media_id) DO UPDATE SET metadata=excluded.metadata
             """, id, cache == null ? null : JsonSerializer.Serialize(cache));
-    });
+    }
 
     private static List<Photo> ReadPhotos(IEnumerable<Media> images, Func<Media, PhotoFields> read,
         CancellationToken token, Dictionary<long, (string? Cache, string? Saved)> rows,

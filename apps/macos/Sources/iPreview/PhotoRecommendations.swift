@@ -4,155 +4,160 @@ import iPreviewCore
 extension LibraryModel {
     func loadRecommendations(_ report: @escaping @MainActor @Sendable ([PhotoRecommendation], String) -> Void) async {
         guard let catalog else { return }
-        report([], "正在整理推荐…")
         do {
             let managed = Set(snapshot.albums.flatMap(\.mediaIDs))
-            let result = try await catalog.recommendations(for: snapshot.media, excluding: managed) { initial in
-                if !Task.isCancelled { report(initial, "正在识别本机标签…") }
+            let result = try await catalog.recommendations(for: snapshot.media, excluding: managed) { groups in
+                if !Task.isCancelled { report(groups, "正在本机分析…") }
             }
             try Task.checkCancellation()
-            report(result, result.isEmpty ? "暂无成组照片，可点击按人脸分组。" : "")
+            report(result, result.isEmpty ? "暂无推荐合集" : "")
         } catch is CancellationError {
-        } catch { report([], error.localizedDescription) }
-    }
-}
-
-struct RecommendationBounds: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-struct RecommendationAnchor: View {
-    @Binding var presentation: SearchTagStackPresentation
-    @Binding var hovered: Bool
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        Button {
-            presentation = presentation == .pinned ? .dismissed : .pinned
-        } label: {
-            Label("智能推荐", systemImage: "sparkles")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(Color.ipreviewAccent)
-                .padding(.vertical, 5).padding(.horizontal, 10)
-                .modifier(StackedCards(depth: 2))
-                .opacity(presentation.isExpanded ? 0 : 1)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .anchorPreference(key: RecommendationBounds.self, value: .bounds) { $0 }
-        .onHover { inside in
-            hovered = inside
-            if inside && enabled && presentation == .closed { presentation = .hovered }
-            if !inside && presentation == .dismissed { presentation = .closed }
-        }
-        .onChange(of: enabled) { _, enabled in
-            if !enabled { hovered = false; presentation = .closed }
-        }
-        .onChange(of: presentation) { _, value in
-            if value == .dismissed && !hovered { presentation = .closed }
-        }
-        .accessibilityIdentifier("photo-recommendations")
-        .help("悬停展开，点击固定或收起。只推荐尚未加入合集的照片。")
+        } catch { if !Task.isCancelled { report([], error.localizedDescription) } }
     }
 }
 
 struct PhotoRecommendations: View {
-    let model: LibraryModel
     @Binding var presentation: SearchTagStackPresentation
-    let anchorHovered: Bool
-    let anchor: CGRect
-    let height: CGFloat
-    let open: (PhotoRecommendation?, Bool) -> Void
-    @ViewState private var groups: [PhotoRecommendation] = []
-    @ViewState private var status = ""
+    let groups: [PhotoRecommendation]
+    let status: String
+    let showAll: () -> Void
+    let row: (PhotoRecommendation) -> RecommendationRow
     @ViewState private var inside = false
-    @ViewState private var unfolded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        let below = height - anchor.maxY
-        let above = below < 242 && anchor.minY > below
-        let available = max(1, (above ? anchor.minY : below) - 10)
-        let panelHeight = min(available, 238, 14 + 36 * CGFloat(2 + groups.count + (status.isEmpty ? 0 : 1)) - 5)
-        let top = above ? anchor.minY - panelHeight - 5 : anchor.maxY + 5
-        let edge = RoundedRectangle(cornerRadius: 12)
-        VStack(spacing: 0) {
-            if !above { Color.clear.frame(height: anchor.height + 5).allowsHitTesting(false) }
-            ScrollView {
-                LazyVStack(spacing: 5) {
-                    row("全部照片", symbol: "photo.on.rectangle", index: 0) { open(nil, false) }
-                    row("按人脸分组", symbol: "person.2", index: 1) { open(nil, true) }
-                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                        row(group.name, symbol: "sparkles", index: index + 2, group: group) { open(group, false) }
-                            .help("\(group.name) · \(group.dimension) · \(group.members.count) 张未整理照片")
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                presentation = presentation == .pinned ? .dismissed : .pinned
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "rectangle.stack")
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: "sparkles").font(.system(size: 9, weight: .semibold)).offset(x: 4, y: -3)
+                        }
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Color.ipreviewAccent)
+                        .frame(width: 17)
+                    Text("推荐合集").fontWeight(.medium).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(presentation.isExpanded ? 90 : 0))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("photo-recommendations")
+            .help("悬停展开，点击固定或收起。只推荐尚未加入合集的照片。")
+            if presentation.isExpanded {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(groups) { group in row(group) }
                     if !status.isEmpty {
-                        Text(status).font(.caption).foregroundStyle(.secondary).frame(minHeight: 31)
+                        Text(status).font(.caption).foregroundStyle(.secondary).padding(.leading, 14)
                     }
-                }.padding(7)
-            }
-            .frame(height: panelHeight)
-            .background {
-                edge.fill(.regularMaterial).overlay { edge.strokeBorder(.primary.opacity(0.18)) }
-                    .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
-            }
-            if above { Color.clear.frame(height: anchor.height + 5).allowsHitTesting(false) }
-        }
-        .padding(.horizontal, 5)
-        .onHover { inside = $0 }
-        .offset(y: min(top, anchor.minY))
-        .onChange(of: anchor, initial: true) { _, rect in
-            if rect.maxY < 0 || rect.minY > height { presentation = .closed }
-        }
-        .task(id: inside || anchorHovered) {
-            if !inside && !anchorHovered {
-                try? await Task.sleep(for: .milliseconds(160))
-                if !Task.isCancelled && presentation == .hovered { presentation = .closed }
+                    Button(action: showAll) {
+                        Label("全部照片", systemImage: "photo.on.rectangle")
+                            .foregroundStyle(.secondary).padding(.leading, 14)
+                            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
-        .task {
-            if !reduceMotion {
-                try? await Task.sleep(for: .milliseconds(16))
-                withAnimation(.easeOut(duration: 0.20)) { unfolded = true }
-            }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: presentation.isExpanded)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            inside = hovering
+            if hovering && enabled && presentation == .closed { presentation = .hovered }
         }
-        .task(id: model.snapshot.dataVersion) {
-            await model.loadRecommendations { groups, status in
-                self.groups = groups
-                self.status = status
+        .onChange(of: enabled) { _, enabled in
+            if !enabled { inside = false; presentation = .closed }
+        }
+        .task(id: inside || presentation == .pinned) {
+            if !inside && presentation != .pinned {
+                try? await Task.sleep(for: .milliseconds(180))
+                if !Task.isCancelled { presentation = .closed }
             }
         }
     }
+}
 
-    private func row(_ name: String, symbol: String, index: Int, group: PhotoRecommendation? = nil,
-                     action: @escaping () -> Void) -> some View {
-        let show = reduceMotion || unfolded
-        let layer = CGFloat(min(index, 2))
-        return Button {
-            presentation = .dismissed
-            action()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).foregroundStyle(Color.ipreviewAccent)
-                Text(name).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if let group {
-                    Text("\(group.members.count)").monospacedDigit().foregroundStyle(.secondary)
-                    Text(group.dimension).font(.caption2.weight(.medium)).padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.ipreviewAccent.opacity(0.13), in: Capsule()).fixedSize()
+struct RecommendationRow: View {
+    let group: PhotoRecommendation
+    let canMerge: Bool
+    let open: () -> Void
+    let merge: () -> Void
+    let hide: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Button(action: open) {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles").font(.caption)
+                        .foregroundStyle(Color.ipreviewAccent).frame(width: 15)
+                    Text(group.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text("\(group.members.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text(group.dimension).font(.caption2.weight(.medium))
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(.tint.opacity(0.10), in: Capsule()).fixedSize()
                 }
+                .frame(height: 30).contentShape(Rectangle())
             }
-            .font(.caption).padding(.horizontal, 7).frame(height: 31)
-            .background { StackedCards.card(.controlBackgroundColor) }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help("\(group.name) · \(group.members.count) 张")
+            if canMerge && hovered {
+                Button(action: merge) { Image(systemName: "rectangle.stack.badge.plus") }
+                    .buttonStyle(.plain).help("并入已有合集…")
+            }
         }
-        .buttonStyle(.plain)
-        .scaleEffect(x: show ? 1 : 0.65, y: show ? 1 : 0.9, anchor: .leading)
-        .offset(x: show ? 0 : layer * 5, y: show ? 0 : layer * 4 - CGFloat(index * 36))
-        .opacity(show || index <= 2 ? 1 : 0)
-        .zIndex(-Double(index))
+        .padding(.leading, 15).padding(.trailing, 7)
+        .foregroundStyle(.secondary)
+        .background(.primary.opacity(hovered ? 0.055 : 0), in: .rect(cornerRadius: 8))
+        .overlay(alignment: .topLeading) {
+            if hovered {
+                Button(action: hide) {
+                    Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical)
+                        .frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("隐藏这条推荐，可在设置中恢复")
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .contextMenu {
+            if canMerge { Button("并入已有合集…", action: merge) }
+            Button("隐藏这条推荐", action: hide)
+        }
+        .accessibilityAction(named: "隐藏这条推荐", hide)
+    }
+}
+
+struct MergeRecommendationSheet: View {
+    let group: PhotoRecommendation
+    let albums: [VirtualAlbum]
+    let merge: (Int64) -> Void
+    @ViewState private var target: Int64?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("并入已有合集").font(.headline)
+            Text("将「\(group.name)」的 \(group.members.count) 张照片加入所选合集，已有成员不会重复添加。")
+            Picker("目标合集", selection: $target) {
+                Text("选择合集…").tag(Int64?.none)
+                ForEach(albums) { album in Text(album.name).tag(Optional(album.id)) }
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("并入") {
+                    if let target { dismiss(); merge(target) }
+                }.disabled(target == nil).keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 380)
     }
 }

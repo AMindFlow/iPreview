@@ -133,16 +133,37 @@ internal static class PhotoChecks
         }
         finally { File.SetAttributes(paths[1], FileAttributes.Normal); }
         photos = Read();
-        List<(long, float[])> known = [];
         var a = new FaceSample(new(.1, .1, .2, .2), [1, 0]);
         var b = new FaceSample(new(.5, .1, .2, .2), [0, 1]);
-        for (int i = 0; i < 3; i++) db.CacheAnalysis(photos[i], ["合成"], i == 0 ? [a] : i == 1 ? [b] : [a, b], known, true, .82);
+        var samples = photos.Take(3).Select(p => p.Media).ToList();
+        int calls = 0;
+        Task<(string[], List<FaceSample>)> Analyze(Media image, bool faces)
+        {
+            calls++;
+            Require(faces, "automatic face scan");
+            int i = samples.IndexOf(image);
+            return Task.FromResult<(string[], List<FaceSample>)>((["合成"], i == 0 ? [a] : i == 1 ? [b] : [a, b]));
+        }
+        var automatic = await db.Recommendations(samples, [], PhotoVision.Read, default, Analyze);
+        Require(automatic.Count(g => g.Dimension == "人物") == 2 && calls == 3, "automatic people recommendations");
+        var hidden = automatic.First(g => g.Dimension == "人物");
+        db.HideRecommendation(hidden);
+        using (var again = new Catalog(directory))
+        {
+            var visible = await again.Recommendations(samples.AsEnumerable().Reverse().ToList(), [], PhotoVision.Read, default, Analyze);
+            Require(calls == 3 && visible.Count(g => g.Dimension == "人物") == 1 &&
+                visible.All(g => g.ResultKey != hidden.ResultKey), "dismissal and face cache survive restart");
+            again.RestoreRecommendation(again.HiddenRecommendations().Single().Key);
+        }
         var groups = db.People();
         Require(groups.Count == 2 && groups.All(g => g.Faces.Count == 2) && db.FaceFeatures().Count == 4, "shared photos");
         suggested = await db.Recommendations(db.Read().Media, [], PhotoVision.Read, default);
         Require(suggested.Count(g => g.Dimension == "人物" && g.Members.Count == 2) == 2 &&
-            suggested.Any(g => g.Dimension == "标签" && g.Name == "合成" && g.Members.Count == 3),
+            suggested.Any(g => g.Dimension == "标签" && g.Name == "合成" && g.Members.Count == 2),
             "recommendations include both people in a shared photo and automatic labels");
+        Require((hidden with { Members = [..hidden.Members, 999] }).ResultKey != hidden.ResultKey &&
+            (hidden with { Name = "同一人" }).ResultKey == hidden.ResultKey &&
+            (hidden with { PersonId = groups[1].Id }).ResultKey != hidden.ResultKey, "dismissals are specific to identity and membership");
         db.NamePerson(groups[0].Id, "小林");
         db.SplitPerson(groups[0], [groups[0].Faces[0].Id]);
         db.MergePeople(groups[0].Id, db.People().Last().Id);

@@ -30,12 +30,13 @@ struct LibraryView: View {
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
     @ViewState private var mediaToReveal: MediaReveal?
-    @ViewState private var recommendationHovered = false
+    @ViewState private var mergingRecommendation: PhotoRecommendation?
     @ViewState private var recommendationStack = SearchTagStackPresentation.closed
-    @ViewState private var startWithPeople = false
+    @ViewState private var recommendationStatus = ""
+    @ViewState private var recentlyHidden = Set<String>()
     @ViewState private var classifyingPhotos = false
     @ViewState private var recommendation: PhotoRecommendation?
-    @ViewState private var railRecommendations: [PhotoRecommendation] = []
+    @ViewState private var recommendations: [PhotoRecommendation] = []
     @ViewState private var informationPhotos: [Media] = []
     @ViewState private var multiSelection: Set<Int64> = []
     @ViewState private var rangeAnchor: Int64?
@@ -132,7 +133,7 @@ struct LibraryView: View {
 
     private var canChooseFolder: Bool {
         model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
-            && !creatingAlbum && !classifyingPhotos && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
+            && !creatingAlbum && !classifyingPhotos && mergingRecommendation == nil && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
             && reconnectPlan == nil && cleanupPlan == nil && scanReportSource == nil
             && organizationTarget == nil && mediaMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
@@ -169,6 +170,16 @@ struct LibraryView: View {
             if !open { focusBrowser() }
         }
         .onDisappear { audio.stopTrack() }
+        .task(id: recommendationScan, priority: .utility) {
+            guard recommendationScan != nil else { return }
+            recentlyHidden.removeAll()
+            recommendations = []
+            recommendationStatus = "正在整理推荐…"
+            await model.loadRecommendations { groups, status in
+                recommendations = recentlyHidden.isEmpty ? groups : groups.filter { !recentlyHidden.contains($0.resultKey) }
+                recommendationStatus = status
+            }
+        }
         .task {
             await model.start()
             await model.monitorAutomaticBackups()
@@ -216,15 +227,22 @@ struct LibraryView: View {
                 Task { await model.cleanMissing(plan) }
             }
         }
+        .sheet(item: $mergingRecommendation) { group in
+            MergeRecommendationSheet(group: group, albums: model.snapshot.albums) { target in
+                let ids = model.snapshot.media.filter { group.members.contains($0.id) }.map(\.id)
+                Task {
+                    if await model.add(mediaIDs: ids, to: target) { navigate(.virtual(target)) }
+                }
+            }
+        }
         .sheet(isPresented: $classifyingPhotos, onDismiss: {
             recommendation = nil
-            startWithPeople = false
             informationPhotos = []
             if preview == nil { focusBrowser() }
         }) {
             if let catalog = model.catalog {
                 PhotoLibrarySheet(catalog: catalog, media: informationPhotos.isEmpty ? model.snapshot.media : informationPhotos,
-                                  albums: model.snapshot.albums, recommendation: recommendation, startWithPeople: startWithPeople,
+                                  albums: model.snapshot.albums, recommendation: recommendation,
                                   editingDirectly: !informationPhotos.isEmpty) { name, ids, destination in
                     let target: Int64?
                     if let destination {
@@ -749,12 +767,6 @@ struct LibraryView: View {
             let y = min(max(8, railAnchors[kind]?.minY ?? 8), max(8, geometry.size.height - height - 8))
             panel
                 .id(kind)
-                .task(id: model.snapshot.dataVersion) {
-                    if kind == .albums {
-                        await model.loadRecommendations { groups, _ in railRecommendations = groups }
-                    }
-                }
-                .onDisappear { if kind == .albums { railRecommendations = [] } }
                 .frame(height: height)
                 .background {
                     if railFlyoutLocked {
@@ -806,25 +818,13 @@ struct LibraryView: View {
             }
             return rows
         case .albums:
-            let recommended = LibrarySidebarFlyout.Row(id: "recommendations", title: "智能推荐 · 全部照片",
-                                                       symbol: "sparkles") {
-                dismissRailFlyout()
-                classifyingPhotos = true
-            }
-            let suggestions = railRecommendations.map { group in
+            let recommended = LibrarySidebarFlyout.Row(id: "recommendations", title: "推荐合集 · 全部照片",
+                                                       symbol: "sparkles") { openRecommendation(nil) }
+            let suggestions = recommendations.map { group in
                 LibrarySidebarFlyout.Row(id: "auto-" + group.id, title: group.name, symbol: "sparkles",
-                                         badge: group.dimension) {
-                    dismissRailFlyout()
-                    recommendation = group
-                    classifyingPhotos = true
-                }
+                                         suggestion: recommendationRow(group)) { openRecommendation(group) }
             }
-            let people = LibrarySidebarFlyout.Row(id: "people", title: "按人脸分组", symbol: "person.2") {
-                dismissRailFlyout()
-                startWithPeople = true
-                classifyingPhotos = true
-            }
-            return [recommended, people] + suggestions + model.snapshot.albums.map { album in
+            return [recommended] + suggestions + model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
@@ -1036,7 +1036,8 @@ struct LibraryView: View {
                     .frame(height: 32)
                     .foregroundStyle(.secondary)
 
-                    RecommendationAnchor(presentation: $recommendationStack, hovered: $recommendationHovered)
+                    PhotoRecommendations(presentation: $recommendationStack, groups: recommendations,
+                                         status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
                         .disabled(!canChooseFolder)
                     ForEach(model.snapshot.albums) { album in
                         sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
@@ -1052,21 +1053,40 @@ struct LibraryView: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
-        .overlayPreferenceValue(RecommendationBounds.self) { bounds in
-            if recommendationStack.isExpanded, let bounds {
-                GeometryReader { proxy in
-                    PhotoRecommendations(model: model, presentation: $recommendationStack,
-                                         anchorHovered: recommendationHovered, anchor: proxy[bounds], height: proxy.size.height) { group, people in
-                        recommendation = group
-                        startWithPeople = people
-                        classifyingPhotos = true
-                    }
-                }
-            }
-        }
         .onChange(of: page) { recommendationStack = .closed }
         .accessibilityLabel("媒体库导航")
         .accessibilityHidden(libraryOverlayShown)
+    }
+
+    private var recommendationScan: Int? {
+        guard model.canManageBackups, !model.isChangingSourceMedia, !classifyingPhotos,
+              !settingsSheet, mediaMetadata == nil else { return nil }
+        return model.recommendationRevision
+    }
+
+    private func openRecommendation(_ group: PhotoRecommendation?) {
+        dismissRailFlyout()
+        recommendationStack = .closed
+        recommendation = group
+        classifyingPhotos = true
+    }
+
+    private func recommendationRow(_ group: PhotoRecommendation) -> RecommendationRow {
+        RecommendationRow(group: group, canMerge: !model.snapshot.albums.isEmpty,
+                          open: { openRecommendation(group) }, merge: {
+            dismissRailFlyout()
+            recommendationStack = .closed
+            mergingRecommendation = group
+        }, hide: {
+            guard let catalog = model.catalog else { return }
+            Task {
+                do {
+                    try await catalog.hideRecommendation(group)
+                    recentlyHidden.insert(group.resultKey)
+                    recommendations.removeAll { $0.resultKey == group.resultKey }
+                } catch { model.error = error.localizedDescription }
+            }
+        })
     }
 
     private func rescanSource(_ source: Source) {

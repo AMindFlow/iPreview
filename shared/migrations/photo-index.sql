@@ -43,3 +43,12 @@ CREATE TABLE IF NOT EXISTS photo_originals (
 );
 CREATE INDEX IF NOT EXISTS photo_originals_media ON photo_originals(media_id, id);
 SELECT media_id, version, before_hash, after_hash FROM photo_originals LIMIT 0;
+
+-- A dismissal is local to this workspace and this exact set of catalog media IDs.
+CREATE TABLE IF NOT EXISTS photo_hidden_recommendations (
+    result_key TEXT PRIMARY KEY,
+    dimension TEXT NOT NULL,
+    name TEXT NOT NULL,
+    member_count INTEGER NOT NULL
+);
+SELECT result_key, dimension, name, member_count FROM photo_hidden_recommendations LIMIT 0;

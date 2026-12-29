@@ -1,7 +1,12 @@
 namespace IPreview;
 
-internal sealed record PhotoRecommendation(string Dimension, string Name, HashSet<long> Members)
+internal sealed record HiddenRecommendation(string Key, string Name, string Dimension, long Count);
+
+internal sealed record PhotoRecommendation(string Dimension, string Name, HashSet<long> Members, long? PersonId = null)
 {
+    internal string ResultKey => (PersonId is long id ? $"person-{id}" : Dimension + Name)
+        + ":" + string.Join(",", Members.Order());
+
     private static readonly HashSet<string> PeopleTags = new(StringComparer.OrdinalIgnoreCase)
         { "adult", "people", "person", "human", "portrait", "face", "人物", "人类", "人像", "合照" };
 
@@ -35,7 +40,7 @@ internal sealed record PhotoRecommendation(string Dimension, string Name, HashSe
         {
             var ids = person.Faces.Select(f => f.MediaId).Where(recognized.Contains).ToHashSet();
             if (ids.Count > 1)
-                result.Add(new("人物", person.Name == "" ? $"人物 {person.Id}" : person.Name, ids));
+                result.Add(new("人物", person.Name == "" ? $"人物 {person.Id}" : person.Name, ids, person.Id));
         }
         foreach (var dimension in new[] { "地点", "日期", "标签" })
             result.AddRange(groups.Where(g => g.Key.Dimension == dimension && g.Value.Count > 1)
@@ -43,4 +48,18 @@ internal sealed record PhotoRecommendation(string Dimension, string Name, HashSe
                 .Select(g => new PhotoRecommendation(dimension, g.Key.Name, g.Value)));
         return result;
     }
+}
+
+internal sealed partial class Catalog
+{
+    internal List<HiddenRecommendation> HiddenRecommendations() => database.Query(
+        "SELECT result_key,name,dimension,member_count FROM photo_hidden_recommendations ORDER BY rowid DESC",
+        r => new HiddenRecommendation(r.Text(0), r.Text(1), r.Text(2), r.Number(3)));
+
+    internal void HideRecommendation(PhotoRecommendation group) =>
+        database.Execute("INSERT OR IGNORE INTO photo_hidden_recommendations VALUES(?,?,?,?)",
+            group.ResultKey, group.Dimension, group.Name, group.Members.Count);
+
+    internal void RestoreRecommendation(string key) =>
+        database.Execute("DELETE FROM photo_hidden_recommendations WHERE result_key=?", key);
 }

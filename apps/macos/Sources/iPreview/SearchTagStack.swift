@@ -177,7 +177,6 @@ struct SearchTagStack: View {
 }
 
 
-// Shared by search filters and the recommendations anchor in the library.
 struct StackedCards: ViewModifier {
     let depth: Int
 

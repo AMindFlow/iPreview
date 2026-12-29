@@ -21,7 +21,7 @@ struct LibrarySidebarFlyout: View {
         var enabled = true
         var section: String? = nil
         var shortcut: String? = nil
-        var badge: String? = nil
+        var suggestion: RecommendationRow? = nil
         let action: () -> Void
     }
 
@@ -116,15 +116,16 @@ struct LibrarySidebarFlyout: View {
                 .frame(height: 24)
                 .accessibilityAddTraits(.isHeader)
         }
+        if let suggestion = row.suggestion {
+            suggestion.focused($focusedRow, equals: row.id).id(row.id)
+        } else {
+            standardRow(row)
+        }
+    }
+
+    private func standardRow(_ row: Row) -> some View {
         Button(action: row.action) {
-            HStack {
-                Label(row.title, systemImage: row.symbol)
-                if let badge = row.badge {
-                    Spacer()
-                    Text(badge).font(.caption2).padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.tint.opacity(0.13), in: Capsule()).fixedSize()
-                }
-            }
+            Label(row.title, systemImage: row.symbol)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
