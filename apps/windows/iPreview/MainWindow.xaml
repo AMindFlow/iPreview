@@ -270,7 +270,13 @@
                                     <FontIcon Grid.Column="2" x:Name="RecommendationChevron" Width="14" Height="14" Glyph="&#xE76C;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Grid>
                             </Button>
-                            <StackPanel x:Name="RecommendationRows" Visibility="Collapsed"/>
+                            <ContentControl x:Name="RecommendationSurface" HorizontalContentAlignment="Stretch"
+                                            Visibility="Collapsed" Opacity="0" IsEnabled="False" IsTabStop="False">
+                                <ContentControl.RenderTransform>
+                                    <TranslateTransform x:Name="RecommendationTranslation" Y="-8"/>
+                                </ContentControl.RenderTransform>
+                                <StackPanel x:Name="RecommendationRows"/>
+                            </ContentControl>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

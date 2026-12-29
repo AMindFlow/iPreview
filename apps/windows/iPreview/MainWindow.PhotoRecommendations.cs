@@ -1,7 +1,6 @@
-using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -17,42 +16,60 @@ public sealed partial class MainWindow
     private string recommendationStatus = "";
     private bool recommendationsPinned;
     private int hoverRevision;
+    private bool recommendationsExpanded;
+    private Storyboard? recommendationAnimation;
 
     private void SetRecommendationVisibility(bool expanded)
     {
-        var visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        if (RecommendationRows.Visibility == visibility) return;
+        if (recommendationsExpanded == expanded) return;
+        recommendationsExpanded = expanded;
         if (expanded && RecommendationRows.Children.Count == 0) RenderRecommendations(RecommendationRows);
 
         bool animate = workMotionSettings.AnimationsEnabled;
         RecommendationChevron.CenterPoint = new(7, 7, 0);
         RecommendationChevron.RotationTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(220) } : null;
         RecommendationChevron.Rotation = expanded ? 90 : 0;
-        // Animate the surface as a unit. The scroll viewer lays out the rows just once.
-        CompositionAnimationGroup? motion = null;
-        if (animate)
+
+        // Sample before stopping, just as for the sidebar itself. A reversal can start mid-flight.
+        double opacity = RecommendationSurface.Opacity, y = RecommendationTranslation.Y;
+        recommendationAnimation?.Stop();
+        recommendationAnimation = null;
+        RecommendationSurface.IsEnabled = expanded;
+        RecommendationSurface.IsHitTestVisible = expanded;
+        RecommendationSurface.Opacity = expanded ? 1 : 0;
+        RecommendationTranslation.Y = expanded ? 0 : -8;
+        if (!animate || opacity == RecommendationSurface.Opacity)
         {
-            ElementCompositionPreview.SetIsTranslationEnabled(RecommendationRows, true);
-            var compositor = ElementCompositionPreview.GetElementVisual(RecommendationRows).Compositor;
-            var settle = compositor.CreateCubicBezierEasingFunction(new(.20f, .68f), new(.26f, 1));
-            var duration = TimeSpan.FromMilliseconds(expanded ? 240 : 150);
-            motion = compositor.CreateAnimationGroup();
-            var slide = compositor.CreateVector3KeyFrameAnimation();
-            slide.Target = "Translation";
-            slide.Duration = duration;
-            slide.InsertKeyFrame(0, new(0, expanded ? -8 : 0, 0));
-            slide.InsertKeyFrame(1, new(0, expanded ? 0 : -8, 0), settle);
-            motion.Add(slide);
-            var fade = compositor.CreateScalarKeyFrameAnimation();
-            fade.Target = "Opacity";
-            fade.Duration = duration;
-            fade.InsertKeyFrame(0, expanded ? 0 : 1);
-            fade.InsertKeyFrame(1, expanded ? 1 : 0, settle);
-            motion.Add(fade);
+            RecommendationSurface.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            return;
         }
-        if (expanded) ElementCompositionPreview.SetImplicitShowAnimation(RecommendationRows, motion);
-        else ElementCompositionPreview.SetImplicitHideAnimation(RecommendationRows, motion);
-        RecommendationRows.Visibility = visibility;
+
+        RecommendationSurface.Visibility = Visibility.Visible;
+        var motion = new Storyboard();
+        double remaining = Math.Abs(opacity - RecommendationSurface.Opacity);
+        void Animate(DependencyObject target, string property, double from, double to)
+        {
+            var frame = new DoubleAnimation
+            {
+                From = from, To = to,
+                Duration = new Duration(TimeSpan.FromMilliseconds((expanded ? 240 : 150) * remaining)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(frame, target);
+            Storyboard.SetTargetProperty(frame, property);
+            motion.Children.Add(frame);
+        }
+        Animate(RecommendationSurface, "Opacity", opacity, RecommendationSurface.Opacity);
+        Animate(RecommendationTranslation, "Y", y, RecommendationTranslation.Y);
+        motion.Completed += (_, _) =>
+        {
+            if (recommendationAnimation != motion) return;
+            recommendationAnimation = null;
+            motion.Stop();
+            if (!expanded) RecommendationSurface.Visibility = Visibility.Collapsed;
+        };
+        recommendationAnimation = motion;
+        motion.Begin();
     }
 
     private void CollapseRecommendations()
@@ -88,7 +105,7 @@ public sealed partial class MainWindow
 
     private void UpdateRecommendationRows()
     {
-        if (RecommendationRows.Visibility == Visibility.Visible) RenderRecommendations(RecommendationRows);
+        if (RecommendationSurface.Visibility == Visibility.Visible) RenderRecommendations(RecommendationRows);
         else RecommendationRows.Children.Clear();
         if (railSuggestions != null && SidebarRailAlbumsMenu.IsOpen)
             RenderRecommendations(railSuggestions, SidebarRailAlbumsMenu);
@@ -224,6 +241,8 @@ public sealed partial class MainWindow
                 action.Padding = new Thickness(0);
                 action.HorizontalContentAlignment = HorizontalAlignment.Center;
                 action.IsTabStop = false;
+                action.IsEnabled = false;
+                AutomationProperties.SetAccessibilityView(action, AccessibilityView.Raw);
                 ToolTipService.SetToolTip(action, label);
                 actions.Children.Add(action);
             }
@@ -235,7 +254,6 @@ public sealed partial class MainWindow
                 Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 213, 46, 51)),
                 Child = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
             }, (_, _) => Hide());
-            AutomationProperties.SetAccessibilityView(actions, AccessibilityView.Raw);
             row.Children.Add(actions);
             void Actions(bool show)
             {
@@ -247,7 +265,11 @@ public sealed partial class MainWindow
                 actions.IsHitTestVisible = show;
                 actions.Opacity = show ? 1 : 0;
                 actions.Translation = new(show ? 0 : 18, 0, 0);
-                AutomationProperties.SetAccessibilityView(actions, show ? AccessibilityView.Control : AccessibilityView.Raw);
+                foreach (Button action in actions.Children)
+                {
+                    action.IsEnabled = show;
+                    AutomationProperties.SetAccessibilityView(action, show ? AccessibilityView.Control : AccessibilityView.Raw);
+                }
             }
             row.PointerEntered += (_, _) => Actions(true);
             row.PointerExited += (_, _) => Actions(false);
