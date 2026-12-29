@@ -413,6 +413,7 @@ struct LibraryView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             dismissRailFlyout()
+            sidebarHover.move(to: nil)
             recommendationStack = .closed
         }
         .onKeyPress(phases: .down) { press in
@@ -1058,7 +1059,8 @@ struct LibraryView: View {
         .scrollIndicators(.hidden)
         .onContinuousHover { phase in
             switch phase {
-            case .active(let point): sidebarHover.move(to: point)
+            case .active(let point):
+                if showsFullSidebar && canChooseFolder && NSApp.isActive { sidebarHover.move(to: point) }
             case .ended: sidebarHover.move(to: nil)
             }
         }
@@ -1982,6 +1984,7 @@ struct LibraryView: View {
     }
 
     private func chooseSourceDirectory(title: String, prompt: String, selected: @escaping @MainActor (URL) async -> Void) {
+        sidebarHover.move(to: nil)
         let picker = NSOpenPanel()
         picker.title = title
         picker.prompt = prompt

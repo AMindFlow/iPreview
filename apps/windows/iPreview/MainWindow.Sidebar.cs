@@ -76,10 +76,27 @@ public sealed partial class MainWindow
             Reveal();
         };
         void Leave() { inside = false; Reveal(); }
+        void Reset() { touchReveal = false; Leave(); }
         header.PointerExited += (_, _) => Leave();
-        header.PointerCanceled += (_, _) => Leave();
+        header.PointerCanceled += (_, _) => Reset();
         header.PointerCaptureLost += (_, e) => { if (OutsideRow(header, e)) Leave(); };
-        header.Unloaded += (_, _) => { touchReveal = false; Leave(); };
+        header.Unloaded += (_, _) => Reset();
+        add.Click += (_, _) => Reset();
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated) Reset();
+        };
+        // A picker can close outside the header without delivering PointerExited.
+        LibraryView.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse ||
+                SidebarContent.Visibility != Visibility.Visible || !header.IsLoaded) return;
+            bool over = !OutsideRow(header, e) && IsWithin(e.OriginalSource as DependencyObject, header);
+            if (inside == over && !touchReveal) return;
+            inside = over;
+            touchReveal = false;
+            Reveal();
+        }), true);
         header.GotFocus += (_, _) => Reveal();
         header.LostFocus += (_, _) => Reveal();
         toggle.Click += (_, _) =>

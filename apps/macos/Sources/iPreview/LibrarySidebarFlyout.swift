@@ -172,7 +172,8 @@ struct SidebarSectionHeader: View {
     let hovered: Bool
     let add: () -> Void
     @FocusState private var addFocused: Bool
-    @ViewState private var keyboardAdding = false
+    @AccessibilityFocusState private var addAccessibilityFocused: Bool
+    @ViewState private var addKeyboardFocused = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -193,14 +194,14 @@ struct SidebarSectionHeader: View {
             Spacer(minLength: 0)
             Button(action: add) {
                 Image(systemName: "plus").frame(width: 26, height: 26)
-                    .opacity(hovered || keyboardAdding ? 1 : 0)
+                    .opacity(hovered || addKeyboardFocused || addAccessibilityFocused ? 1 : 0)
             }
             .allowsHitTesting(hovered)
             .focused($addFocused)
+            .accessibilityFocused($addAccessibilityFocused)
             .onChange(of: addFocused) { _, focused in
-                keyboardAdding = focused && NSApp.currentEvent?.type == .keyDown
+                addKeyboardFocused = focused && NSApp.currentEvent?.type == .keyDown
             }
-            .onChange(of: hovered) { if hovered { keyboardAdding = false } }
             .disabled(!canAdd)
             .accessibilityLabel(addTitle)
             .help(addHelp)
