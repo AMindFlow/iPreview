@@ -109,7 +109,8 @@
                 <DataTemplate x:Key="NavigationEntryTemplate">
                     <Grid ColumnSpacing="9" Margin="{Binding SidebarIndent}" ToolTipService.ToolTip="{Binding Help}"
                           CornerRadius="6" Background="Transparent" PointerEntered="HighlightSidebarRow" PointerExited="ClearSidebarRow"
-                          PointerCanceled="ClearSidebarRow" PointerCaptureLost="SidebarRowCaptureLost" Unloaded="ClearSidebarRow">
+                          PointerCanceled="ClearSidebarRow" PointerCaptureLost="SidebarRowCaptureLost"
+                          DataContextChanged="ResetSidebarRow" Unloaded="ClearSidebarRow">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="17" />
                             <ColumnDefinition Width="*" />

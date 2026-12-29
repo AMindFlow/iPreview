@@ -48,10 +48,10 @@ public sealed partial class MainWindow
     private void SetupSidebarHeader(Grid header, string name, Button toggle, FontIcon arrow, Button add, ListView list)
     {
         arrow.CenterPoint = new(7, 7, 0);
-        bool inside = false;
+        bool inside = false, touchReveal = false;
         void Reveal()
         {
-            bool visible = inside || toggle.FocusState is FocusState.Keyboard or FocusState.Programmatic
+            bool visible = inside || touchReveal || toggle.FocusState is FocusState.Keyboard or FocusState.Programmatic
                 || add.FocusState is FocusState.Keyboard or FocusState.Programmatic;
             foreach (UIElement control in new UIElement[] { arrow, add })
             {
@@ -61,12 +61,26 @@ public sealed partial class MainWindow
             }
             add.IsHitTestVisible = visible;
         }
-        header.PointerEntered += (_, _) => { inside = true; Reveal(); };
+        // Touch has no hover. Leave the controls available for a second tap on the header.
+        Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            bool show = e.Pointer.PointerDeviceType == PointerDeviceType.Touch &&
+                IsWithin(e.OriginalSource as DependencyObject, header);
+            if (touchReveal == show) return;
+            touchReveal = show;
+            Reveal();
+        }), true);
+        header.PointerEntered += (_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse) touchReveal = false;
+            inside = true;
+            Reveal();
+        };
         void Leave() { inside = false; Reveal(); }
         header.PointerExited += (_, _) => Leave();
         header.PointerCanceled += (_, _) => Leave();
         header.PointerCaptureLost += (_, e) => { if (OutsideRow(header, e)) Leave(); };
-        header.Unloaded += (_, _) => Leave();
+        header.Unloaded += (_, _) => { touchReveal = false; Leave(); };
         header.GotFocus += (_, _) => Reveal();
         header.LostFocus += (_, _) => Reveal();
         toggle.Click += (_, _) =>
@@ -92,6 +106,13 @@ public sealed partial class MainWindow
         row.BackgroundTransition = workMotionSettings.AnimationsEnabled
             ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(110) } : null;
         row.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 100, 145, 200));
+    }
+
+    private void ResetSidebarRow(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        var row = (Grid)sender;
+        row.BackgroundTransition = null;
+        row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     }
 
     private void ClearSidebarRow(object sender, RoutedEventArgs args) =>

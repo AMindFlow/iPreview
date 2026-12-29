@@ -171,12 +171,12 @@ public sealed partial class MainWindow : Window
         var sidebarFavorites = SourceNavigation.Items.OfType<Navigation>()
             .Select(item => item.Favorite).OfType<SidebarAlbumFavorite>()
             .ToDictionary(favorite => favorite.Key);
-        var changedSources = sidebarFavorites.Values
-            .Where(f => f.Key.RelativePath.Length == 0 && f.IsFavorite != sourceAlbumIndex.FavoriteAlbums.Contains(f.Key))
-            .Select(f => f.Key.SourceId).ToHashSet();
+        var changedFavorites = sidebarFavorites.Values
+            .Where(f => f.IsFavorite != sourceAlbumIndex.FavoriteAlbums.Contains(f.Key))
+            .Select(f => f.Key).ToHashSet();
         var rows = SourceSidebarRows(sidebarFavorites).ToList();
         if (!SourceNavigation.Items.OfType<Navigation>().SequenceEqual(rows))
-            UpdateSourceRows(rows, changedSources);
+            UpdateSourceRows(rows, changedFavorites);
         var sourceRows = SourceNavigation.Items.OfType<Navigation>().Where(item => item.Source == current.Source);
         SourceNavigation.SelectedItem = sourceRows.FirstOrDefault(item => item.Folder == current.Folder)
             ?? sourceRows.FirstOrDefault();
@@ -185,29 +185,34 @@ public sealed partial class MainWindow : Window
         UpdateSidebarRailSelection();
     }
 
-    private void UpdateSourceRows(List<Navigation> rows, HashSet<long> changedSources)
+    private void UpdateSourceRows(List<Navigation> rows, HashSet<SourceAlbumKey> changedFavorites)
     {
         // Keep unaffected containers (including focused bookmarks) when an album moves or disappears.
-        if (!workMotionSettings.AnimationsEnabled || SourceNavigation.ItemsSource is not ObservableCollection<Navigation> shown)
+        if (SourceNavigation.ItemsSource is not ObservableCollection<Navigation> shown)
         {
             SourceNavigation.ItemContainerTransitions = [];
             SourceNavigation.ItemsSource = new ObservableCollection<Navigation>(rows);
             return;
         }
-        SourceNavigation.ItemContainerTransitions =
-        [
-            new Microsoft.UI.Xaml.Media.Animation.AddDeleteThemeTransition(),
-            new Microsoft.UI.Xaml.Media.Animation.RepositionThemeTransition()
-        ];
+        SourceNavigation.ItemContainerTransitions = workMotionSettings.AnimationsEnabled
+            ? [new Microsoft.UI.Xaml.Media.Animation.AddDeleteThemeTransition(),
+               new Microsoft.UI.Xaml.Media.Animation.RepositionThemeTransition()]
+            : [];
         var desired = rows.ToHashSet();
+        // Remove the moving source (including its children) or nested bookmark first.
+        // Unpinning A in [A,B,C,D] then only inserts A at the end, leaving B/C/D intact.
         for (int i = shown.Count - 1; i >= 0; i--)
-            if (!desired.Contains(shown[i]) || shown[i].Source is long source && changedSources.Contains(source))
+        {
+            var row = shown[i];
+            if (!desired.Contains(row) || row.Favorite is { } favorite && changedFavorites.Contains(favorite.Key)
+                || row.Source is long source && changedFavorites.Contains(new(source, "")))
                 shown.RemoveAt(i);
+        }
         for (int i = 0; i < rows.Count; i++)
         {
             if (i < shown.Count && shown[i] == rows[i]) continue;
             // WinUI can translate Move into a reset. Insert/remove preserves the other rows.
-            int old = shown.IndexOf(rows[i]);
+            int old = i < shown.Count ? shown.IndexOf(rows[i]) : -1;
             if (old >= 0) shown.RemoveAt(old);
             shown.Insert(i, rows[i]);
         }
