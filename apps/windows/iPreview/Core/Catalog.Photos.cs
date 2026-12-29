@@ -29,13 +29,14 @@ internal sealed partial class Catalog
         var scans = ScannedFaces();
         return Task.Run(async () =>
         {
+            var districts = ActiveDistricts();
             var photos = ReadPhotos(images.Where(m => m.Available && !managed.Contains(m.Id)), read, token, rows, null);
             if (classify != null && photos.Any(p => p.Cache is { Analyzed: false }))
             {
-                initial?.Report(PhotoRecommendation.Groups(photos, managed, people, scans));
+                initial?.Report(PhotoRecommendation.Groups(photos, managed, people, scans, districts));
                 await classify(photos);
             }
-            return PhotoRecommendation.Groups(photos, managed, people, scans);
+            return PhotoRecommendation.Groups(photos, managed, people, scans, districts);
         }, token);
     }
 

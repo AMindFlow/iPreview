@@ -13,7 +13,7 @@ public sealed partial class MainWindow
 {
     private bool photoLibraryOpen;
 
-    private async Task ShowPhotos(PhotoRecommendation? group, List<Media>? selection = null)
+    private async Task ShowPhotos(PhotoRecommendation? group, List<Media>? selection = null, bool startWithPeople = false)
     {
         if (busy || catalog == null) return;
         CollapseRecommendations();
@@ -22,7 +22,7 @@ public sealed partial class MainWindow
         try
         {
             var browser = new PhotoBrowser(Database, Root, selection ?? media.Where(m => m.IsImage).ToList(),
-                group, albums, selection != null, args => Resolve(args, ShortcutScene.Library) == Shortcut.Metadata);
+                group, albums, selection != null, startWithPeople, args => Resolve(args, ShortcutScene.Library) == Shortcut.Metadata);
             await browser.Show();
             if (browser.SavedAlbum is long id)
                 Reload(destination: new Navigation("", Album: id));
@@ -67,8 +67,9 @@ internal sealed partial class PhotoBrowser
     private Action? back;
 
     public PhotoBrowser(Catalog db, FrameworkElement root, List<Media> images,
-        PhotoRecommendation? group, List<Album> albums, bool editingDirectly, Func<KeyRoutedEventArgs, bool> metadataKey)
+        PhotoRecommendation? group, List<Album> albums, bool editingDirectly, bool startWithPeople, Func<KeyRoutedEventArgs, bool> metadataKey)
     {
+        peopleMode = startWithPeople;
         this.db = db;
         this.images = images;
         this.albums = albums;

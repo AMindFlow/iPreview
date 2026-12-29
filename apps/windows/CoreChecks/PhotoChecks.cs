@@ -53,6 +53,27 @@ internal static class PhotoChecks
             "album members and singletons stay out of recommendations");
         Require(photos[0].Fields.Matches("2024-02", "", [], new("", -33.861, 151.21)) &&
             photos[1].Fields.Matches("", "未知地点", [], null) && photos[2].Fields.Taken == "", "original time, nearby and missing fields");
+        var boundaryFile = Path.Combine(AppContext.BaseDirectory, "test-districts.geojson");
+        var boundaryData = new PhotoDistricts(File.ReadAllBytes(boundaryFile));
+        Require(boundaryData.NameAt(new("", -33.86, 151.21)) == "海湾区" &&
+            boundaryData.NameAt(new("", -32.4, 149.5)) == "海湾区" &&
+            boundaryData.NameAt(new("", -33.99, 151.21)) == null &&
+            boundaryData.NameAt(new("", -33.6, 150.5)) != boundaryData.NameAt(new("", -33.6, 152.5)),
+            "multipart districts, holes and namesakes");
+        db.InstallDistricts(boundaryFile);
+        Require(db.DistrictState == DistrictStatus.Disabled, "districts must be enabled explicitly");
+        db.EnableDistricts(true);
+        var districtFields = photos[0].Original with { Location = new("", -32.4, 149.5), Tags = ["adult", "people", "海边"] };
+        var tagged = photos.Take(2).Select((item, i) => item with
+        {
+            Cache = item.Cache! with { Original = districtFields with { Location = i == 0 ? photos[0].Original.Location : districtFields.Location } }
+        }).ToList();
+        var recommendations = PhotoRecommendation.Groups(tagged, [], [], [], boundaryData);
+        Require(recommendations.Single(g => g.Dimension == "地点").Name == "海湾区" &&
+            recommendations.Single(g => g.Dimension == "标签").Name == "海边", "district groups and generic people labels");
+        db.EnableDistricts(false);
+        db.UninstallDistricts();
+        Require(db.DistrictState == DistrictStatus.Absent && File.Exists(boundaryFile), "remove installed copy only");
         var fill = new PhotoEdit(PhotoTime.FillDate, "2020-06-01", new("海港"));
         Require(fill.Preview(photos[0]).Next == null && fill.Preview(photos[2]).After.Fields.Location == new PhotoPlace("海港"),
             "fill only missing fields");

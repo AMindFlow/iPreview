@@ -8,59 +8,62 @@ namespace IPreview;
 public sealed partial class MainWindow
 {
     private CancellationTokenSource? recommendationScan;
-    private bool recommendationsPinned;
+    private HoverFlyout? recommendationsMenu;
+    private HoverFlyout RecommendationOptions => recommendationsMenu ??= new(RecommendationStack, RecommendationsFlyout);
 
     private void CollapseRecommendations()
     {
         recommendationScan?.Cancel();
-        recommendationsPinned = false;
-        RecommendationRows.Visibility = Visibility.Collapsed;
+        recommendationsMenu?.Hide();
+    }
+
+    private void PeekRecommendations(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
+    {
+        if (!busy) RecommendationOptions.Peek(args);
+    }
+
+    private void OpenRecommendations(object sender, RoutedEventArgs args)
+    {
+        if (!busy) RecommendationOptions.Toggle();
+    }
+
+    private void RecommendationsOpened(object sender, object args)
+    {
+        RecommendationArtwork.Opacity = 0;
         RecommendationRows.Children.Clear();
+        RecommendationsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        PopulateRecommendations(RecommendationRows, RecommendationsFlyout);
     }
 
-    private void HoverRecommendations(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
+    private void RecommendationsClosed(object sender, object args)
     {
-        if (!busy && RecommendationRows.Visibility != Visibility.Visible) ExpandRecommendations();
-    }
-
-    private void LeaveRecommendations(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
-    {
-        if (!recommendationsPinned) CollapseRecommendations();
-    }
-
-    private void ToggleRecommendations(object sender, RoutedEventArgs args)
-    {
-        if (busy) return;
-        if (recommendationsPinned) CollapseRecommendations();
-        else
+        DispatcherQueue.TryEnqueue(() =>
         {
-            recommendationsPinned = true;
-            if (RecommendationRows.Visibility != Visibility.Visible) ExpandRecommendations();
-        }
+            if (RecommendationOptions.IsOpen) return;
+            RecommendationArtwork.Opacity = 1;
+            RecommendationRows.Children.Clear();
+        });
     }
 
-    private void ExpandRecommendations()
-    {
-        RecommendationRows.Visibility = Visibility.Visible;
-        PopulateRecommendations(RecommendationRows, null);
-    }
-
-    private async void PopulateRecommendations(StackPanel rows, Flyout? flyout)
+    private async void PopulateRecommendations(StackPanel rows, Flyout flyout)
     {
         if (busy || catalog == null) return;
         recommendationScan?.Cancel();
         using var request = new CancellationTokenSource();
         recommendationScan = request;
-        void Add(PhotoRecommendation? group)
+        void Add(PhotoRecommendation? group, bool people = false)
         {
             var button = new Button
             {
                 Style = (Style)Root.Resources["LibrarySubtleButton"],
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = RecommendationFrontCard.Background,
+                BorderBrush = RecommendationFrontCard.BorderBrush,
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7),
                 Padding = new Thickness(8, 4, 8, 4)
             };
-            var title = group?.Name ?? "全部照片";
+            var title = people ? "按人脸分组" : group?.Name ?? "全部照片";
             var line = new Grid();
             var titleBlock = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis };
             var badge = new Border
@@ -68,9 +71,9 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Right, CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(6, 1, 6, 1),
                 Background = new SolidColorBrush(Windows.UI.Color.FromArgb(32, 80, 145, 220)),
-                Child = new TextBlock { Text = group?.Dimension ?? "筛选", FontSize = 11 }
+                Child = new TextBlock { Text = people ? "人物" : group?.Dimension ?? "筛选", FontSize = 11 }
             };
-            var label = new TextBlock { Text = group == null ? "全部照片" : $"{group.Members.Count} 张", FontSize = 12 };
+            var label = new TextBlock { Text = group == null ? title : $"{group.Members.Count} 张", FontSize = 12 };
             var icon = new TextBlock { Text = "✦", Foreground = RecommendationIcon.Foreground };
             line.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { icon, label } });
             line.Children.Add(badge);
@@ -82,22 +85,29 @@ public sealed partial class MainWindow
             ToolTipService.SetToolTip(button, title);
             button.Click += async (_, _) =>
             {
-                flyout?.Hide();
+                flyout.Hide();
                 CollapseRecommendations();
-                await ShowPhotos(group);
+                await ShowPhotos(group, startWithPeople: people);
             };
             rows.Children.Add(button);
         }
         Add(null);
+        Add(null, people: true);
         void Display(List<PhotoRecommendation> groups)
         {
-            while (rows.Children.Count > 2) rows.Children.RemoveAt(2);
+            while (rows.Children.Count > 3) rows.Children.RemoveAt(3);
             foreach (var group in groups) Add(group);
         }
         var status = new TextBlock { Text = "正在整理推荐…", FontSize = 12, TextWrapping = TextWrapping.Wrap };
         rows.Children.Add(status);
+        if (rows == RecommendationRows)
+        {
+            rows.UpdateLayout();
+            AnimateStack(rows.Children.Count, i => rows.Children[i] as FrameworkElement,
+                RecommendationsScroll.ViewportHeight, RecommendationFrontCard.ActualWidth, fromLeft: true);
+        }
         void CancelOnClose(object? sender, object args) => request.Cancel();
-        if (flyout != null) flyout.Closed += CancelOnClose;
+        flyout.Closed += CancelOnClose;
         try
         {
             var managed = albumMembers.Values.SelectMany(items => items).Select(m => m.Id).ToHashSet();
@@ -128,14 +138,14 @@ public sealed partial class MainWindow
             }, progress);
             if (request.IsCancellationRequested) return;
             Display(groups);
-            if (groups.Count == 0) status.Text = "暂无成组照片，可在全部照片中识别人物。";
+            if (groups.Count == 0) status.Text = "暂无成组照片，可点击按人脸分组。";
             else rows.Children.Remove(status);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error) when (LibraryBackupFailure(error)) { status.Text = error.Message; }
         finally
         {
-            if (flyout != null) flyout.Closed -= CancelOnClose;
+            flyout.Closed -= CancelOnClose;
             if (recommendationScan == request) recommendationScan = null;
         }
     }

@@ -30,6 +30,9 @@ struct LibraryView: View {
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
     @ViewState private var mediaToReveal: MediaReveal?
+    @ViewState private var recommendationHovered = false
+    @ViewState private var recommendationStack = SearchTagStackPresentation.closed
+    @ViewState private var startWithPeople = false
     @ViewState private var classifyingPhotos = false
     @ViewState private var recommendation: PhotoRecommendation?
     @ViewState private var railRecommendations: [PhotoRecommendation] = []
@@ -215,12 +218,13 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $classifyingPhotos, onDismiss: {
             recommendation = nil
+            startWithPeople = false
             informationPhotos = []
             if preview == nil { focusBrowser() }
         }) {
             if let catalog = model.catalog {
                 PhotoLibrarySheet(catalog: catalog, media: informationPhotos.isEmpty ? model.snapshot.media : informationPhotos,
-                                  albums: model.snapshot.albums, recommendation: recommendation,
+                                  albums: model.snapshot.albums, recommendation: recommendation, startWithPeople: startWithPeople,
                                   editingDirectly: !informationPhotos.isEmpty) { name, ids, destination in
                     let target: Int64?
                     if let destination {
@@ -388,8 +392,13 @@ struct LibraryView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             dismissRailFlyout()
+            recommendationStack = .closed
         }
         .onKeyPress(phases: .down) { press in
+            if recommendationStack.isExpanded, ShortcutAction.railDismiss.matches(press) {
+                recommendationStack = .dismissed
+                return .handled
+            }
             guard (railFlyout != nil || sidebarRevealed), ShortcutAction.railDismiss.matches(press) else {
                 return .ignored
             }
@@ -810,7 +819,12 @@ struct LibraryView: View {
                     classifyingPhotos = true
                 }
             }
-            return [recommended] + suggestions + model.snapshot.albums.map { album in
+            let people = LibrarySidebarFlyout.Row(id: "people", title: "按人脸分组", symbol: "person.2") {
+                dismissRailFlyout()
+                startWithPeople = true
+                classifyingPhotos = true
+            }
+            return [recommended, people] + suggestions + model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
@@ -1022,11 +1036,8 @@ struct LibraryView: View {
                     .frame(height: 32)
                     .foregroundStyle(.secondary)
 
-                    PhotoRecommendations(model: model) { group in
-                        recommendation = group
-                        classifyingPhotos = true
-                    }
-                    .disabled(!canChooseFolder)
+                    RecommendationAnchor(presentation: $recommendationStack, hovered: $recommendationHovered)
+                        .disabled(!canChooseFolder)
                     ForEach(model.snapshot.albums) { album in
                         sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
                             navigate(.virtual(album.id))
@@ -1041,6 +1052,19 @@ struct LibraryView: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .overlayPreferenceValue(RecommendationBounds.self) { bounds in
+            if recommendationStack.isExpanded, let bounds {
+                GeometryReader { proxy in
+                    PhotoRecommendations(model: model, presentation: $recommendationStack,
+                                         anchorHovered: recommendationHovered, anchor: proxy[bounds], height: proxy.size.height) { group, people in
+                        recommendation = group
+                        startWithPeople = people
+                        classifyingPhotos = true
+                    }
+                }
+            }
+        }
+        .onChange(of: page) { recommendationStack = .closed }
         .accessibilityLabel("媒体库导航")
         .accessibilityHidden(libraryOverlayShown)
     }

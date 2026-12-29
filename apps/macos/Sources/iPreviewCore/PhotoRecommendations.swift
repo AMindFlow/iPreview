@@ -1,14 +1,18 @@
 import Foundation
 import SQLite3
 
-public struct PhotoRecommendation: Identifiable, Sendable {
+public struct PhotoRecommendation: Identifiable, Sendable, Equatable {
     public let id: String
     public let dimension: String
     public let name: String
     public let members: Set<Int64>
 
-    public static func groups(_ photos: [ClassifiedPhoto], excluding managed: Set<Int64>,
-                              people: [PhotoPerson] = []) -> [Self] {
+    // Category labels describe the scene, not a particular identity. Keep them in tag filters.
+    private static let peopleTags: Set<String> = ["adult", "people", "person", "human", "portrait", "face",
+                                                  "人物", "人类", "人像", "合照"]
+
+    static func groups(_ photos: [ClassifiedPhoto], excluding managed: Set<Int64>,
+                              people: [PhotoPerson] = [], districts: PhotoDistricts? = nil) -> [Self] {
         var groups: [String: [String: Set<Int64>]] = [:]
         var eligible: Set<Int64> = []
         for photo in photos where photo.readable && !managed.contains(photo.id) {
@@ -16,12 +20,10 @@ public struct PhotoRecommendation: Identifiable, Sendable {
             let fields = photo.fields
             if !fields.day.isEmpty { groups["日期", default: [:]][fields.day, default: []].insert(photo.id) }
             let place = fields.location
-            var name = place.name
-            if name.isEmpty, let lat = place.latitude, let lon = place.longitude {
-                name = String(format: "%.2f, %.2f", lat, lon)
-            }
-            if !name.isEmpty { groups["地点", default: [:]][name, default: []].insert(photo.id) }
+            let name = place.name.isEmpty ? districts?.name(at: place) : place.name
+            if let name { groups["地点", default: [:]][name, default: []].insert(photo.id) }
             for tag in fields.tags where !tag.isEmpty {
+                if peopleTags.contains(tag.lowercased()) && !photo.overrides.added.contains(tag) { continue }
                 groups["标签", default: [:]][tag, default: []].insert(photo.id)
             }
         }
@@ -59,7 +61,8 @@ extension Catalog {
             try JSONDecoder().decode(PhotoStamp.self, from: Data($0.utf8))
         }
         let people = try people(in: photos.filter { $0.readable && scanned[$0.id] == $0.stamp })
-        let groups = PhotoRecommendation.groups(photos, excluding: managed, people: people)
+        let districts = try activeDistricts()
+        let groups = PhotoRecommendation.groups(photos, excluding: managed, people: people, districts: districts)
         let pending = photos.filter { $0.readable && !$0.analyzed }
         guard let initial, !pending.isEmpty else { return groups }
         await initial(groups)
@@ -68,6 +71,6 @@ extension Catalog {
             let batch = try await classifyPhotos(Array(pending[start...].prefix(16)))
             for photo in batch.updates { updates[photo.id] = photo }
         }
-        return PhotoRecommendation.groups(photos.map { updates[$0.id] ?? $0 }, excluding: managed, people: people)
+        return PhotoRecommendation.groups(photos.map { updates[$0.id] ?? $0 }, excluding: managed, people: people, districts: districts)
     }
 }

@@ -8,6 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../../shared/fixtures/test-districts.geojson" Link="test-districts.geojson" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../iPreview/PhotoVision.cs" Link="PhotoVision.cs" />
     <Compile Include="../iPreview/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../../shared/migrations/photo-index.sql" LogicalName="iPreview.Migrations.photo-index.sql" />

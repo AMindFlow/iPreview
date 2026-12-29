@@ -246,25 +246,46 @@
                                 <FontIcon Glyph="&#xE710;" FontSize="13" />
                             </Button>
                         </Grid>
-                        <StackPanel Background="Transparent" PointerEntered="HoverRecommendations" PointerExited="LeaveRecommendations">
-                            <Grid Height="39">
-                                <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.10"
-                                        CornerRadius="7" Margin="10,7,10,0" />
-                                <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.12"
-                                        CornerRadius="7" Margin="5,4,5,3" />
-                                <Button Click="ToggleRecommendations" HorizontalAlignment="Stretch" Margin="0,0,0,7"
-                                        Style="{StaticResource LibrarySubtleButton}" HorizontalContentAlignment="Left"
-                                        AutomationProperties.Name="智能推荐" ToolTipService.ToolTip="悬停展开，点击固定或收起">
-                                    <StackPanel Orientation="Horizontal" Spacing="9">
-                                        <FontIcon x:Name="RecommendationIcon" Glyph="&#xEB9F;" FontSize="16"
-                                                  Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                        <TextBlock Text="智能推荐" />
-                                        <FontIcon Glyph="&#xE70D;" FontSize="10" />
+                        <Button x:Name="RecommendationStack" AutomationProperties.Name="智能推荐" ToolTipService.ToolTip="悬停展开，点击固定或收起" CornerRadius="9" Padding="0"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" Click="OpenRecommendations" PointerEntered="PeekRecommendations">
+                            <Grid x:Name="RecommendationArtwork">
+                                <Border x:Name="RecommendationRearCard" CornerRadius="7" Margin="10,8,0,0"
+                                        Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                                        BorderBrush="{ThemeResource TextFillColorTertiaryBrush}" BorderThickness="1"
+                                        IsHitTestVisible="False" />
+                                <Border x:Name="RecommendationMiddleCard" CornerRadius="7" Margin="5,4,5,4"
+                                        Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                                        BorderBrush="{ThemeResource TextFillColorTertiaryBrush}" BorderThickness="1"
+                                        IsHitTestVisible="False" />
+                                <Border x:Name="RecommendationFrontCard" CornerRadius="7" Padding="8,5" Margin="0,0,10,8"
+                                        Background="{ThemeResource ControlSolidFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource TextFillColorTertiaryBrush}" BorderThickness="1">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon x:Name="RecommendationIcon" Glyph="&#xE735;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="智能推荐" FontSize="12" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
-                                </Button>
+                                </Border>
                             </Grid>
-                            <StackPanel x:Name="RecommendationRows" Visibility="Collapsed" Spacing="2" />
-                        </StackPanel>
+                            <FlyoutBase.AttachedFlyout>
+                                <Flyout x:Name="RecommendationsFlyout" Placement="BottomEdgeAlignedLeft"
+                                        AreOpenCloseAnimationsEnabled="False" Opened="RecommendationsOpened" Closed="RecommendationsClosed">
+                                    <Flyout.FlyoutPresenterStyle>
+                                        <Style TargetType="FlyoutPresenter">
+                                            <Setter Property="Background" Value="{ThemeResource AcrylicInAppFillColorDefaultBrush}" />
+                                            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                                            <Setter Property="BorderThickness" Value="1" />
+                                            <Setter Property="CornerRadius" Value="12" />
+                                            <Setter Property="Padding" Value="6" />
+                                        </Style>
+                                    </Flyout.FlyoutPresenterStyle>
+                                    <ScrollViewer x:Name="RecommendationsScroll" MaxHeight="260" Width="215"
+                                                  VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="RecommendationRows" Spacing="5" />
+                                    </ScrollViewer>
+                                </Flyout>
+                            </FlyoutBase.AttachedFlyout>
+                        </Button>
                         <ListView x:Name="AlbumNavigation" SelectionMode="Single" IsItemClickEnabled="True"
                                   IsMultiSelectCheckBoxEnabled="False" ItemClick="Navigate" PreviewKeyDown="NavigationListKeyDown"
                                   ItemTemplate="{StaticResource NavigationEntryTemplate}" ItemContainerStyle="{StaticResource SidebarEntryStyle}"

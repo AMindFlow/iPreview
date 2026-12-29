@@ -2,8 +2,11 @@ namespace IPreview;
 
 internal sealed record PhotoRecommendation(string Dimension, string Name, HashSet<long> Members)
 {
+    private static readonly HashSet<string> PeopleTags = new(StringComparer.OrdinalIgnoreCase)
+        { "adult", "people", "person", "human", "portrait", "face", "人物", "人类", "人像", "合照" };
+
     internal static List<PhotoRecommendation> Groups(List<Photo> photos, HashSet<long> managed,
-        List<PhotoPerson> people, Dictionary<long, string> scanned)
+        List<PhotoPerson> people, Dictionary<long, string> scanned, PhotoDistricts? districts = null)
     {
         Dictionary<(string Dimension, string Name), HashSet<long>> groups = [];
         HashSet<long> recognized = [];
@@ -22,11 +25,10 @@ internal sealed record PhotoRecommendation(string Dimension, string Name, HashSe
             var fields = photo.Fields;
             if (fields.Taken.Length >= 10) Include("日期", fields.Taken[..10], id);
             var place = fields.Location;
-            var name = place.Name;
-            if (name == "" && place.Latitude != null && place.Longitude != null)
-                name = FormattableString.Invariant($"{place.Latitude:F2}, {place.Longitude:F2}");
-            Include("地点", name, id);
-            foreach (var tag in fields.Tags) Include("标签", tag, id);
+            var name = place.Name == "" ? districts?.NameAt(place) : place.Name;
+            if (name != null) Include("地点", name, id);
+            foreach (var tag in fields.Tags)
+                if (!PeopleTags.Contains(tag) || photo.Correction.Added.Contains(tag)) Include("标签", tag, id);
         }
         List<PhotoRecommendation> result = [];
         foreach (var person in people)

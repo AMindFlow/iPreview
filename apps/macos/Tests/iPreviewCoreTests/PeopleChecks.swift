@@ -27,6 +27,7 @@ extension CatalogChecks {
         if portraits == nil {
             let ids = photos.map(\.id)
             try fixtures.sql("""
+                UPDATE photo_index SET metadata = json_set(metadata, '$.fields.tags', json('["adult","people","人物","海边"]'));
                 INSERT INTO photo_face_scans SELECT media_id, json_extract(metadata, '$.stamp') FROM photo_index;
                 INSERT INTO photo_people(id) VALUES(1), (2);
                 INSERT INTO photo_faces(person_id, media_id, bounds, feature) VALUES
@@ -48,6 +49,11 @@ extension CatalogChecks {
         let suggestions = try await catalog.recommendations(for: snapshot.media, excluding: [])
         try verify(suggestions.filter { $0.dimension == "人物" }.map(\.members) ==
                    groups.map { Set($0.faces.map { $0.media.id }) })
+        if portraits == nil {
+            try verify(suggestions.filter { $0.dimension == "标签" }.map(\.name) == ["海边"])
+            let cached = try await catalog.indexPhotos(snapshot.media)
+            try verify(cached.allSatisfy { $0.fields.tags.contains("people") })
+        }
         let person = groups[0], other = groups[1]
         let shared = try required(person.faces.first { face in other.faces.contains { $0.media == face.media } })
         try await expectAsyncError(PhotoEditError.self) { try await catalog.mergePerson(other, into: person) }

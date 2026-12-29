@@ -28,6 +28,7 @@ public actor Catalog {
     ]
     let database: Database
     let directory: URL
+    var districtIndex: PhotoDistricts?
     var operationHistory = WorkspaceOperationHistory()
     public nonisolated let renameRecoveryNotice: String?
 

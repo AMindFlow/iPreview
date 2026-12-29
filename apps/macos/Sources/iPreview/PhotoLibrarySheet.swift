@@ -6,6 +6,7 @@ struct PhotoLibrarySheet: View {
     let media: [Media]
     let albums: [VirtualAlbum]
     let recommendation: PhotoRecommendation?
+    let startWithPeople: Bool
     let editingDirectly: Bool
     let create: (String, [Int64], Int64?) async -> Void
     @ViewState private var members: Set<Int64>?
@@ -224,6 +225,10 @@ struct PhotoLibrarySheet: View {
                 sortPhotos()
                 loading = false
                 progress = ""
+                if startWithPeople {
+                    showingPeople = true
+                    return
+                }
                 listFocused = !editingDirectly
                 if editingDirectly {
                     directEditor = true

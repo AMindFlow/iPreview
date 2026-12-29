@@ -1,0 +1,11 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {"type":"Feature","properties":{"name":"海湾区"},"geometry":{"type":"MultiPolygon","coordinates":[
+      [[[151,-34],[152,-34],[152,-33],[151,-33],[151,-34]],[[151.2,-34],[151.3,-34],[151.3,-33.95],[151.2,-33.95],[151.2,-34]]],
+      [[[149,-33],[150,-33],[150,-32],[149,-32],[149,-33]]]
+    ]}},
+    {"type":"Feature","properties":{"shapeName":"中区"},"geometry":{"type":"Polygon","coordinates":[[[150,-34],[151,-34],[151,-33],[150,-33],[150,-34]]]}},
+    {"type":"Feature","properties":{"name":"中区"},"geometry":{"type":"Polygon","coordinates":[[[152,-34],[153,-34],[153,-33],[152,-33],[152,-34]]]}}
+  ]
+}

@@ -41,17 +41,7 @@ struct SearchTagStack: View {
                 label(front)
                     .padding(.vertical, 4)
                     .padding(.horizontal, 8)
-                    .background {
-                        ZStack {
-                            ForEach((0..<depth).reversed(), id: \.self) { index in
-                                card(.windowBackgroundColor)
-                                    .offset(x: CGFloat(index + 1) * 5, y: CGFloat(index + 1) * 4)
-                            }
-                            card(.controlBackgroundColor)
-                        }
-                    }
-                    .padding(.trailing, CGFloat(depth) * 5)
-                    .padding(.bottom, CGFloat(depth) * 4)
+                    .modifier(StackedCards(depth: depth))
                     .opacity(presentation.isExpanded ? 0 : 1)
                     .contentShape(Rectangle())
             }
@@ -150,7 +140,7 @@ struct SearchTagStack: View {
             .frame(maxWidth: .infinity)
             .frame(height: rowHeight)
             .padding(.horizontal, 19)
-            .background { card(.controlBackgroundColor) }
+            .background { StackedCards.card(.controlBackgroundColor) }
             .overlay(alignment: .topTrailing) {
                 Button {
                     remove(tag)
@@ -178,17 +168,38 @@ struct SearchTagStack: View {
             .zIndex(-Double(index))
     }
 
-    private func card(_ fill: NSColor) -> some View {
-        let edge = RoundedRectangle(cornerRadius: 7)
-        return edge.fill(Color(nsColor: fill))
-            .overlay { edge.strokeBorder(Color.primary.opacity(0.32)) }
-            .accessibilityHidden(true)
-    }
-
     private func label(_ tag: SourceAlbumTag) -> some View {
         Label(tag.name, systemImage: "tag.fill")
             .font(.caption)
             .lineLimit(1)
             .frame(maxWidth: 112)
+    }
+}
+
+
+// Shared by search filters and the recommendations anchor in the library.
+struct StackedCards: ViewModifier {
+    let depth: Int
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    ForEach((0..<depth).reversed(), id: \.self) { index in
+                        Self.card(.windowBackgroundColor)
+                            .offset(x: CGFloat(index + 1) * 5, y: CGFloat(index + 1) * 4)
+                    }
+                    Self.card(.controlBackgroundColor)
+                }
+            }
+            .padding(.trailing, CGFloat(depth) * 5)
+            .padding(.bottom, CGFloat(depth) * 4)
+    }
+
+    static func card(_ fill: NSColor) -> some View {
+        let edge = RoundedRectangle(cornerRadius: 7)
+        return edge.fill(Color(nsColor: fill))
+            .overlay { edge.strokeBorder(Color.primary.opacity(0.32)) }
+            .accessibilityHidden(true)
     }
 }
