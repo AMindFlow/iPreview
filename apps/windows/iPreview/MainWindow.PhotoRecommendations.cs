@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     private string recommendationStatus = "";
     private bool recommendationsPinned;
     private int hoverRevision;
+    private bool insideRecommendations;
     private bool recommendationsExpanded;
     private Storyboard? recommendationAnimation;
 
@@ -80,16 +81,29 @@ public sealed partial class MainWindow
 
     private void PeekRecommendations(object sender, PointerRoutedEventArgs args)
     {
+        if (args.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
         hoverRevision++;
-        if (!busy && args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse)
-            SetRecommendationVisibility(true);
+        insideRecommendations = true;
+        if (!busy) SetRecommendationVisibility(true);
     }
 
-    private async void LeaveRecommendations(object sender, PointerRoutedEventArgs args)
+    private void LeaveRecommendations(object sender, PointerRoutedEventArgs args)
     {
+        if (args.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+        insideRecommendations = false;
+        CheckRecommendationFocus(sender, args);
+    }
+
+    private async void CheckRecommendationFocus(object sender, RoutedEventArgs args)
+    {
+        if (insideRecommendations || recommendationsPinned || !recommendationsExpanded) return;
         int revision = ++hoverRevision;
         await Task.Delay(180);
-        if (revision == hoverRevision && !recommendationsPinned) CollapseRecommendations();
+        if (revision != hoverRevision || recommendationsPinned || !recommendationsExpanded) return;
+        if (RecommendationRows.XamlRoot is { } root &&
+            FocusManager.GetFocusedElement(root) is Control { FocusState: FocusState.Keyboard } focused &&
+            IsWithin(focused, RecommendationRows)) return;
+        CollapseRecommendations();
     }
 
     private void OpenRecommendations(object sender, RoutedEventArgs args)
@@ -209,6 +223,7 @@ public sealed partial class MainWindow
             button.Content = line;
             ToolTipService.SetToolTip(button, group.Name);
             var row = new Grid();
+            row.SizeChanged += (_, e) => row.Clip = new RectangleGeometry { Rect = new(0, 0, e.NewSize.Width, e.NewSize.Height) };
             row.Children.Add(button);
             void Hide()
             {
@@ -216,7 +231,28 @@ public sealed partial class MainWindow
                 try
                 {
                     Database.HideRecommendation(group);
-                    RefreshRecommendations();
+                    // An in-flight scan took its hidden-key snapshot before this action.
+                    if (recommendationScan != null)
+                    {
+                        RefreshRecommendations();
+                        return;
+                    }
+                    suggestions.Remove(group);
+                    if (suggestions.Count == 0 || flyout != null)
+                    {
+                        if (suggestions.Count == 0) recommendationStatus = "暂无推荐合集";
+                        UpdateRecommendationRows();
+                        return;
+                    }
+                    int index = rows.Children.IndexOf(row);
+                    if (index < 0) return;
+                    if (button.FocusState == FocusState.Keyboard)
+                    {
+                        var next = rows.Children[index + 1];
+                        if (next is Grid grid) next = grid.Children[0];
+                        (next as Button)?.Focus(FocusState.Keyboard);
+                    }
+                    rows.Children.RemoveAt(index);
                 }
                 catch (Exception error) when (LibraryBackupFailure(error)) { ShowNotice("隐藏推荐", error.Message); }
             }
@@ -255,24 +291,45 @@ public sealed partial class MainWindow
                 Child = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
             }, (_, _) => Hide());
             row.Children.Add(actions);
-            void Actions(bool show)
+            int actionRevision = 0;
+            async void Actions(bool show)
             {
-                bool animate = workMotionSettings.AnimationsEnabled;
-                badge.OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(110) } : null;
-                actions.OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) } : null;
-                actions.TranslationTransition = animate ? new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) } : null;
+                if (actions.IsHitTestVisible == show) return;
+                int revision = ++actionRevision;
+                bool animate = workMotionSettings.AnimationsEnabled && button.IsEnabled && row.IsLoaded;
+                if (animate)
+                {
+                    badge.OpacityTransition ??= new ScalarTransition { Duration = TimeSpan.FromMilliseconds(110) };
+                    actions.OpacityTransition ??= new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
+                    actions.TranslationTransition ??= new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
+                }
+                else
+                {
+                    badge.OpacityTransition = actions.OpacityTransition = null;
+                    actions.TranslationTransition = null;
+                }
                 badge.Opacity = show ? 0 : 1;
                 actions.IsHitTestVisible = show;
                 actions.Opacity = show ? 1 : 0;
                 actions.Translation = new(show ? 0 : 18, 0, 0);
+                if (show && animate)
+                {
+                    await Task.Delay(150);
+                    if (revision != actionRevision) return;
+                }
                 foreach (Button action in actions.Children)
                 {
                     action.IsEnabled = show;
                     AutomationProperties.SetAccessibilityView(action, show ? AccessibilityView.Control : AccessibilityView.Raw);
                 }
             }
-            row.PointerEntered += (_, _) => Actions(true);
+            row.PointerEntered += (_, e) =>
+            {
+                if (button.IsEnabled && e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) Actions(true);
+            };
             row.PointerExited += (_, _) => Actions(false);
+            row.Unloaded += (_, _) => Actions(false);
+            button.IsEnabledChanged += (_, _) => { if (!button.IsEnabled) Actions(false); };
             var menu = new MenuFlyout();
             if (albums.Count > 0)
             {

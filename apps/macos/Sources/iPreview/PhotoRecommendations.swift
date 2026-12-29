@@ -23,8 +23,12 @@ struct PhotoRecommendations: View {
     let showAll: () -> Void
     let row: (PhotoRecommendation) -> RecommendationRow
     @ViewState private var inside = false
+    @FocusState private var focusedRow: PhotoRecommendation.ID?
+    @FocusState private var allFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
+
+    private var keepOpen: Bool { inside || presentation == .pinned || focusedRow != nil || allFocused }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -52,7 +56,9 @@ struct PhotoRecommendations: View {
             .help("悬停展开，点击固定或收起。只推荐尚未加入合集的照片。")
             RecommendationReveal(fraction: presentation.isExpanded ? 1 : 0) {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(groups) { group in row(group) }
+                    ForEach(groups) { group in
+                        row(group).focused($focusedRow, equals: group.id)
+                    }
                     if !status.isEmpty {
                         Text(status).font(.caption).foregroundStyle(.secondary).padding(.leading, 14)
                     }
@@ -61,7 +67,7 @@ struct PhotoRecommendations: View {
                             .foregroundStyle(.secondary).padding(.leading, 14)
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).focused($allFocused)
                 }
                 .opacity(presentation.isExpanded ? 1 : 0)
                 .offset(y: presentation.isExpanded || reduceMotion ? 0 : -8)
@@ -80,8 +86,8 @@ struct PhotoRecommendations: View {
         .onChange(of: enabled) { _, enabled in
             if !enabled { inside = false; presentation = .closed }
         }
-        .task(id: inside || presentation == .pinned) {
-            if !inside && presentation != .pinned {
+        .task(id: keepOpen) {
+            if !keepOpen {
                 try? await Task.sleep(for: .milliseconds(180))
                 if !Task.isCancelled { presentation = .closed }
             }
@@ -97,13 +103,26 @@ private struct RecommendationReveal: SwiftUI.Layout {
         set { fraction = newValue }
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        var size = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
-        size.height *= fraction
-        return size
+    // SwiftUI rebuilds the cache when the rows change. Reuse their natural height between frames.
+    struct Cache {
+        var width: CGFloat?
+        var size: CGSize?
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let size: CGSize
+        if cache.width == proposal.width, let measured = cache.size {
+            size = measured
+        } else {
+            size = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+            cache = Cache(width: proposal.width, size: size)
+        }
+        return CGSize(width: size.width, height: size.height * fraction)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: .init(width: bounds.width, height: nil))
     }
 }
@@ -115,6 +134,8 @@ struct RecommendationRow: View {
     let merge: () -> Void
     let hide: () -> Void
     @ViewState private var hovered = false
+    @ViewState private var actionsReady = false
+    @Environment(\.isEnabled) private var enabled
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -160,8 +181,8 @@ struct RecommendationRow: View {
             .opacity(hovered ? 1 : 0)
             .offset(x: hovered || reduceMotion ? 0 : 18)
             .allowsHitTesting(hovered)
-            .disabled(!hovered)
-            .accessibilityHidden(!hovered)
+            .disabled(!actionsReady)
+            .accessibilityHidden(!actionsReady)
         }
         .clipped()
         .padding(.leading, 15).padding(.trailing, 7)
@@ -169,12 +190,28 @@ struct RecommendationRow: View {
         .background(.primary.opacity(hovered ? 0.055 : 0), in: .rect(cornerRadius: 8))
         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: hovered)
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .onHover { inside in
+            let next = inside && enabled
+            guard hovered != next else { return }
+            hovered = next
+            actionsReady = next && reduceMotion
+        }
+        .onChange(of: enabled) { _, enabled in
+            if !enabled { hovered = false; actionsReady = false }
+        }
+        .task(id: hovered) {
+            guard hovered, !reduceMotion else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { actionsReady = true }
+        }
         .contextMenu {
             if canMerge { Button("并入已有合集…", action: merge) }
             Button("隐藏这条推荐", action: hide)
         }
-        .accessibilityAction(named: "隐藏这条推荐", hide)
+        .accessibilityActions {
+            if canMerge { Button("并入已有合集", action: merge) }
+            Button("隐藏这条推荐", action: hide)
+        }
     }
 }
 

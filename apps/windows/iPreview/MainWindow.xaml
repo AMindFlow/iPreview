@@ -271,7 +271,7 @@
                                 </Grid>
                             </Button>
                             <ContentControl x:Name="RecommendationSurface" HorizontalContentAlignment="Stretch"
-                                            Visibility="Collapsed" Opacity="0" IsEnabled="False" IsTabStop="False">
+                                            Visibility="Collapsed" Opacity="0" IsEnabled="False" IsTabStop="False" LostFocus="CheckRecommendationFocus">
                                 <ContentControl.RenderTransform>
                                     <TranslateTransform x:Name="RecommendationTranslation" Y="-8"/>
                                 </ContentControl.RenderTransform>
