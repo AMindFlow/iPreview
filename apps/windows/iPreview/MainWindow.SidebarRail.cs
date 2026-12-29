@@ -142,15 +142,15 @@ public sealed partial class MainWindow
     {
         var flyout = (Flyout)sender;
         var rows = SidebarRailRows(flyout, "新建合集…", CreateAlbum);
-        railSuggestions = new StackPanel();
-        rows.Children.Add(railSuggestions);
-        RenderRecommendations(railSuggestions, flyout);
         foreach (var entry in AlbumNavigation.Items.OfType<Navigation>())
         {
             var row = SidebarRailRow(entry.Label, current.Album == entry.Album ? "\uE73E" : "\uE7B8");
             row.Click += (_, _) => SelectSidebarRailEntry(flyout, entry);
             rows.Children.Add(row);
         }
+        railSuggestions = new StackPanel();
+        rows.Children.Add(railSuggestions);
+        RenderRecommendations(railSuggestions, flyout);
     }
 
     private StackPanel SidebarRailRows(Flyout flyout, string addLabel, RoutedEventHandler addAction)

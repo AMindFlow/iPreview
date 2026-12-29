@@ -50,7 +50,7 @@ struct PhotoRecommendations: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("photo-recommendations")
             .help("悬停展开，点击固定或收起。只推荐尚未加入合集的照片。")
-            if presentation.isExpanded {
+            RecommendationReveal(fraction: presentation.isExpanded ? 1 : 0) {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(groups) { group in row(group) }
                     if !status.isEmpty {
@@ -63,10 +63,15 @@ struct PhotoRecommendations: View {
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-                .transition(.opacity.combined(with: .offset(y: -4)))
+                .opacity(presentation.isExpanded ? 1 : 0)
+                .offset(y: presentation.isExpanded || reduceMotion ? 0 : -8)
             }
+            .clipped()
+            .disabled(!presentation.isExpanded)
+            .allowsHitTesting(presentation.isExpanded)
+            .accessibilityHidden(!presentation.isExpanded)
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: presentation.isExpanded)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: presentation.isExpanded)
         .contentShape(Rectangle())
         .onHover { hovering in
             inside = hovering
@@ -84,6 +89,25 @@ struct PhotoRecommendations: View {
     }
 }
 
+// Reveal the list from its top edge without compressing the text or moving the header.
+private struct RecommendationReveal: SwiftUI.Layout {
+    var fraction: CGFloat
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var size = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+        size.height *= fraction
+        return size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: .init(width: bounds.width, height: nil))
+    }
+}
+
 struct RecommendationRow: View {
     let group: PhotoRecommendation
     let canMerge: Bool
@@ -92,40 +116,58 @@ struct RecommendationRow: View {
     let hide: () -> Void
     @ViewState private var hovered = false
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        HStack(spacing: 3) {
-            Button(action: open) {
+        Button(action: open) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles").font(.caption)
+                    .foregroundStyle(Color.ipreviewAccent).frame(width: 15)
+                Text(group.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
                 HStack(spacing: 5) {
-                    Image(systemName: "sparkles").font(.caption)
-                        .foregroundStyle(Color.ipreviewAccent).frame(width: 15)
-                    Text(group.name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    Text("\(group.members.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(group.members.count)").font(.caption).monospacedDigit()
                     Text(group.dimension).font(.caption2.weight(.medium))
                         .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.tint.opacity(0.10), in: Capsule()).fixedSize()
+                        .background(.tint.opacity(0.10), in: Capsule())
                 }
-                .frame(height: 30).contentShape(Rectangle())
+                .fixedSize()
+                .frame(minWidth: 52, alignment: .trailing)
+                .opacity(hovered ? 0 : 1)
+            }
+            .frame(height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(group.name) · \(group.dimension) · \(group.members.count) 张")
+        .help(group.name)
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 2) {
+                if canMerge {
+                    Button(action: merge) {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                            .frame(width: 25, height: 28).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("并入已有合集").help("并入已有合集…")
+                }
+                Button(action: hide) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .frame(width: 25, height: 28).contentShape(Rectangle())
+                }
+                .accessibilityLabel("隐藏这条推荐").help("隐藏这条推荐，可在设置中恢复")
             }
             .buttonStyle(.plain)
-            .help("\(group.name) · \(group.members.count) 张")
-            if canMerge && hovered {
-                Button(action: merge) { Image(systemName: "rectangle.stack.badge.plus") }
-                    .buttonStyle(.plain).help("并入已有合集…")
-            }
+            .opacity(hovered ? 1 : 0)
+            .offset(x: hovered || reduceMotion ? 0 : 18)
+            .allowsHitTesting(hovered)
+            .disabled(!hovered)
+            .accessibilityHidden(!hovered)
         }
+        .clipped()
         .padding(.leading, 15).padding(.trailing, 7)
         .foregroundStyle(.secondary)
         .background(.primary.opacity(hovered ? 0.055 : 0), in: .rect(cornerRadius: 8))
-        .overlay(alignment: .topLeading) {
-            if hovered {
-                Button(action: hide) {
-                    Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical)
-                        .frame(width: 18, height: 18).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help("隐藏这条推荐，可在设置中恢复")
-            }
-        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: hovered)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .contextMenu {

@@ -246,6 +246,11 @@
                                 <FontIcon Glyph="&#xE710;" FontSize="13" />
                             </Button>
                         </Grid>
+                        <ListView x:Name="AlbumNavigation" SelectionMode="Single" IsItemClickEnabled="True"
+                                  IsMultiSelectCheckBoxEnabled="False" ItemClick="Navigate" PreviewKeyDown="NavigationListKeyDown"
+                                  ItemTemplate="{StaticResource NavigationEntryTemplate}" ItemContainerStyle="{StaticResource SidebarEntryStyle}"
+                                  ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                  AutomationProperties.Name="合集" />
                         <StackPanel Background="Transparent" PointerEntered="PeekRecommendations" PointerExited="LeaveRecommendations">
                             <Button x:Name="RecommendationStack" AutomationProperties.Name="推荐合集" ToolTipService.ToolTip="悬停展开，点击固定或收起"
                                     Style="{StaticResource LibrarySubtleButton}" Padding="10,6" HorizontalAlignment="Stretch"
@@ -262,16 +267,11 @@
                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     </Grid>
                                     <TextBlock Grid.Column="1" Text="推荐合集" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                    <FontIcon Grid.Column="2" x:Name="RecommendationChevron" Glyph="&#xE76C;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <FontIcon Grid.Column="2" x:Name="RecommendationChevron" Width="14" Height="14" Glyph="&#xE76C;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Grid>
                             </Button>
                             <StackPanel x:Name="RecommendationRows" Visibility="Collapsed"/>
                         </StackPanel>
-                        <ListView x:Name="AlbumNavigation" SelectionMode="Single" IsItemClickEnabled="True"
-                                  IsMultiSelectCheckBoxEnabled="False" ItemClick="Navigate" PreviewKeyDown="NavigationListKeyDown"
-                                  ItemTemplate="{StaticResource NavigationEntryTemplate}" ItemContainerStyle="{StaticResource SidebarEntryStyle}"
-                                  ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                                  AutomationProperties.Name="合集" />
                     </StackPanel>
                 </ScrollViewer>
                 <ScrollViewer x:Name="SidebarRail" Visibility="Collapsed" Margin="0,32,0,0"

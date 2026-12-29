@@ -1,4 +1,7 @@
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -15,27 +18,54 @@ public sealed partial class MainWindow
     private bool recommendationsPinned;
     private int hoverRevision;
 
+    private void SetRecommendationVisibility(bool expanded)
+    {
+        var visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (RecommendationRows.Visibility == visibility) return;
+        if (expanded && RecommendationRows.Children.Count == 0) RenderRecommendations(RecommendationRows);
+
+        bool animate = workMotionSettings.AnimationsEnabled;
+        RecommendationChevron.CenterPoint = new(7, 7, 0);
+        RecommendationChevron.RotationTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(220) } : null;
+        RecommendationChevron.Rotation = expanded ? 90 : 0;
+        // Animate the surface as a unit. The scroll viewer lays out the rows just once.
+        CompositionAnimationGroup? motion = null;
+        if (animate)
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(RecommendationRows, true);
+            var compositor = ElementCompositionPreview.GetElementVisual(RecommendationRows).Compositor;
+            var settle = compositor.CreateCubicBezierEasingFunction(new(.20f, .68f), new(.26f, 1));
+            var duration = TimeSpan.FromMilliseconds(expanded ? 240 : 150);
+            motion = compositor.CreateAnimationGroup();
+            var slide = compositor.CreateVector3KeyFrameAnimation();
+            slide.Target = "Translation";
+            slide.Duration = duration;
+            slide.InsertKeyFrame(0, new(0, expanded ? -8 : 0, 0));
+            slide.InsertKeyFrame(1, new(0, expanded ? 0 : -8, 0), settle);
+            motion.Add(slide);
+            var fade = compositor.CreateScalarKeyFrameAnimation();
+            fade.Target = "Opacity";
+            fade.Duration = duration;
+            fade.InsertKeyFrame(0, expanded ? 0 : 1);
+            fade.InsertKeyFrame(1, expanded ? 1 : 0, settle);
+            motion.Add(fade);
+        }
+        if (expanded) ElementCompositionPreview.SetImplicitShowAnimation(RecommendationRows, motion);
+        else ElementCompositionPreview.SetImplicitHideAnimation(RecommendationRows, motion);
+        RecommendationRows.Visibility = visibility;
+    }
+
     private void CollapseRecommendations()
     {
         recommendationsPinned = false;
-        RecommendationRows.Visibility = Visibility.Collapsed;
-        RecommendationChevron.Glyph = "\uE76C";
-        RecommendationRows.Children.Clear();
-    }
-
-    private void ExpandRecommendations()
-    {
-        if (RecommendationRows.Visibility == Visibility.Visible) return;
-        RecommendationRows.Visibility = Visibility.Visible;
-        RecommendationChevron.Glyph = "\uE70D";
-        RenderRecommendations(RecommendationRows);
+        SetRecommendationVisibility(false);
     }
 
     private void PeekRecommendations(object sender, PointerRoutedEventArgs args)
     {
         hoverRevision++;
         if (!busy && args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse)
-            ExpandRecommendations();
+            SetRecommendationVisibility(true);
     }
 
     private async void LeaveRecommendations(object sender, PointerRoutedEventArgs args)
@@ -52,13 +82,14 @@ public sealed partial class MainWindow
         else
         {
             recommendationsPinned = true;
-            ExpandRecommendations();
+            SetRecommendationVisibility(true);
         }
     }
 
     private void UpdateRecommendationRows()
     {
         if (RecommendationRows.Visibility == Visibility.Visible) RenderRecommendations(RecommendationRows);
+        else RecommendationRows.Children.Clear();
         if (railSuggestions != null && SidebarRailAlbumsMenu.IsOpen)
             RenderRecommendations(railSuggestions, SidebarRailAlbumsMenu);
     }
@@ -147,6 +178,8 @@ public sealed partial class MainWindow
                 Background = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 80, 145, 220)),
                 Child = new TextBlock { Text = $"{group.Members.Count} · {group.Dimension}", FontSize = 11 }
             };
+            line.ColumnDefinitions[2].MinWidth = 52;
+            badge.HorizontalAlignment = HorizontalAlignment.Right;
             Grid.SetColumn(badge, 2);
             line.Children.Add(badge);
             var button = RecommendationButton($"{group.Name} · {group.Members.Count} 张 · {group.Dimension}", async (_, _) =>
@@ -159,8 +192,6 @@ public sealed partial class MainWindow
             button.Content = line;
             ToolTipService.SetToolTip(button, group.Name);
             var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(button);
             void Hide()
             {
@@ -177,31 +208,47 @@ public sealed partial class MainWindow
                 Close();
                 await MergeRecommendation(group);
             }
-            var hide = RecommendationButton("隐藏这条推荐", (_, _) => Hide());
-            hide.Tag = button.Tag;
-            hide.Content = new FontIcon { Glyph = "\uE711", FontSize = 10 };
-            hide.HorizontalAlignment = HorizontalAlignment.Left;
-            hide.VerticalAlignment = VerticalAlignment.Top;
-            hide.Padding = new Thickness(0);
-            hide.MinWidth = hide.MinHeight = 0;
-            hide.Width = hide.Height = 17;
-            hide.CornerRadius = new CornerRadius(9);
-            ToolTipService.SetToolTip(hide, "隐藏这条推荐，可在设置中恢复");
-            row.Children.Add(hide);
-            var merge = RecommendationButton("并入已有合集…", async (_, _) => await Merge());
-            merge.Tag = button.Tag;
-            merge.Content = new FontIcon { Glyph = "\uE8B5", FontSize = 13 };
-            merge.MinWidth = 24;
-            merge.Padding = new Thickness(4);
-            ToolTipService.SetToolTip(merge, "并入已有合集…");
-            Grid.SetColumn(merge, 1);
-            row.Children.Add(merge);
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 0, 6, 0), Opacity = 0, IsHitTestVisible = false, Translation = new(18, 0, 0)
+            };
+            void ActionButton(string label, UIElement icon, RoutedEventHandler click)
+            {
+                var action = RecommendationButton(label, click);
+                action.Content = icon;
+                action.Tag = button.Tag;
+                action.MinWidth = action.MinHeight = 0;
+                action.Width = 25;
+                action.Height = 28;
+                action.Padding = new Thickness(0);
+                action.HorizontalContentAlignment = HorizontalAlignment.Center;
+                action.IsTabStop = false;
+                ToolTipService.SetToolTip(action, label);
+                actions.Children.Add(action);
+            }
+            if (albums.Count > 0)
+                ActionButton("并入已有合集…", new FontIcon { Glyph = "\uE8B5", FontSize = 13 }, async (_, _) => await Merge());
+            ActionButton("隐藏这条推荐，可在设置中恢复", new Border
+            {
+                Width = 15, Height = 15, CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 213, 46, 51)),
+                Child = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
+            }, (_, _) => Hide());
+            AutomationProperties.SetAccessibilityView(actions, AccessibilityView.Raw);
+            row.Children.Add(actions);
             void Actions(bool show)
             {
-                hide.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                merge.Visibility = show && albums.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                bool animate = workMotionSettings.AnimationsEnabled;
+                badge.OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(110) } : null;
+                actions.OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) } : null;
+                actions.TranslationTransition = animate ? new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) } : null;
+                badge.Opacity = show ? 0 : 1;
+                actions.IsHitTestVisible = show;
+                actions.Opacity = show ? 1 : 0;
+                actions.Translation = new(show ? 0 : 18, 0, 0);
+                AutomationProperties.SetAccessibilityView(actions, show ? AccessibilityView.Control : AccessibilityView.Raw);
             }
-            Actions(false);
             row.PointerEntered += (_, _) => Actions(true);
             row.PointerExited += (_, _) => Actions(false);
             var menu = new MenuFlyout();

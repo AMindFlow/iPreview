@@ -824,14 +824,14 @@ struct LibraryView: View {
                 LibrarySidebarFlyout.Row(id: "auto-" + group.id, title: group.name, symbol: "sparkles",
                                          suggestion: recommendationRow(group)) { openRecommendation(group) }
             }
-            return [recommended] + suggestions + model.snapshot.albums.map { album in
+            return model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
                                                  symbol: selected ? "checkmark" : "rectangle.stack", selected: selected) {
                     dismissRailFlyout()
                     navigate(.virtual(album.id))
                 }
-            }
+            } + [recommended] + suggestions
         case .themes:
             return LibraryTheme.allCases.map { option in
                 LibrarySidebarFlyout.Row(id: option.rawValue, title: option.title,
@@ -1036,14 +1036,14 @@ struct LibraryView: View {
                     .frame(height: 32)
                     .foregroundStyle(.secondary)
 
-                    PhotoRecommendations(presentation: $recommendationStack, groups: recommendations,
-                                         status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
-                        .disabled(!canChooseFolder)
                     ForEach(model.snapshot.albums) { album in
                         sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
                             navigate(.virtual(album.id))
                         }
                     }
+                    PhotoRecommendations(presentation: $recommendationStack, groups: recommendations,
+                                         status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
+                        .disabled(!canChooseFolder)
                 }
                 .padding(.top, 11)
             }
