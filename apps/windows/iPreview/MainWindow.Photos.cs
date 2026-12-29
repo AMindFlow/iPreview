@@ -58,6 +58,7 @@ internal sealed partial class PhotoBrowser
     private List<PhotoChange> undo = [];
     private string date = "", place = "", tags = "", search = "";
     private PhotoPlace? nearby;
+    private readonly HashSet<string> selectedTags = [];
     private bool peopleMode;
     private long? personId;
     private int offset;
@@ -106,7 +107,7 @@ internal sealed partial class PhotoBrowser
         dialog.Opened += async (_, _) => await Run(async () =>
         {
             await Load(!editingDirectly);
-            if (editingDirectly && all.Count != 0) Editor(all);
+            if (editingDirectly) Editor(all);
         });
     }
 
@@ -167,7 +168,7 @@ internal sealed partial class PhotoBrowser
     {
         using var cancellation = new CancellationTokenSource();
         scan = cancellation;
-        Page(peopleMode ? "人物" : "全部照片", null, new ProgressBar { IsIndeterminate = true });
+        Page(editingDirectly ? "照片信息" : peopleMode ? "人物" : "全部照片", null, new ProgressBar { IsIndeterminate = true });
         dialog.CloseButtonText = "停止扫描";
         status.Text = $"正在核对 {images.Count} 张照片…";
         int failed = 0;
@@ -206,6 +207,7 @@ internal sealed partial class PhotoBrowser
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally { scan = null; dialog.CloseButtonText = "关闭"; }
+        if (editingDirectly) return;
         Browse();
         if (failed > 0) status.Text = $"{failed} 张未完成本机识别，已保留库内修正。";
         if (cancellation.IsCancellationRequested) status.Text = "已停止。再次打开会继续扫描。";
@@ -224,15 +226,68 @@ internal sealed partial class PhotoBrowser
         return image;
     }
 
+    private void ClearGroupFilters()
+    {
+        date = place = "";
+        nearby = null;
+        selectedTags.Clear();
+        offset = 0;
+    }
+
+    private void GroupFilters(Panel toolbar, RecommendationFilter options)
+    {
+        void FilterMenu(string title, string label, IEnumerable<string> choices, Action<string> apply, bool multi = false)
+        {
+            var menu = new MenuFlyout();
+            void Add(string value)
+            {
+                var item = multi && value != ""
+                    ? new ToggleMenuFlyoutItem { IsChecked = selectedTags.Contains(value) }
+                    : new MenuFlyoutItem();
+                item.Text = value == "" ? title : value;
+                item.Click += (_, _) => { apply(value); offset = 0; Browse(); };
+                menu.Items.Add(item);
+            }
+            Add("");
+            foreach (var choice in choices) Add(choice);
+            toolbar.Children.Add(new DropDownButton
+            {
+                Content = label.Length == 0 ? title : label, Flyout = menu, MaxWidth = Math.Min(200, width - 12),
+                IsEnabled = menu.Items.Count > 1 || label.Length > 0
+            });
+        }
+        FilterMenu("全部日期", date, options.Dates.Reverse(), value => date = value);
+        FilterMenu("全部地点", nearby == null ? place : "附近 1 公里", options.Places, value => { place = value; nearby = null; });
+        FilterMenu("全部标签", string.Join(" + ", selectedTags), options.Tags.Union(selectedTags), value =>
+        {
+            if (value == "") selectedTags.Clear();
+            else if (!selectedTags.Remove(value)) selectedTags.Add(value);
+        }, true);
+        toolbar.Children.Add(ButtonFor("清除筛选", () => { ClearGroupFilters(); Browse(); }));
+    }
+
+    private async Task UndoChanges()
+    {
+        if (undo.Count == 0) throw new IOException("本次窗口没有可撤销的修正。");
+        await Task.Run(() => db.SavePhotos(undo));
+        undo.Clear();
+        if (members != null) ClearGroupFilters();
+        await Load(false);
+        if (editingDirectly) Editor(all);
+        status.Text = "已撤销库内修正，原文件未改动。";
+    }
+
     private void Browse()
     {
         var people = peopleMode ? db.People().Where(p => p.ToString().Contains(search, StringComparison.OrdinalIgnoreCase)).ToList() : [];
         var person = people.FirstOrDefault(p => p.Id == personId) ?? people.FirstOrDefault();
         personId = person?.Id;
         var faces = person?.Faces.ToDictionary(f => f.MediaId);
-        var results = all.Where(p => peopleMode ? faces?.ContainsKey(p.Media.Id) == true :
-            (members == null || members.Contains(p.Media.Id) != adding) &&
-            p.Fields.Matches(date, place, Labels(tags), nearby)).OrderByDescending(p => p.Fields.Taken).ThenBy(p => p.Media.Id).ToList();
+        var options = members == null ? null : new RecommendationFilter(all, members, adding, date, place, selectedTags, nearby);
+        var labels = Labels(tags);
+        var filtered = options?.Results ?? all.Where(p => peopleMode ? faces?.ContainsKey(p.Media.Id) == true :
+            p.Fields.Matches(date, place, labels, nearby));
+        var results = filtered.OrderByDescending(p => p.Fields.Taken).ThenBy(p => p.Media.Id).ToList();
         offset = offset >= results.Count ? 0 : Math.Max(offset, 0);
         var list = new ListView { SelectionMode = ListViewSelectionMode.Multiple, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(list, "分类结果");
@@ -240,7 +295,7 @@ internal sealed partial class PhotoBrowser
         bool everything = false;
         List<Photo> Selection() => everything ? results :
             list.SelectedItems.Cast<ListViewItem>().Select(item => (Photo)item.Tag).ToList();
-        void Counts() => count.Text = $"{results.Count} / {all.Count} 张　已选 {Selection().Count} 张　" +
+        void Counts() => count.Text = $"{results.Count} / {options?.Total ?? all.Count} 张　已选 {Selection().Count} 张　" +
             (results.Count == 0 ? "" : $"第 {offset / PageSize + 1} / {(results.Count + PageSize - 1) / PageSize} 页");
         list.SelectionChanged += (_, _) => { everything = false; Counts(); };
         list.PreviewKeyDown += async (_, e) =>
@@ -268,7 +323,12 @@ internal sealed partial class PhotoBrowser
             text.MaxLines = 4;
             text.Width = Math.Clamp(width - 330, 160, 440);
             var image = Thumbnail(photo, 68);
-            var line = Row(image, text, ButtonFor("预览", () => Preview(results, index)));
+            var line = Row(image, text);
+            image.DoubleTapped += (_, e) =>
+            {
+                e.Handled = true;
+                if (!working) Preview(results, index);
+            };
             line.MaxWidth = width - 80;
             if (!peopleMode && photo.Fields.Location.Latitude != null)
                 line.Children.Add(ButtonFor("附近 1 公里", () => { nearby = photo.Fields.Location; place = ""; offset = 0; Browse(); }));
@@ -303,7 +363,13 @@ internal sealed partial class PhotoBrowser
             if (target != null)
             {
                 list.SelectedItem = target;
-                list.Loaded += (_, _) => { list.ScrollIntoView(target); target.Focus(FocusState.Programmatic); };
+                list.Loaded += (_, _) => list.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!list.IsLoaded) return;
+                    list.ScrollIntoView(target);
+                    list.UpdateLayout();
+                    target.Focus(FocusState.Keyboard);
+                });
             }
             currentPhoto = null;
         }
@@ -314,6 +380,7 @@ internal sealed partial class PhotoBrowser
         });
         var toolbar = group == null && !editingDirectly ? Row(mode) : Row();
         if (peopleMode) PeopleTools(toolbar, people, person, Selection);
+        else if (options != null) GroupFilters(toolbar, options);
         else
         {
             var d = Input("拍摄日期", date, 150); d.PlaceholderText = "年 / 年-月 / 未知日期";
@@ -328,14 +395,7 @@ internal sealed partial class PhotoBrowser
         }
         var actions = Row(ButtonFor("全选结果", () => { list.SelectAll(); everything = true; Counts(); }),
             ButtonFor("修正所选", () => Editor(Selection())),
-            ButtonFor("撤销上批修正", async () =>
-            {
-                if (undo.Count == 0) throw new IOException("本次窗口没有可撤销的修正。");
-                await Task.Run(() => db.SavePhotos(undo));
-                undo.Clear();
-                await Load(false);
-                status.Text = "已撤销库内修正，原文件未改动。";
-            }));
+            ButtonFor("撤销上批修正", UndoChanges));
         if (!adding && !editingDirectly)
         {
             actions.Children.Add(ButtonFor("从当前结果创建合集", () => Album(results)));
@@ -348,9 +408,7 @@ internal sealed partial class PhotoBrowser
             void ChangeMode(bool add)
             {
                 adding = add;
-                date = place = tags = "";
-                nearby = null;
-                offset = 0;
+                ClearGroupFilters();
                 Browse();
             }
             var name = Input("合集名称", draftName, 225);
@@ -364,6 +422,7 @@ internal sealed partial class PhotoBrowser
                 : Row(name, ButtonFor("添加照片…", () => ChangeMode(true)), ButtonFor("移出推荐", () =>
                 {
                     members!.ExceptWith(Selection().Select(p => p.Media.Id));
+                    ClearGroupFilters();
                     Browse();
                 }), ButtonFor("重置", () =>
                 {
@@ -377,7 +436,7 @@ internal sealed partial class PhotoBrowser
         }
         else Page(peopleMode ? "人物" : editingDirectly ? "照片信息" : "全部照片", null, toolbar, actions, count, list);
         if (!peopleMode)
-            status.Text = string.Join("  ·  ", new[] { date, place, tags, nearby == null ? "" : "附近 1 公里 · " + nearby }.Where(s => s != ""));
+            status.Text = string.Join("  ·  ", new[] { date, place, options == null ? tags : string.Join(" + ", selectedTags), nearby == null ? "" : "附近 1 公里 · " + nearby }.Where(s => s != ""));
         if (peopleMode && people.Count == 0) status.Text = "未找到匹配的人物。";
         if (peopleMode && !Windows.Media.FaceAnalysis.FaceDetector.IsSupported)
             status.Text = "此设备不支持系统人脸检测，仅可查看已有分组。";
@@ -433,10 +492,10 @@ internal sealed partial class PhotoBrowser
             if (metadataKey(e))
             {
                 e.Handled = true;
-                if (!e.KeyStatus.WasKeyDown && !working) Editor([photo]);
+                if (!e.KeyStatus.WasKeyDown && !working) Editor([photo], () => Preview(photos, index));
                 return;
             }
-            if (e.Key == VirtualKey.Space)
+            if (e.Key is VirtualKey.Space or VirtualKey.Escape)
             {
                 e.Handled = true;
                 if (!e.KeyStatus.WasKeyDown) Browse();
@@ -445,8 +504,11 @@ internal sealed partial class PhotoBrowser
             if (e.Key is VirtualKey.Left or VirtualKey.Right)
             { e.Handled = true; Step(e.Key == VirtualKey.Left ? -1 : 1); }
         };
+        buttons.Loaded += (_, _) => buttons.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (buttons.IsLoaded) ((Button)buttons.Children[0]).Focus(FocusState.Programmatic);
+        });
         Page($"预览　{index + 1} / {photos.Count}", Browse, buttons, image, info);
-        ((Button)buttons.Children[0]).Focus(FocusState.Programmatic);
     }
 }
 

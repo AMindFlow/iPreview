@@ -56,18 +56,18 @@ struct PhotoRecommendations: View {
             .help("悬停展开，点击固定或收起。只推荐尚未加入合集的照片。")
             RecommendationReveal(fraction: presentation.isExpanded ? 1 : 0) {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(groups) { group in
-                        row(group).focused($focusedRow, equals: group.id)
-                    }
-                    if !status.isEmpty {
-                        Text(status).font(.caption).foregroundStyle(.secondary).padding(.leading, 14)
-                    }
                     Button(action: showAll) {
                         Label("全部照片", systemImage: "photo.on.rectangle")
                             .foregroundStyle(.secondary).padding(.leading, 14)
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                             .contentShape(Rectangle())
                     }.buttonStyle(LibraryIconButtonStyle()).focused($allFocused)
+                    ForEach(groups) { group in
+                        row(group).focused($focusedRow, equals: group.id)
+                    }
+                    if !status.isEmpty {
+                        Text(status).font(.caption).foregroundStyle(.secondary).padding(.leading, 14)
+                    }
                 }
                 .opacity(presentation.isExpanded ? 1 : 0)
             }
@@ -78,17 +78,28 @@ struct PhotoRecommendations: View {
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: presentation.isExpanded)
         .contentShape(Rectangle())
-        .onHover { hovering in
-            inside = hovering
-            if hovering && enabled && presentation == .closed { presentation = .hovered }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                if !inside { inside = true }
+                if enabled && presentation == .closed { presentation = .hovered }
+            case .ended:
+                inside = false
+                if presentation == .dismissed { presentation = .closed }
+            }
+        }
+        .onChange(of: presentation) { _, state in
+            // A keyboard dismissal outside the list has no subsequent pointer exit.
+            if state == .dismissed && !inside { presentation = .closed }
         }
         .onChange(of: enabled) { _, enabled in
-            if !enabled { inside = false; presentation = .closed }
+            if !enabled { presentation = .closed }
+            else if inside { presentation = .hovered }
         }
         .task(id: keepOpen) {
-            if !keepOpen {
+            if !keepOpen && presentation == .hovered {
                 try? await Task.sleep(for: .milliseconds(180))
-                if !Task.isCancelled { presentation = .closed }
+                if !Task.isCancelled && presentation == .hovered { presentation = .closed }
             }
         }
     }
@@ -164,7 +175,7 @@ struct RecommendationRow: View {
             HStack(spacing: 2) {
                 if canMerge {
                     Button(action: merge) {
-                        Image(systemName: "rectangle.stack.badge.plus")
+                        Image(systemName: "arrow.triangle.merge")
                             .frame(width: 25, height: 28).contentShape(Rectangle())
                     }
                     .accessibilityLabel("并入已有合集").help("并入已有合集…")

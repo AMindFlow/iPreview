@@ -69,6 +69,8 @@ public sealed partial class MainWindow
 
     private void CollapseRecommendations()
     {
+        hoverRevision++;
+        insideRecommendations = false;
         recommendationsPinned = false;
         SetRecommendationVisibility(false);
     }
@@ -188,6 +190,13 @@ public sealed partial class MainWindow
             flyout?.Hide();
             CollapseRecommendations();
         }
+        var all = RecommendationButton(flyout == null ? "全部照片" : "推荐合集 · 全部照片", async (_, _) =>
+        {
+            Close();
+            await ShowPhotos(null);
+        });
+        all.Tag = (rows, "all");
+        rows.Children.Add(all);
         foreach (var group in suggestions)
         {
             var line = new Grid { ColumnSpacing = 5 };
@@ -242,9 +251,11 @@ public sealed partial class MainWindow
                     if (index < 0) return;
                     if (button.FocusState == FocusState.Keyboard)
                     {
-                        var next = rows.Children[index + 1];
-                        if (next is Grid grid) next = grid.Children[0];
-                        (next as Button)?.Focus(FocusState.Keyboard);
+                        // The trailing status text is not a focus target.
+                        var next = index + 1 < rows.Children.Count ? rows.Children[index + 1] as Grid : null;
+                        next ??= rows.Children[index - 1] as Grid;
+                        var target = next == null ? all : (Button)next.Children[0];
+                        target.Focus(FocusState.Keyboard);
                     }
                     rows.Children.RemoveAt(index);
                 }
@@ -275,7 +286,11 @@ public sealed partial class MainWindow
                 actions.Children.Add(action);
             }
             if (albums.Count > 0)
-                ActionButton("并入已有合集…", new FontIcon { Glyph = "\uE8B5", FontSize = 13 }, async (_, _) => await Merge());
+                ActionButton("并入已有合集…", new ContentControl
+                {
+                    Width = 16, Height = 16, IsTabStop = false,
+                    Template = (ControlTemplate)Root.Resources["MergeAlbumIcon"]
+                }, async (_, _) => await Merge());
             ActionButton("隐藏这条推荐，可在设置中恢复", new Border
             {
                 Width = 15, Height = 15, CornerRadius = new CornerRadius(8),
@@ -320,6 +335,8 @@ public sealed partial class MainWindow
                 if (button.IsEnabled && e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) Actions(true);
             };
             row.PointerExited += (_, _) => Actions(false);
+            row.PointerCanceled += (_, _) => Actions(false);
+            row.PointerCaptureLost += (_, e) => { if (OutsideRow(row, e)) Actions(false); };
             row.Unloaded += (_, _) => Actions(false);
             button.IsEnabledChanged += (_, _) => { if (!button.IsEnabled) Actions(false); };
             var menu = new MenuFlyout();
@@ -338,13 +355,6 @@ public sealed partial class MainWindow
         if (recommendationStatus.Length > 0)
             rows.Children.Add(new TextBlock { Text = recommendationStatus, Margin = new Thickness(15, 3, 5, 3),
                 FontSize = 12, Opacity = .7, TextWrapping = TextWrapping.Wrap });
-        var all = RecommendationButton(flyout == null ? "全部照片" : "推荐合集 · 全部照片", async (_, _) =>
-        {
-            Close();
-            await ShowPhotos(null);
-        });
-        all.Tag = (rows, "all");
-        rows.Children.Add(all);
         if (focusedKey != null) (nextFocus ?? all).Focus(FocusState.Keyboard);
     }
 

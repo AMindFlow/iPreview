@@ -14,6 +14,8 @@ struct LibraryView: View {
     @ViewState private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @ViewState private var sidebarWidth: CGFloat = 200
     @ViewState private var sidebarRevealed = false
+    @ViewState private var sourcesExpanded = true
+    @ViewState private var albumsExpanded = true
     @ViewState private var railFlyout: LibrarySidebarFlyoutKind?
     @ViewState private var railFlyoutFocused = false
     @ViewState private var railFlyoutLocked = false
@@ -962,89 +964,73 @@ struct LibraryView: View {
                     globalSearchButton
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label("源", systemImage: "folder")
-                        Spacer()
-                        Button(action: chooseFolder) { Image(systemName: "plus") }
-                            .buttonStyle(LibraryIconButtonStyle())
-                            .disabled(!canChooseFolder)
-                            .accessibilityLabel("添加媒体源")
-                            .help("添加媒体源（\(ShortcutAction.importFolder.label)）")
-                    }
-                    .padding(.horizontal, 11)
-                    .frame(height: 32)
-                    .foregroundStyle(.secondary)
-
-                    ForEach(orderedSources) { source in
-                        let root = SourceAlbumKey(sourceID: source.id, relativePath: "")
-                        let child = nestedAlbum.flatMap { $0.sourceID == source.id ? $0 : nil }
-                        let pinned = favoriteChildren[source.id, default: []].sorted {
-                            compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
-                        }
-                        let rows = pinned + (child.map { favorites.contains($0) ? [] : [$0] } ?? [])
-                        SourceSwipeRow(isRevealed: revealedSource == source.id, enabled: canChooseFolder && showsFullSidebar,
-                                       setRevealed: { open in
-                                           if open { revealedSource = source.id }
-                                           else if revealedSource == source.id { revealedSource = nil }
-                                       },
-                                       rescan: { rescanSource(source) }, reconnect: { chooseReconnectFolder(for: source) },
-                                       cleanup: source.isAvailable ? { prepareSourceCleanup(source) } : nil,
-                                       delete: { confirmSourceDeletion(source) }) {
-                            sidebarRow(source.name, icon: source.layout.sidebarSymbol,
-                                       active: page.sourceID == source.id && child == nil,
-                                       status: source.isAvailable ? source.layout.title : "\(source.layout.title)，离线",
-                                       offline: !source.isAvailable,
-                                       album: model.sourceAlbumKeys.contains(root) ? root : nil) {
-                                revealedSource = nil
-                                navigate(.source(source.id))
+                    SidebarSectionHeader(title: "源", symbol: "folder", expanded: $sourcesExpanded,
+                                         addTitle: "添加媒体源", addHelp: "添加媒体源（\(ShortcutAction.importFolder.label)）",
+                                         canAdd: canChooseFolder, add: chooseFolder)
+                    if sourcesExpanded {
+                        ForEach(orderedSources) { source in
+                            let root = SourceAlbumKey(sourceID: source.id, relativePath: "")
+                            let child = nestedAlbum.flatMap { $0.sourceID == source.id ? $0 : nil }
+                            let pinned = favoriteChildren[source.id, default: []].sorted {
+                                compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
                             }
-                            .help(source.path)
-                        }
-                        ForEach(rows, id: \.self) { album in
-                            let active = album == child
-                            let title = model.sourceAlbumIndex.displayNames[album]
-                                ?? String(album.relativePath.split(separator: "/").last!)
-                            sidebarRow(title, icon: workAlbums.contains(album) ? "film" : "photo.on.rectangle",
-                                       active: active, album: album) {
-                                if !active {
+                            let rows = pinned + (child.map { favorites.contains($0) ? [] : [$0] } ?? [])
+                            SourceSwipeRow(isRevealed: revealedSource == source.id, enabled: canChooseFolder && showsFullSidebar,
+                                           setRevealed: { open in
+                                               if open { revealedSource = source.id }
+                                               else if revealedSource == source.id { revealedSource = nil }
+                                           },
+                                           rescan: { rescanSource(source) }, reconnect: { chooseReconnectFolder(for: source) },
+                                           cleanup: source.isAvailable ? { prepareSourceCleanup(source) } : nil,
+                                           delete: { confirmSourceDeletion(source) }) {
+                                sidebarRow(source.name, icon: source.layout.sidebarSymbol,
+                                           active: page.sourceID == source.id && child == nil,
+                                           status: source.isAvailable ? source.layout.title : "\(source.layout.title)，离线",
+                                           offline: !source.isAvailable,
+                                           album: model.sourceAlbumKeys.contains(root) ? root : nil) {
                                     revealedSource = nil
-                                    navigate(.folder(source.id, album.relativePath))
+                                    navigate(.source(source.id))
                                 }
+                                .help(source.path)
                             }
-                            .padding(.leading, 16)
-                            .accessibilityIdentifier(active ? "current-source-album" : "source-album-\(album.sourceID)-\(album.relativePath)")
+                            ForEach(rows, id: \.self) { album in
+                                let active = album == child
+                                let title = model.sourceAlbumIndex.displayNames[album]
+                                    ?? String(album.relativePath.split(separator: "/").last!)
+                                sidebarRow(title, icon: workAlbums.contains(album) ? "film" : "photo.on.rectangle",
+                                           active: active, album: album) {
+                                    if !active {
+                                        revealedSource = nil
+                                        navigate(.folder(source.id, album.relativePath))
+                                    }
+                                }
+                                .padding(.leading, 16)
+                                .accessibilityIdentifier(active ? "current-source-album" : "source-album-\(album.sourceID)-\(album.relativePath)")
+                            }
                         }
                     }
                 }
+                .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: favorites)
+                .onChange(of: sourcesExpanded) { if !sourcesExpanded { revealedSource = nil } }
                 .padding(.top, 11)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label("合集", systemImage: "square.stack")
-                        Spacer()
-                        Button {
-                            creatingAlbum = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .buttonStyle(LibraryIconButtonStyle())
-                        .disabled(model.isWorking)
-                        .accessibilityLabel("新建合集")
-                        .help("新建合集")
+                    SidebarSectionHeader(title: "合集", symbol: "square.stack", expanded: $albumsExpanded,
+                                         addTitle: "新建合集", addHelp: "新建合集", canAdd: !model.isWorking) {
+                        creatingAlbum = true
                     }
-                    .padding(.horizontal, 11)
-                    .frame(height: 32)
-                    .foregroundStyle(.secondary)
-
-                    ForEach(model.snapshot.albums) { album in
-                        sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
-                            navigate(.virtual(album.id))
+                    if albumsExpanded {
+                        ForEach(model.snapshot.albums) { album in
+                            sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
+                                navigate(.virtual(album.id))
+                            }
                         }
+                        PhotoRecommendations(presentation: $recommendationStack, groups: recommendations,
+                                             status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
+                            .disabled(!canChooseFolder)
                     }
-                    PhotoRecommendations(presentation: $recommendationStack, groups: recommendations,
-                                         status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
-                        .disabled(!canChooseFolder)
                 }
+                .onChange(of: albumsExpanded) { if !albumsExpanded { recommendationStack = .closed } }
                 .padding(.top, 11)
             }
             .font(.callout)
@@ -1146,7 +1132,7 @@ struct LibraryView: View {
         return HStack(spacing: 3) {
             if let action {
                 Button(action: action) { label }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LibraryIconButtonStyle())
                     .accessibilityValue(status)
                     .accessibilityAddTraits(active ? .isSelected : [])
             } else {

@@ -6,6 +6,10 @@
           PointerReleased="AlbumAdjustmentPointerReleased" PointerCaptureLost="AlbumAdjustmentPointerInterrupted"
           PointerCanceled="AlbumAdjustmentPointerInterrupted" PointerWheelChanged="AlbumAdjustmentPointerWheelChanged">
         <Grid.Resources>
+            <ControlTemplate x:Key="MergeAlbumIcon" TargetType="ContentControl">
+                <Path Data="M2,15 L2,12 L8,8 L14,12 L14,15 M8,8 L8,1 M4,5 L8,1 L12,5"
+                      Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+            </ControlTemplate>
             <Style x:Key="LibrarySubtleButton" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
                 <Setter Property="MinHeight" Value="32" />
                 <Setter Property="CornerRadius" Value="8" />
@@ -103,7 +107,9 @@
                     </StackPanel>
                 </DataTemplate>
                 <DataTemplate x:Key="NavigationEntryTemplate">
-                    <Grid ColumnSpacing="9" Margin="{Binding SidebarIndent}" ToolTipService.ToolTip="{Binding Help}">
+                    <Grid ColumnSpacing="9" Margin="{Binding SidebarIndent}" ToolTipService.ToolTip="{Binding Help}"
+                          CornerRadius="6" Background="Transparent" PointerEntered="HighlightSidebarRow" PointerExited="ClearSidebarRow"
+                          PointerCanceled="ClearSidebarRow" PointerCaptureLost="SidebarRowCaptureLost" Unloaded="ClearSidebarRow">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="17" />
                             <ColumnDefinition Width="*" />
@@ -181,12 +187,17 @@
                                 </Button.Flyout>
                             </Button>
                         </Grid>
-                        <Grid Margin="10,11,0,0" Height="32">
-                            <StackPanel Orientation="Horizontal" Spacing="9">
-                                <FontIcon Glyph="&#xE8B7;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="源" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                            </StackPanel>
-                            <Button x:Name="AddSourceButton" Click="ChooseSource" HorizontalAlignment="Right"
+                        <Grid x:Name="SourcesHeader" Background="Transparent" Margin="0,11,0,0" Height="32">
+                            <Button x:Name="ToggleSourcesButton" Style="{StaticResource LibrarySubtleButton}"
+                                    HorizontalAlignment="Left" Padding="10,0,6,0" AutomationProperties.Name="收起源">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon Glyph="&#xE8B7;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="源" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon x:Name="SourcesChevron" Glyph="&#xE76C;" FontSize="10" Width="14" Height="14"
+                                              Rotation="90" Opacity="0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="AddSourceButton" Click="ChooseSource" HorizontalAlignment="Right" Opacity="0" IsHitTestVisible="False"
                                     Style="{StaticResource LibraryIconButton}" AutomationProperties.Name="添加媒体源"
                                     ToolTipService.ToolTip="添加媒体源">
                                 <FontIcon Glyph="&#xE710;" FontSize="13" />
@@ -231,16 +242,17 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
-                        <Grid Margin="10,11,0,0" Height="32">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="9">
-                                <FontIcon Glyph="&#xE7B8;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="合集" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                            </StackPanel>
-                            <Button x:Name="CreateAlbumButton" Grid.Column="1" Click="CreateAlbum"
+                        <Grid x:Name="AlbumsHeader" Background="Transparent" Margin="0,11,0,0" Height="32">
+                            <Button x:Name="ToggleAlbumsButton" Style="{StaticResource LibrarySubtleButton}"
+                                    HorizontalAlignment="Left" Padding="10,0,6,0" AutomationProperties.Name="收起合集">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon Glyph="&#xE7B8;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="合集" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon x:Name="AlbumsChevron" Glyph="&#xE76C;" FontSize="10" Width="14" Height="14"
+                                              Rotation="90" Opacity="0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CreateAlbumButton" Click="CreateAlbum" HorizontalAlignment="Right" Opacity="0" IsHitTestVisible="False"
                                     Style="{StaticResource LibraryIconButton}" AutomationProperties.Name="新建合集"
                                     ToolTipService.ToolTip="新建合集">
                                 <FontIcon Glyph="&#xE710;" FontSize="13" />
@@ -251,7 +263,7 @@
                                   ItemTemplate="{StaticResource NavigationEntryTemplate}" ItemContainerStyle="{StaticResource SidebarEntryStyle}"
                                   ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
                                   AutomationProperties.Name="合集" />
-                        <StackPanel Background="Transparent" PointerEntered="PeekRecommendations" PointerExited="LeaveRecommendations">
+                        <StackPanel x:Name="RecommendationsSection" Background="Transparent" PointerEntered="PeekRecommendations" PointerExited="LeaveRecommendations">
                             <Button x:Name="RecommendationStack" AutomationProperties.Name="推荐合集" ToolTipService.ToolTip="悬停展开，点击固定或收起"
                                     Style="{StaticResource LibrarySubtleButton}" Padding="10,6" HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Stretch" Click="OpenRecommendations">

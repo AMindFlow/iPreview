@@ -104,6 +104,23 @@ extension CatalogChecks {
         try verify(plan[1].after.fields.taken == "2024-03-01 00:25:00 +11:00")
         try verify(plan[2].after.fields.taken.isEmpty && plan[0].after.fields.location == center)
         try verify(plan[1].after.fields.location.name == "海港" && plan[1].after.fields.location.latitude == nil)
+        let draft: Set<Int64> = [photos[0].id, photos[1].id]
+        let scoped = PhotoFilter().results(in: photos, members: draft, adding: false)
+        try verify(scoped.total == 2 && scoped.days == ["2024-02-29"] && scoped.hasUnknownPlace)
+        let outside = PhotoFilter().results(in: photos, members: draft, adding: true)
+        try verify(outside.total == photos.count - 2 && outside.days.contains(""))
+        var extra = PhotoEdit()
+        extra.tags = .add(["室内"])
+        let tagged = try extra.preview([plan[1].after])[0].after
+        let samples = [plan[0].after, tagged, plan[2].after]
+        var facets = PhotoFilter()
+        facets.place = .near(center)
+        let near = facets.results(in: samples, members: draft, adding: false)
+        try verify(near.photos == [samples[0]] && !near.tags.contains("室内") && near.names == ["海港"])
+        facets.place = .all
+        facets.tags = ["海边", "室内"]
+        let both = facets.results(in: samples, members: draft, adding: false)
+        try verify(both.photos == [tagged] && both.days == ["2024-03-01"] && !both.hasUnknownPlace)
         let before = try await catalog.indexPhotos(snapshot.media)
         try verify(before == photos)
         try await catalog.savePhotoChanges(plan)

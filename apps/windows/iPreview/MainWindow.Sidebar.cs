@@ -39,8 +39,78 @@ public sealed partial class MainWindow
     private bool SidebarEdgeAvailable => sidebarWindowActive && sidebarCollapsed && !compactSidebarRail &&
         !LibraryOverlayVisible && !busy && catalog is not null;
 
+    private static bool OutsideRow(FrameworkElement row, PointerRoutedEventArgs args)
+    {
+        var point = args.GetCurrentPoint(row).Position;
+        return point.X < 0 || point.X >= row.ActualWidth || point.Y < 0 || point.Y >= row.ActualHeight;
+    }
+
+    private void SetupSidebarHeader(Grid header, string name, Button toggle, FontIcon arrow, Button add, ListView list)
+    {
+        arrow.CenterPoint = new(7, 7, 0);
+        bool inside = false;
+        void Reveal()
+        {
+            bool visible = inside || toggle.FocusState is FocusState.Keyboard or FocusState.Programmatic
+                || add.FocusState is FocusState.Keyboard or FocusState.Programmatic;
+            foreach (UIElement control in new UIElement[] { arrow, add })
+            {
+                control.OpacityTransition = workMotionSettings.AnimationsEnabled
+                    ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) } : null;
+                control.Opacity = visible ? 1 : 0;
+            }
+            add.IsHitTestVisible = visible;
+        }
+        header.PointerEntered += (_, _) => { inside = true; Reveal(); };
+        void Leave() { inside = false; Reveal(); }
+        header.PointerExited += (_, _) => Leave();
+        header.PointerCanceled += (_, _) => Leave();
+        header.PointerCaptureLost += (_, e) => { if (OutsideRow(header, e)) Leave(); };
+        header.Unloaded += (_, _) => Leave();
+        header.GotFocus += (_, _) => Reveal();
+        header.LostFocus += (_, _) => Reveal();
+        toggle.Click += (_, _) =>
+        {
+            bool expand = list.Visibility == Visibility.Collapsed;
+            arrow.RotationTransition = workMotionSettings.AnimationsEnabled
+                ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) } : null;
+            arrow.Rotation = expand ? 90 : 0;
+            AutomationProperties.SetName(toggle, (expand ? "收起" : "展开") + name);
+            list.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            if (list == AlbumNavigation)
+            {
+                if (!expand) CollapseRecommendations();
+                RecommendationsSection.Visibility = list.Visibility;
+            }
+            else RevealSourceActions(null);
+        };
+    }
+
+    private void HighlightSidebarRow(object sender, PointerRoutedEventArgs args)
+    {
+        var row = (Grid)sender;
+        row.BackgroundTransition = workMotionSettings.AnimationsEnabled
+            ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(110) } : null;
+        row.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 100, 145, 200));
+    }
+
+    private void ClearSidebarRow(object sender, RoutedEventArgs args) =>
+        ((Grid)sender).Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
+    private void SidebarRowCaptureLost(object sender, PointerRoutedEventArgs args)
+    {
+        if (OutsideRow((Grid)sender, args)) ClearSidebarRow(sender, args);
+    }
+
     private void InitializeSidebar()
     {
+        SetupSidebarHeader(SourcesHeader, "源", ToggleSourcesButton, SourcesChevron, AddSourceButton, SourceNavigation);
+        SetupSidebarHeader(AlbumsHeader, "合集", ToggleAlbumsButton, AlbumsChevron, CreateAlbumButton, AlbumNavigation);
+        RecommendationsSection.PointerCanceled += LeaveRecommendations;
+        RecommendationsSection.PointerCaptureLost += (_, e) =>
+        {
+            if (OutsideRow(RecommendationsSection, e)) LeaveRecommendations(RecommendationsSection, e);
+        };
         LibraryView.PointerEntered += TrackSidebarPointer;
         LibraryView.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(TrackSidebarPointer), true);
         LibraryView.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CancelSidebarRevealOnPress), true);

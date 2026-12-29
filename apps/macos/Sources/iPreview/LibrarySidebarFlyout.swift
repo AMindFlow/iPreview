@@ -140,3 +140,54 @@ struct LibrarySidebarFlyout: View {
         .id(row.id)
     }
 }
+
+struct SidebarSectionHeader: View {
+    let title: String
+    let symbol: String
+    @Binding var expanded: Bool
+    let addTitle: String
+    let addHelp: String
+    let canAdd: Bool
+    let add: () -> Void
+    @ViewState private var hovered = false
+    private enum Action { case toggle, add }
+    @FocusState private var focused: Action?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        let visible = hovered || focused != nil || voiceOver
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Label(title, systemImage: symbol)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .opacity(visible ? 1 : 0)
+                }
+                .frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .focused($focused, equals: .toggle)
+            .accessibilityLabel((expanded ? "收起" : "展开") + title)
+            Spacer(minLength: 0)
+            Button(action: add) {
+                Image(systemName: "plus").frame(width: 26, height: 26)
+            }
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .focused($focused, equals: .add)
+            .disabled(!canAdd)
+            .accessibilityLabel(addTitle)
+            .help(addHelp)
+        }
+        .buttonStyle(LibraryIconButtonStyle())
+        .padding(.leading, 11).padding(.trailing, 4)
+        .frame(height: 32)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: visible)
+    }
+}

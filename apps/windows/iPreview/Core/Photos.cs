@@ -49,6 +49,49 @@ internal sealed record PhotoFields(string Taken, PhotoPlace Location, string[] T
         tags.All(Tags.Contains) && (near == null || near.Nearby(Location));
 }
 
+internal sealed class RecommendationFilter
+{
+    public int Total { get; private set; }
+    public List<Photo> Results { get; } = [];
+    public SortedSet<string> Dates { get; } = [];
+    public SortedSet<string> Places { get; } = [];
+    public SortedSet<string> Tags { get; } = [];
+
+    public RecommendationFilter(IEnumerable<Photo> photos, HashSet<long> members, bool adding,
+        string date, string place, HashSet<string> tags, PhotoPlace? nearby)
+    {
+        foreach (var photo in photos)
+        {
+            if (members.Contains(photo.Media.Id) == adding) continue;
+            Total++;
+            var fields = photo.Fields;
+            if (!tags.IsSubsetOf(fields.Tags)) continue;
+            var location = fields.Location;
+            bool matchesDate = fields.Matches(date, "", [], null);
+            bool matchesPlace = nearby != null ? nearby.Nearby(location) :
+                place == "未知地点" ? location.Empty : place == "" || place == location.Name;
+            if (matchesPlace)
+            {
+                if (fields.Taken.Length == 0) Dates.Add("未知日期");
+                else
+                {
+                    Dates.Add(fields.Taken[..4]);
+                    Dates.Add(fields.Taken[..7]);
+                    Dates.Add(fields.Taken[..10]);
+                }
+            }
+            if (matchesDate)
+            {
+                if (location.Empty) Places.Add("未知地点");
+                else if (location.Name != "") Places.Add(location.Name);
+            }
+            if (!matchesPlace || !matchesDate) continue;
+            Results.Add(photo);
+            Tags.UnionWith(fields.Tags);
+        }
+    }
+}
+
 internal sealed record PhotoCorrection
 {
     internal static readonly JsonSerializerOptions Json = new()

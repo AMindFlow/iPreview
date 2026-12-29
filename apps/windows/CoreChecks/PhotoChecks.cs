@@ -53,6 +53,12 @@ internal static class PhotoChecks
             "album members and singletons stay out of recommendations");
         Require(photos[0].Fields.Matches("2024-02", "", [], new("", -33.861, 151.21)) &&
             photos[1].Fields.Matches("", "未知地点", [], null) && photos[2].Fields.Taken == "", "original time, nearby and missing fields");
+        HashSet<long> draft = [photos[0].Media.Id, photos[1].Media.Id];
+        var scoped = new RecommendationFilter(photos, draft, false, "", "", [], null);
+        Require(scoped.Total == 2 && scoped.Dates.Contains("2024-02") && !scoped.Dates.Contains("未知日期")
+            && scoped.Places.Contains("未知地点"), "draft excludes out-of-scope filters");
+        var outside = new RecommendationFilter(photos, draft, true, "", "", [], null);
+        Require(outside.Total == photos.Count - 2 && outside.Dates.Contains("未知日期"), "adding scopes to nonmembers");
         var boundaryFile = Path.Combine(AppContext.BaseDirectory, "test-districts.geojson");
         var boundaryData = new PhotoDistricts(File.ReadAllBytes(boundaryFile));
         Require(boundaryData.NameAt(new("", -33.86, 151.21)) == "海湾区" &&
@@ -68,6 +74,15 @@ internal static class PhotoChecks
         {
             Cache = item.Cache! with { Original = districtFields with { Location = i == 0 ? photos[0].Original.Location : districtFields.Location } }
         }).ToList();
+        var filterSamples = new[] { tagged[0], tagged[1] with
+        {
+            Cache = tagged[1].Cache! with { Original = districtFields with { Location = new("海港"), Tags = ["海边", "室内"] } }
+        }};
+        var near = new RecommendationFilter(filterSamples, draft, false, "", "", [], photos[0].Original.Location);
+        Require(near.Results.SequenceEqual([filterSamples[0]]) && !near.Tags.Contains("室内") && near.Places.Contains("海港"),
+            "nearby restricts tags but can be replaced by another place");
+        var both = new RecommendationFilter(filterSamples, draft, false, "", "", ["海边", "室内"], null);
+        Require(both.Results.SequenceEqual([filterSamples[1]]) && both.Places.SetEquals(["海港"]), "tags narrow options by intersection");
         var recommendations = PhotoRecommendation.Groups(tagged, [], [], [], boundaryData);
         Require(recommendations.Single(g => g.Dimension == "地点").Name == "海湾区" &&
             recommendations.Single(g => g.Dimension == "标签").Name == "海边", "district groups and generic people labels");

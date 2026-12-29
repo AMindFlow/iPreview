@@ -129,14 +129,51 @@ public struct PhotoFilter: Equatable, Sendable {
 
     public func matches(_ photo: ClassifiedPhoto) -> Bool {
         let fields = photo.fields
-        guard (datePrefix.isEmpty || (datePrefix == "未知日期" ? fields.day.isEmpty : fields.day.hasPrefix(datePrefix))),
-              tags.isSubset(of: fields.tags) else { return false }
+        return matchesDate(fields) && matchesPlace(fields) && tags.isSubset(of: fields.tags)
+    }
+
+    private func matchesDate(_ fields: PhotoFields) -> Bool {
+        datePrefix.isEmpty || (datePrefix == "未知日期" ? fields.day.isEmpty : fields.day.hasPrefix(datePrefix))
+    }
+
+    private func matchesPlace(_ fields: PhotoFields) -> Bool {
         switch place {
-        case .all: return true
-        case .unknown: return fields.location.isEmpty
-        case .named(let name): return fields.location.name == name
-        case .near(let center): return fields.location.isNear(center)
+        case .all: true
+        case .unknown: fields.location.isEmpty
+        case .named(let name): fields.location.name == name
+        case .near(let center): fields.location.isNear(center)
         }
+    }
+
+    public struct Results {
+        public fileprivate(set) var total = 0
+        public fileprivate(set) var photos: [ClassifiedPhoto] = []
+        public fileprivate(set) var days: Set<String> = []
+        public fileprivate(set) var names: Set<String> = []
+        public fileprivate(set) var tags: Set<String> = []
+        public fileprivate(set) var hasUnknownPlace = false
+    }
+
+    // A date or place replaces the previous choice. A tag narrows the existing intersection.
+    public func results(in photos: [ClassifiedPhoto], members: Set<Int64>?, adding: Bool) -> Results {
+        var result = Results()
+        for photo in photos {
+            if let members, members.contains(photo.id) == adding { continue }
+            result.total += 1
+            let fields = photo.fields
+            guard tags.isSubset(of: fields.tags) else { continue }
+            let date = matchesDate(fields), location = matchesPlace(fields)
+            if location { result.days.insert(fields.day) }
+            if date {
+                if fields.location.isEmpty { result.hasUnknownPlace = true }
+                if !fields.location.name.isEmpty { result.names.insert(fields.location.name) }
+            }
+            if date && location {
+                result.photos.append(photo)
+                result.tags.formUnion(fields.tags)
+            }
+        }
+        return result
     }
 }
 

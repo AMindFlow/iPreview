@@ -4,8 +4,9 @@ import iPreviewCore
 struct PhotoEditorSheet: View {
     let photos: [ClassifiedPhoto]
     let catalog: Catalog
+    let close: () -> Void
+    let undoLast: (() async throws -> Void)?
     let commit: ([PhotoChange], [PhotoWritePlan]) async throws -> [PhotoWriteResult]
-    @Environment(\.dismiss) private var dismiss
     private enum TimeMode { case keep, fill, shift, set }
     private enum TagMode { case keep, add, remove, replace }
     @ViewState private var timeMode = TimeMode.keep
@@ -30,11 +31,12 @@ struct PhotoEditorSheet: View {
     @ViewState private var preview: [PhotoChange]?
     @ViewState private var error: String?
     @ViewState private var saving = false
+    @ViewState private var saved = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(!results.isEmpty ? "原件处理结果" : restoring ? "确认恢复原件" :
+                Text(!results.isEmpty ? "原件处理结果" : saved ? "已保存照片信息" : restoring ? "确认恢复原件" :
                         preview == nil ? "修正照片信息" : "确认照片修正").font(.title2.bold())
                 Spacer()
                 if restoring || writeOriginals {
@@ -60,7 +62,7 @@ struct PhotoEditorSheet: View {
                         } else {
                             value("原片与识别", photo.original)
                             value("当前", photo.fields)
-                            if let change = preview?[index] {
+                            if !saved, let change = preview?[index] {
                                 value(change.changed ? "保存后" : "保持不变", change.after.fields)
                                     .foregroundStyle(change.changed ? Color.accentColor : Color.secondary)
                             }
@@ -103,12 +105,25 @@ struct PhotoEditorSheet: View {
 
     @ViewBuilder private var footer: some View {
         let count = writes.filter(\.writable).count
-        if !results.isEmpty {
+        if !results.isEmpty || saved {
             HStack {
                 let completed = results.filter { $0.updated != nil }.count
-                Text("成功 \(completed) 张，跳过或失败 \(results.count - completed) 张。库内修正保留。")
+                if !results.isEmpty {
+                    Text("成功 \(completed) 张，跳过或失败 \(results.count - completed) 张。库内修正保留。")
+                }
+                if saved, let undoLast {
+                    Button("撤销上批修正", systemImage: "arrow.uturn.backward") {
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do { try await undoLast(); close() }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                    .help("只撤销库内修正，不恢复原文件")
+                }
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("完成") { close() }.keyboardShortcut(.cancelAction)
             }
         } else {
             if writeOriginals && !restoring {
@@ -116,7 +131,7 @@ struct PhotoEditorSheet: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { close() }.keyboardShortcut(.cancelAction)
                 if preview == nil && !restoring {
                     Toggle("同时写入原文件", isOn: $writeOriginals).disabled(reset)
                     if photos.count == 1 { Button("恢复原件…") { previewRestore() } }
@@ -159,7 +174,8 @@ struct PhotoEditorSheet: View {
             do {
                 results = try await commit(changes, writes)
                 error = nil
-                if results.isEmpty { dismiss() }
+                saved = undoLast != nil && !changes.isEmpty
+                if results.isEmpty && !saved { close() }
             } catch { self.error = error.localizedDescription }
         }
     }

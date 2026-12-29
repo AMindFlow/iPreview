@@ -171,15 +171,46 @@ public sealed partial class MainWindow : Window
         var sidebarFavorites = SourceNavigation.Items.OfType<Navigation>()
             .Select(item => item.Favorite).OfType<SidebarAlbumFavorite>()
             .ToDictionary(favorite => favorite.Key);
+        var changedSources = sidebarFavorites.Values
+            .Where(f => f.Key.RelativePath.Length == 0 && f.IsFavorite != sourceAlbumIndex.FavoriteAlbums.Contains(f.Key))
+            .Select(f => f.Key.SourceId).ToHashSet();
         var rows = SourceSidebarRows(sidebarFavorites).ToList();
         if (!SourceNavigation.Items.OfType<Navigation>().SequenceEqual(rows))
-            SourceNavigation.ItemsSource = rows;
+            UpdateSourceRows(rows, changedSources);
         var sourceRows = SourceNavigation.Items.OfType<Navigation>().Where(item => item.Source == current.Source);
         SourceNavigation.SelectedItem = sourceRows.FirstOrDefault(item => item.Folder == current.Folder)
             ?? sourceRows.FirstOrDefault();
         AlbumNavigation.SelectedItem = AlbumNavigation.Items.OfType<Navigation>()
             .FirstOrDefault(item => item.Album == current.Album);
         UpdateSidebarRailSelection();
+    }
+
+    private void UpdateSourceRows(List<Navigation> rows, HashSet<long> changedSources)
+    {
+        // Keep unaffected containers (including focused bookmarks) when an album moves or disappears.
+        if (!workMotionSettings.AnimationsEnabled || SourceNavigation.ItemsSource is not ObservableCollection<Navigation> shown)
+        {
+            SourceNavigation.ItemContainerTransitions = [];
+            SourceNavigation.ItemsSource = new ObservableCollection<Navigation>(rows);
+            return;
+        }
+        SourceNavigation.ItemContainerTransitions =
+        [
+            new Microsoft.UI.Xaml.Media.Animation.AddDeleteThemeTransition(),
+            new Microsoft.UI.Xaml.Media.Animation.RepositionThemeTransition()
+        ];
+        var desired = rows.ToHashSet();
+        for (int i = shown.Count - 1; i >= 0; i--)
+            if (!desired.Contains(shown[i]) || shown[i].Source is long source && changedSources.Contains(source))
+                shown.RemoveAt(i);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (i < shown.Count && shown[i] == rows[i]) continue;
+            // WinUI can translate Move into a reset. Insert/remove preserves the other rows.
+            int old = shown.IndexOf(rows[i]);
+            if (old >= 0) shown.RemoveAt(old);
+            shown.Insert(i, rows[i]);
+        }
     }
 
     private IEnumerable<Navigation> SourceSidebarRows(
@@ -227,6 +258,7 @@ public sealed partial class MainWindow : Window
 
     private void NavigateTo(Navigation target, long? selectedMedia = null)
     {
+        if (target != current) CollapseRecommendations();
         current = target;
         RevealSourceActions(null);
         Notice.IsOpen = false;
