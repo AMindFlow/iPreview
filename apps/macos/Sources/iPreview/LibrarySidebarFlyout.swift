@@ -173,7 +173,6 @@ struct SidebarSectionHeader: View {
     let add: () -> Void
     @FocusState private var addFocused: Bool
     @AccessibilityFocusState private var addAccessibilityFocused: Bool
-    @ViewState private var addKeyboardFocused = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -192,16 +191,17 @@ struct SidebarSectionHeader: View {
             }
             .accessibilityLabel((expanded ? "收起" : "展开") + title)
             Spacer(minLength: 0)
-            Button(action: add) {
+            Button {
+                // A picker must not restore a mouse click as keyboard focus.
+                addFocused = false
+                add()
+            } label: {
                 Image(systemName: "plus").frame(width: 26, height: 26)
-                    .opacity(hovered || addKeyboardFocused || addAccessibilityFocused ? 1 : 0)
+                    .opacity(hovered || addFocused || addAccessibilityFocused ? 1 : 0)
             }
             .allowsHitTesting(hovered)
             .focused($addFocused)
             .accessibilityFocused($addAccessibilityFocused)
-            .onChange(of: addFocused) { _, focused in
-                addKeyboardFocused = focused && NSApp.currentEvent?.type == .keyDown
-            }
             .disabled(!canAdd)
             .accessibilityLabel(addTitle)
             .help(addHelp)

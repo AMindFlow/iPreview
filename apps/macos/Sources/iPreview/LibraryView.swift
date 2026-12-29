@@ -17,6 +17,7 @@ struct LibraryView: View {
     @ViewState private var sourcesExpanded = true
     @ViewState private var albumsExpanded = true
     @ViewState private var sidebarHover = SidebarHover()
+    @ViewState private var choosingSourceDirectory = false
     @ViewState private var railFlyout: LibrarySidebarFlyoutKind?
     @ViewState private var railFlyoutFocused = false
     @ViewState private var railFlyoutLocked = false
@@ -135,7 +136,7 @@ struct LibraryView: View {
     private nonisolated static let railCoordinateSpace = "library-compact-rail"
 
     private var canChooseFolder: Bool {
-        model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
+        model.canManageBackups && !choosingSourceDirectory && !libraryOverlayShown && model.inspection == nil && model.error == nil
             && !creatingAlbum && !classifyingPhotos && mergingRecommendation == nil && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
             && reconnectPlan == nil && cleanupPlan == nil && scanReportSource == nil
             && organizationTarget == nil && mediaMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
@@ -1984,6 +1985,7 @@ struct LibraryView: View {
     }
 
     private func chooseSourceDirectory(title: String, prompt: String, selected: @escaping @MainActor (URL) async -> Void) {
+        choosingSourceDirectory = true
         sidebarHover.move(to: nil)
         let picker = NSOpenPanel()
         picker.title = title
@@ -1992,18 +1994,16 @@ struct LibraryView: View {
         picker.canChooseFiles = false
         picker.canCreateDirectories = false
         picker.allowsMultipleSelection = false
+        let finish: @MainActor (NSApplication.ModalResponse) -> Void = { answer in
+            choosingSourceDirectory = false
+            if answer == .OK, let url = picker.url {
+                Task { await selected(url) }
+            }
+        }
         if let window = NSApp.keyWindow {
-            picker.beginSheetModal(for: window) { answer in
-                if answer == .OK, let url = picker.url {
-                    Task { await selected(url) }
-                }
-            }
+            picker.beginSheetModal(for: window, completionHandler: finish)
         } else {
-            picker.begin { answer in
-                if answer == .OK, let url = picker.url {
-                    Task { await selected(url) }
-                }
-            }
+            picker.begin(completionHandler: finish)
         }
     }
 
