@@ -32,13 +32,12 @@ public sealed partial class MainWindow
         RecommendationChevron.Rotation = expanded ? 90 : 0;
 
         // Sample before stopping, just as for the sidebar itself. A reversal can start mid-flight.
-        double opacity = RecommendationSurface.Opacity, y = RecommendationTranslation.Y;
+        double opacity = RecommendationSurface.Opacity;
         recommendationAnimation?.Stop();
         recommendationAnimation = null;
         RecommendationSurface.IsEnabled = expanded;
         RecommendationSurface.IsHitTestVisible = expanded;
         RecommendationSurface.Opacity = expanded ? 1 : 0;
-        RecommendationTranslation.Y = expanded ? 0 : -8;
         if (!animate || opacity == RecommendationSurface.Opacity)
         {
             RecommendationSurface.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
@@ -48,20 +47,15 @@ public sealed partial class MainWindow
         RecommendationSurface.Visibility = Visibility.Visible;
         var motion = new Storyboard();
         double remaining = Math.Abs(opacity - RecommendationSurface.Opacity);
-        void Animate(DependencyObject target, string property, double from, double to)
+        var fade = new DoubleAnimation
         {
-            var frame = new DoubleAnimation
-            {
-                From = from, To = to,
-                Duration = new Duration(TimeSpan.FromMilliseconds((expanded ? 240 : 150) * remaining)),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            };
-            Storyboard.SetTarget(frame, target);
-            Storyboard.SetTargetProperty(frame, property);
-            motion.Children.Add(frame);
-        }
-        Animate(RecommendationSurface, "Opacity", opacity, RecommendationSurface.Opacity);
-        Animate(RecommendationTranslation, "Y", y, RecommendationTranslation.Y);
+            From = opacity, To = RecommendationSurface.Opacity,
+            Duration = new Duration(TimeSpan.FromMilliseconds((expanded ? 240 : 150) * remaining)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, RecommendationSurface);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        motion.Children.Add(fade);
         motion.Completed += (_, _) =>
         {
             if (recommendationAnimation != motion) return;
@@ -268,16 +262,14 @@ public sealed partial class MainWindow
             };
             void ActionButton(string label, UIElement icon, RoutedEventHandler click)
             {
-                var action = RecommendationButton(label, click);
-                action.Content = icon;
-                action.Tag = button.Tag;
-                action.MinWidth = action.MinHeight = 0;
-                action.Width = 25;
-                action.Height = 28;
-                action.Padding = new Thickness(0);
-                action.HorizontalContentAlignment = HorizontalAlignment.Center;
-                action.IsTabStop = false;
-                action.IsEnabled = false;
+                var action = new Button
+                {
+                    Style = (Style)Root.Resources["LibraryIconButton"],
+                    Content = icon, Tag = button.Tag, MinWidth = 0, Width = 25, Height = 28,
+                    IsTabStop = false, IsEnabled = false
+                };
+                action.Click += click;
+                AutomationProperties.SetName(action, label);
                 AutomationProperties.SetAccessibilityView(action, AccessibilityView.Raw);
                 ToolTipService.SetToolTip(action, label);
                 actions.Children.Add(action);

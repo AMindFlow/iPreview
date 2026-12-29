@@ -51,7 +51,7 @@ struct PhotoRecommendations: View {
                 }
                 .padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LibraryIconButtonStyle())
             .accessibilityIdentifier("photo-recommendations")
             .help("悬停展开，点击固定或收起。只推荐尚未加入合集的照片。")
             RecommendationReveal(fraction: presentation.isExpanded ? 1 : 0) {
@@ -67,10 +67,9 @@ struct PhotoRecommendations: View {
                             .foregroundStyle(.secondary).padding(.leading, 14)
                             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain).focused($allFocused)
+                    }.buttonStyle(LibraryIconButtonStyle()).focused($allFocused)
                 }
                 .opacity(presentation.isExpanded ? 1 : 0)
-                .offset(y: presentation.isExpanded || reduceMotion ? 0 : -8)
             }
             .clipped()
             .disabled(!presentation.isExpanded)
@@ -158,7 +157,7 @@ struct RecommendationRow: View {
             }
             .frame(height: 30).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LibraryIconButtonStyle())
         .accessibilityLabel("\(group.name) · \(group.dimension) · \(group.members.count) 张")
         .help(group.name)
         .overlay(alignment: .trailing) {
@@ -177,9 +176,9 @@ struct RecommendationRow: View {
                 }
                 .accessibilityLabel("隐藏这条推荐").help("隐藏这条推荐，可在设置中恢复")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LibraryIconButtonStyle())
             .opacity(hovered ? 1 : 0)
-            .offset(x: hovered || reduceMotion ? 0 : 18)
+            .offset(x: hovered || !enabled || reduceMotion ? 0 : 18)
             .allowsHitTesting(hovered)
             .disabled(!actionsReady)
             .accessibilityHidden(!actionsReady)
@@ -187,7 +186,6 @@ struct RecommendationRow: View {
         .clipped()
         .padding(.leading, 15).padding(.trailing, 7)
         .foregroundStyle(.secondary)
-        .background(.primary.opacity(hovered ? 0.055 : 0), in: .rect(cornerRadius: 8))
         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: hovered)
         .contentShape(Rectangle())
         .onHover { inside in
