@@ -1996,6 +1996,7 @@ struct LibraryView: View {
         picker.allowsMultipleSelection = false
         let finish: @MainActor (NSApplication.ModalResponse) -> Void = { answer in
             choosingSourceDirectory = false
+            focusBrowser()
             if answer == .OK, let url = picker.url {
                 Task { await selected(url) }
             }

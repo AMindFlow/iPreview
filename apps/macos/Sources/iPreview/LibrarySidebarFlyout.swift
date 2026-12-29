@@ -191,17 +191,15 @@ struct SidebarSectionHeader: View {
             }
             .accessibilityLabel((expanded ? "收起" : "展开") + title)
             Spacer(minLength: 0)
-            Button {
-                // A picker must not restore a mouse click as keyboard focus.
-                addFocused = false
-                add()
-            } label: {
+            Button(action: add) {
                 Image(systemName: "plus").frame(width: 26, height: 26)
-                    .opacity(hovered || addFocused || addAccessibilityFocused ? 1 : 0)
+                    .opacity(hovered || (canAdd && (addFocused || addAccessibilityFocused)) ? 1 : 0)
             }
             .allowsHitTesting(hovered)
             .focused($addFocused)
             .accessibilityFocused($addAccessibilityFocused)
+            // The picker can restore focus even when the browser has no focusable rows.
+            .onChange(of: canAdd) { if canAdd { addFocused = false } }
             .disabled(!canAdd)
             .accessibilityLabel(addTitle)
             .help(addHelp)
