@@ -642,7 +642,7 @@ final class LibraryModel {
         if rebuildSearch { revision += 1 }
         cachedScope = nil
         sourceAlbumIndex = albumIndex
-        publishSnapshot(loaded, rebuildSearch: rebuildSearch)
+        publishSnapshot(loaded, rebuildSearch: rebuildSearch, invalidateArtwork: rebuildSearch)
     }
 
     private func publishIncrementalSnapshot(_ catalog: Catalog, invalidateArtwork: Bool = false) async throws {
@@ -651,17 +651,19 @@ final class LibraryModel {
             try await refresh(catalog, rebuildSearch: true)
         } else {
             if invalidateArtwork { revision += 1 }
-            publishSnapshot(loaded, rebuildSearch: true)
+            publishSnapshot(loaded, rebuildSearch: true, invalidateArtwork: invalidateArtwork)
         }
     }
 
-    private func publishSnapshot(_ loaded: LibrarySnapshot, rebuildSearch: Bool) {
+    private func publishSnapshot(_ loaded: LibrarySnapshot, rebuildSearch: Bool, invalidateArtwork: Bool) {
         let mediaChanged = loaded.media != snapshot.media || loaded.sources != snapshot.sources
-        guard mediaChanged || loaded.albums != snapshot.albums || loaded.videoWorks != snapshot.videoWorks
-            || loaded.dataVersion != snapshot.dataVersion else { return }
+        let changed = mediaChanged || loaded.albums != snapshot.albums || loaded.videoWorks != snapshot.videoWorks
+            || loaded.dataVersion != snapshot.dataVersion
+        // An in-place replacement changes the file stamp without changing its catalog row.
+        if changed || invalidateArtwork { recommendationRevision += 1 }
+        guard changed else { return }
         cachedScope = nil
         snapshot = loaded
-        recommendationRevision += 1
         if mediaChanged {
             sourceAlbumKeys = Set(loaded.media.lazy.filter(\.existsInSource).map(SourceAlbumKey.init(media:)))
             if rebuildSearch { scheduleSearch(loaded) }

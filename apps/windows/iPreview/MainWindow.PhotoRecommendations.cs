@@ -119,6 +119,13 @@ public sealed partial class MainWindow
 
     private void RenderRecommendations(StackPanel rows, Flyout? flyout = null)
     {
+        // A progress update can add people ahead of the focused result. Match by identity, not row index.
+        string? focusedKey = null;
+        if (rows.XamlRoot is { } root &&
+            FocusManager.GetFocusedElement(root) is Button { FocusState: FocusState.Keyboard, Tag: ValueTuple<StackPanel, string> tag }
+            && tag.Item1 == rows)
+            focusedKey = tag.Item2;
+        Button? nextFocus = null;
         rows.Children.Clear();
         void Close()
         {
@@ -147,6 +154,8 @@ public sealed partial class MainWindow
                 Close();
                 await ShowPhotos(group);
             });
+            button.Tag = (rows, group.Id);
+            if (group.Id == focusedKey) nextFocus = button;
             button.Content = line;
             ToolTipService.SetToolTip(button, group.Name);
             var row = new Grid();
@@ -169,6 +178,7 @@ public sealed partial class MainWindow
                 await MergeRecommendation(group);
             }
             var hide = RecommendationButton("隐藏这条推荐", (_, _) => Hide());
+            hide.Tag = button.Tag;
             hide.Content = new FontIcon { Glyph = "\uE711", FontSize = 10 };
             hide.HorizontalAlignment = HorizontalAlignment.Left;
             hide.VerticalAlignment = VerticalAlignment.Top;
@@ -179,6 +189,7 @@ public sealed partial class MainWindow
             ToolTipService.SetToolTip(hide, "隐藏这条推荐，可在设置中恢复");
             row.Children.Add(hide);
             var merge = RecommendationButton("并入已有合集…", async (_, _) => await Merge());
+            merge.Tag = button.Tag;
             merge.Content = new FontIcon { Glyph = "\uE8B5", FontSize = 13 };
             merge.MinWidth = 24;
             merge.Padding = new Thickness(4);
@@ -209,11 +220,14 @@ public sealed partial class MainWindow
         if (recommendationStatus.Length > 0)
             rows.Children.Add(new TextBlock { Text = recommendationStatus, Margin = new Thickness(15, 3, 5, 3),
                 FontSize = 12, Opacity = .7, TextWrapping = TextWrapping.Wrap });
-        rows.Children.Add(RecommendationButton(flyout == null ? "全部照片" : "推荐合集 · 全部照片", async (_, _) =>
+        var all = RecommendationButton(flyout == null ? "全部照片" : "推荐合集 · 全部照片", async (_, _) =>
         {
             Close();
             await ShowPhotos(null);
-        }));
+        });
+        all.Tag = (rows, "all");
+        rows.Children.Add(all);
+        if (focusedKey != null) (nextFocus ?? all).Focus(FocusState.Keyboard);
     }
 
     private async Task MergeRecommendation(PhotoRecommendation group)

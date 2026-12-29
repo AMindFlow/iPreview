@@ -4,8 +4,8 @@ internal sealed record HiddenRecommendation(string Key, string Name, string Dime
 
 internal sealed record PhotoRecommendation(string Dimension, string Name, HashSet<long> Members, long? PersonId = null)
 {
-    internal string ResultKey => (PersonId is long id ? $"person-{id}" : Dimension + Name)
-        + ":" + string.Join(",", Members.Order());
+    internal string Id => PersonId is long id ? $"person-{id}" : Dimension + Name;
+    internal string ResultKey => Id + ":" + string.Join(",", Members.Order());
 
     private static readonly HashSet<string> PeopleTags = new(StringComparer.OrdinalIgnoreCase)
         { "adult", "people", "person", "human", "portrait", "face", "人物", "人类", "人像", "合照" };
