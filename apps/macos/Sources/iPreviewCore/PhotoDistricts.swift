@@ -95,8 +95,11 @@ struct PhotoDistricts: Sendable {
 public enum DistrictStatus: Sendable { case absent, disabled, enabled }
 
 extension Catalog {
+    static let districtFileName = "iPreview.Districts.data"
+    static let disabledDistrictFileName = districtFileName + ".disabled"
+
     private func districtFile(_ enabled: Bool) -> URL {
-        directory.appendingPathComponent(enabled ? "iPreview.Districts.data" : "iPreview.Districts.data.disabled")
+        directory.appendingPathComponent(enabled ? Self.districtFileName : Self.disabledDistrictFileName)
     }
 
     public var districtStatus: DistrictStatus {

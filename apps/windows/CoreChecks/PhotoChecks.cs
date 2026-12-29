@@ -160,9 +160,12 @@ internal static class PhotoChecks
         Require(reopened.Read().AlbumMembers[album].Count == 2 && reopened.People().First().Name == "小林", "restart");
         Require(reopened.CountPhotoReferences(source) == new PhotoReferences(1, 4, 2), "source cleanup impact");
         var moved = Directory.CreateDirectory(Path.Combine(work, "photo-moved")).FullName;
+        db.InstallDistricts(boundaryFile);
         db.CopyWorkspaceTo(moved, default);
         using (var migrated = new Catalog(moved))
         {
+            Require(migrated.DistrictState == DistrictStatus.Disabled, "migration retained disabled district data");
+            migrated.EnableDistricts(true);
             Require(migrated.People().Count == 2 && migrated.PlanPhoto(new(photos[0], photos[0].Saved), PhotoVision.SamePixels, true).Edit != null,
                 "workspace migration retained people and recoverable originals");
         }

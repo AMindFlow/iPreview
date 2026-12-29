@@ -100,7 +100,9 @@ internal sealed partial class Catalog
 {
     private PhotoDistricts? districtIndex;
     private readonly object districtLock = new();
-    private string DistrictFile(bool enabled) => Path.Combine(dataDirectory, enabled ? "iPreview.Districts.data" : "iPreview.Districts.data.disabled");
+    private const string DistrictFileName = "iPreview.Districts.data";
+    private const string DisabledDistrictFileName = DistrictFileName + ".disabled";
+    private string DistrictFile(bool enabled) => Path.Combine(dataDirectory, enabled ? DistrictFileName : DisabledDistrictFileName);
     internal DistrictStatus DistrictState => File.Exists(DistrictFile(true)) ? DistrictStatus.Enabled :
         File.Exists(DistrictFile(false)) ? DistrictStatus.Disabled : DistrictStatus.Absent;
 

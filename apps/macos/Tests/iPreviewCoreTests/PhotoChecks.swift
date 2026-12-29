@@ -72,7 +72,10 @@ extension CatalogChecks {
         let installed = try await catalog.recommendations(for: snapshot.media, excluding: [])
         try verify(installed == groups)
         try await catalog.enableDistricts(true)
-        let reopenedDistricts = try Catalog(directory: data)
+        let target = fixtures.directory("Moved")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        let reopenedDistricts = try await catalog.migrateWorkspace(to: target, workspaceRoots: [data],
+            sourceRoots: [folder], installation: fixtures.directory("Install"))
         let enabled = try await reopenedDistricts.recommendations(for: snapshot.media, excluding: [])
         try verify(enabled.first { $0.name == "海湾区" }?.members == [photos[0].id, photos[3].id])
         try await catalog.enableDistricts(false)
