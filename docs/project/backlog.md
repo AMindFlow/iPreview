@@ -17,7 +17,7 @@
 - 0.4.2 已交付 [LIB-004 多工作区](../specs/official/library.md#lib-004-多工作区)、[ALB-007 合集单项移除](../specs/official/virtual-albums.md#alb-007-移除当前合集中的单项引用)及 [META-002 元信息写回](../specs/official/metadata.md#m4aflacwavmp4-与-mov-写回)。2026-12-20 在 Individual Win 上用 0.4.3 正式安装版完成[迁移、五格式写回和历史恢复](releases/0.4.2.md#发布后回归)。另有 FLAC 探测提示待复核。Windows 干净首启两入口和设置页旧库备份仍缺正式包实操记录。
 - 2026-12-19 在 Individual Win 上用 0.4.3 正式安装版 `4dc4b5f` 回归 ALB-007。将同一 MP4 加入两个合集，从 QA-A 右键移除后重启，QA-A 仅剩 MKV，QA-B 的 MP4 可用空格播放。来源仍为两项，两个文件的 SHA-256 均与发布验收样例原始副本一致。
 - 0.4.3 的专辑滚动、简洁侧栏与 MKV 人声已有人工验收。Windows 标准候选实测中英文字幕切换、关闭及五个新增倍速，正式安装版复验中文字幕。双声道物理端点未独立录音。见[正式版验收清单](https://github.com/AMindFlow/iPreview/releases/download/v0.4.3/manual-checklist.md)。
-- [0.5.0 验收记录](releases/0.5.0.md#发布与验收)覆盖 [#136](https://github.com/AMindFlow/iPreview/issues/136) 与 [#145](https://github.com/AMindFlow/iPreview/issues/145)。真实图库识别率、Lens 外部结果、Windows 正式包多选快捷键及触屏与读屏体验仍可复验。
+- [0.5.0 验收记录](releases/0.5.0.md#发布与验收)覆盖 [#136](https://github.com/AMindFlow/iPreview/issues/136) 与 [#145](https://github.com/AMindFlow/iPreview/issues/145)。真实图库识别率、Lens 外部结果及 Windows 触屏与读屏体验仍可复验。
 - 0.4.4 自定义快捷键已通过用户验收。正式回装复验了按键查找和筛选切换，未重跑全部动作。Windows 断网验证在 PLAT-004 独立验收中完成。见[验收记录](releases/0.4.4.md#验收记录)。
 
 - Windows 实体触摸板验证延期。待有可用设备时复验 [PRE-003 漫画双页](../specs/official/preview.md#pre-003-漫画双页翻页)和 [PRE-004 作品照片](../specs/official/preview.md#pre-004-视频作品的沉浸模式)的双指翻页。
