@@ -195,6 +195,8 @@
                                 <Button.Resources>
                                     <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="SubtleButtonBackground" />
                                     <StaticResource x:Key="SubtleButtonBorderBrushPointerOver" ResourceKey="SubtleButtonBorderBrush" />
+                                    <StaticResource x:Key="SubtleButtonBackgroundPressed" ResourceKey="SubtleButtonBackground" />
+                                    <StaticResource x:Key="SubtleButtonBorderBrushPressed" ResourceKey="SubtleButtonBorderBrush" />
                                 </Button.Resources>
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE8B7;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -254,6 +256,8 @@
                                 <Button.Resources>
                                     <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="SubtleButtonBackground" />
                                     <StaticResource x:Key="SubtleButtonBorderBrushPointerOver" ResourceKey="SubtleButtonBorderBrush" />
+                                    <StaticResource x:Key="SubtleButtonBackgroundPressed" ResourceKey="SubtleButtonBackground" />
+                                    <StaticResource x:Key="SubtleButtonBorderBrushPressed" ResourceKey="SubtleButtonBorderBrush" />
                                 </Button.Resources>
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE7B8;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

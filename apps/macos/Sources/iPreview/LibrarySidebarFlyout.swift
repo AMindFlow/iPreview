@@ -189,7 +189,7 @@ struct SidebarSectionHeader: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(LibraryIconButtonStyle(hoverBackgroundOpacity: 0))
+            .buttonStyle(LibraryIconButtonStyle(showsBackground: false))
             .accessibilityLabel((expanded ? "收起" : "展开") + title)
             Spacer(minLength: 0)
             Button(action: add) {
