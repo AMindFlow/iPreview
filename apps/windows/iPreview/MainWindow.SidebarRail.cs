@@ -148,6 +148,9 @@ public sealed partial class MainWindow
             row.Click += (_, _) => SelectSidebarRailEntry(flyout, entry);
             rows.Children.Add(row);
         }
+        railSuggestions = new StackPanel();
+        rows.Children.Add(railSuggestions);
+        RenderRecommendations(railSuggestions, flyout);
     }
 
     private StackPanel SidebarRailRows(Flyout flyout, string addLabel, RoutedEventHandler addAction)

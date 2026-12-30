@@ -82,7 +82,7 @@ public sealed partial class MainWindow : Window
         backupTimer.Tick += (_, _) => CheckAutomaticBackup();
         AppWindow.Closing += (_, args) =>
         {
-            if (workspaceChangePending)
+            if (workspaceChangePending || photoLibraryOpen)
                 args.Cancel = true;
         };
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(DismissSourceActionsOnOutsideClick), true);
@@ -94,6 +94,7 @@ public sealed partial class MainWindow : Window
         previewCopyTimer.Tick += (_, _) => ResetPreviewCopyFeedback();
         Closed += (_, _) =>
         {
+            recommendationScan?.Cancel();
             CancelAlbumAdjustmentPointer();
             browserSort.Cancel();
             previewSort.Cancel();
@@ -130,6 +131,7 @@ public sealed partial class MainWindow : Window
 
     private void Reload(long? selected = null, Navigation? destination = null)
     {
+        CollapseRecommendations();
         BackFromVideoWork();
         var snapshot = Database.Read();
         current = destination ?? current;
@@ -161,6 +163,7 @@ public sealed partial class MainWindow : Window
         ShowItems(selected);
         RefreshSearchTagsFromCatalog();
         RefreshMusicSessionFromCatalog();
+        RefreshRecommendations();
     }
 
     private void UpdateNavigationSelection()
@@ -168,15 +171,51 @@ public sealed partial class MainWindow : Window
         var sidebarFavorites = SourceNavigation.Items.OfType<Navigation>()
             .Select(item => item.Favorite).OfType<SidebarAlbumFavorite>()
             .ToDictionary(favorite => favorite.Key);
+        var changedFavorites = sidebarFavorites.Values
+            .Where(f => f.IsFavorite != sourceAlbumIndex.FavoriteAlbums.Contains(f.Key))
+            .Select(f => f.Key).ToHashSet();
         var rows = SourceSidebarRows(sidebarFavorites).ToList();
         if (!SourceNavigation.Items.OfType<Navigation>().SequenceEqual(rows))
-            SourceNavigation.ItemsSource = rows;
+            UpdateSourceRows(rows, changedFavorites);
         var sourceRows = SourceNavigation.Items.OfType<Navigation>().Where(item => item.Source == current.Source);
         SourceNavigation.SelectedItem = sourceRows.FirstOrDefault(item => item.Folder == current.Folder)
             ?? sourceRows.FirstOrDefault();
         AlbumNavigation.SelectedItem = AlbumNavigation.Items.OfType<Navigation>()
             .FirstOrDefault(item => item.Album == current.Album);
         UpdateSidebarRailSelection();
+    }
+
+    private void UpdateSourceRows(List<Navigation> rows, HashSet<SourceAlbumKey> changedFavorites)
+    {
+        // Keep unaffected containers (including focused bookmarks) when an album moves or disappears.
+        if (SourceNavigation.ItemsSource is not ObservableCollection<Navigation> shown)
+        {
+            SourceNavigation.ItemContainerTransitions = [];
+            SourceNavigation.ItemsSource = new ObservableCollection<Navigation>(rows);
+            return;
+        }
+        SourceNavigation.ItemContainerTransitions = workMotionSettings.AnimationsEnabled
+            ? [new Microsoft.UI.Xaml.Media.Animation.AddDeleteThemeTransition(),
+               new Microsoft.UI.Xaml.Media.Animation.RepositionThemeTransition()]
+            : [];
+        var desired = rows.ToHashSet();
+        // Remove the moving source (including its children) or nested bookmark first.
+        // Unpinning A in [A,B,C,D] then only inserts A at the end, leaving B/C/D intact.
+        for (int i = shown.Count - 1; i >= 0; i--)
+        {
+            var row = shown[i];
+            if (!desired.Contains(row) || row.Favorite is { } favorite && changedFavorites.Contains(favorite.Key)
+                || row.Source is long source && changedFavorites.Contains(new(source, "")))
+                shown.RemoveAt(i);
+        }
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (i < shown.Count && shown[i] == rows[i]) continue;
+            // WinUI can translate Move into a reset. Insert/remove preserves the other rows.
+            int old = i < shown.Count ? shown.IndexOf(rows[i]) : -1;
+            if (old >= 0) shown.RemoveAt(old);
+            shown.Insert(i, rows[i]);
+        }
     }
 
     private IEnumerable<Navigation> SourceSidebarRows(
@@ -224,6 +263,7 @@ public sealed partial class MainWindow : Window
 
     private void NavigateTo(Navigation target, long? selectedMedia = null)
     {
+        if (target != current) CollapseRecommendations();
         current = target;
         RevealSourceActions(null);
         Notice.IsOpen = false;
@@ -615,6 +655,13 @@ public sealed partial class MainWindow : Window
             HideTemporarySidebar();
         }
         busy = value;
+        RecommendationStack.IsEnabled = !value && catalog != null;
+        if (value)
+        {
+            recommendationScan?.Cancel();
+            CollapseRecommendations();
+        }
+        else RefreshRecommendations();
         AddSourceButton.IsEnabled = !value && catalog is not null;
         SettingsButton.IsEnabled = AddSourceButton.IsEnabled;
         CreateAlbumButton.IsEnabled = !value && catalog is not null;
@@ -857,6 +904,17 @@ public sealed partial class MainWindow : Window
             }
             return;
         }
+        if (action == Shortcut.Metadata && Selection is { } target)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) await ShowMediaMetadataAsync(target.Media);
+            return;
+        }
+        if (action is Shortcut.Remove or Shortcut.Rename && browser.SelectedItems.Count > 1)
+        {
+            args.Handled = true;
+            return;
+        }
         if (action == Shortcut.Remove && current.Album is long album)
         {
             args.Handled = true;
@@ -1044,7 +1102,7 @@ public sealed partial class MainWindow : Window
         PreviewTitle.Visibility = Visibility.Visible;
     }
 
-    private void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
+    private async void PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (HandlePlaybackSettingsEscape(args) || playbackSettingsMenu.IsOpen)
             return;
@@ -1069,6 +1127,12 @@ public sealed partial class MainWindow : Window
         }
         if (previewIndex < 0 || previewClosing || HandleMusicPreviewKey(args, action))
             return;
+        if (action == Shortcut.Metadata)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) await ShowMediaMetadataAsync(previewTiles[previewIndex].Media);
+            return;
+        }
         if (ReferenceEquals(focus, PlaybackSettingsButton))
             return;
         if (action == Shortcut.Lock && VideoControls.Visibility == Visibility.Visible)

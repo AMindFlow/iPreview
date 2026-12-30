@@ -142,7 +142,7 @@ public sealed partial class MainWindow
             ShowNotice("没有可清理的失效索引", $"「{source.Name}」没有经完整扫描确认缺失的媒体。", InfoBarSeverity.Informational);
             return;
         }
-        var summary = $"将清理「{source.Name}」中的 {plan.Paths.Count} 项失效索引。\n{source.Path}\n\n影响 {plan.CollectionReferences} 项合集引用、{plan.CoverReferences} 项专辑封面引用和 {plan.VideoWorkReferences} 项视频作品图片引用。原始文件会保留。";
+        var summary = $"将清理「{source.Name}」中的 {plan.Paths.Count} 项失效索引。\n{source.Path}\n\n影响 {plan.CollectionReferences} 项合集引用、{plan.CoverReferences} 项专辑封面引用和 {plan.VideoWorkReferences} 项视频作品图片引用。{plan.Photos}原始文件会保留。";
         if (!await ConfirmSourceMaintenanceAsync("清理失效索引", "清理索引", summary, plan.Paths))
             return;
         token.ThrowIfCancellationRequested();
@@ -252,7 +252,7 @@ public sealed partial class MainWindow
                 XamlRoot = Root.XamlRoot,
                 RequestedTheme = Root.RequestedTheme,
                 Title = "删除媒体源",
-                Content = $"将删除「{source.Name}」的索引、专辑组织设置及其在合集中的媒体引用。原始文件会保留。",
+                Content = $"将删除「{source.Name}」的索引、专辑组织设置及其在合集中的媒体引用。{Database.CountPhotoReferences(id)}原始文件会保留。",
                 PrimaryButtonText = "删除媒体源",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close

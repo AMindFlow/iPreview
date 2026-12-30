@@ -74,6 +74,10 @@ extension Catalog {
 
     private func requireIndexedMp3(_ media: Media) throws {
         guard Mp3MetadataEdit.supports(media) else { throw Mp3EditError.unavailable }
+        try requireWritableMedia(media)
+    }
+
+    func requireWritableMedia(_ media: Media) throws {
         guard try !database.select("""
             SELECT 1 FROM media
             JOIN sources ON sources.id = media.source_id

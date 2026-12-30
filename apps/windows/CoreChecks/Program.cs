@@ -82,6 +82,7 @@ Check(afterVideo is { First: 4, Second: null, Previous: 3, Next: 5 }, "comic cov
 var work = Directory.CreateTempSubdirectory("ipreview-check-").FullName;
 try
 {
+    await PhotoChecks.Run(work);
     CompatibilityBackupChecks.Run(work);
     WorkspaceChecks.Run(work);
     await WaveInfoChecks.RunWriteBack(work);

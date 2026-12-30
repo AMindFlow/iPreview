@@ -21,11 +21,14 @@ public sealed partial class MainWindow
         }
 
         var menu = new MenuFlyout();
-        if (!tile.Media.IsImage)
         {
             var metadata = new MenuFlyoutItem { Text = "媒体元信息" };
             menu.Items.Add(metadata);
-            menu.Opening += (_, _) => metadata.IsEnabled = CanShowMediaMetadata;
+            menu.Opening += (_, _) =>
+            {
+                metadata.KeyboardAcceleratorTextOverride = shortcuts[Shortcut.Metadata];
+                metadata.IsEnabled = CanShowMediaMetadata && CanEditSelection(tile.Media);
+            };
             metadata.Click += async (_, _) => await ShowMediaMetadataAsync(tile.Media);
         }
         if (current.Album is long album)
@@ -34,7 +37,7 @@ public sealed partial class MainWindow
             menu.Items.Add(remove);
             menu.Opening += (_, _) =>
             {
-                remove.IsEnabled = CanRemoveAlbumMember(album);
+                remove.IsEnabled = CanRemoveAlbumMember(album) && ActiveMediaBrowser.SelectedItems.Count < 2;
                 remove.KeyboardAcceleratorTextOverride = shortcuts[Shortcut.Remove];
             };
             remove.Click += (_, _) => RemoveAlbumMember(album, tile.Media.Id);
@@ -43,10 +46,23 @@ public sealed partial class MainWindow
         {
             var trash = new MenuFlyoutItem { Text = "将原文件移到回收站…" };
             menu.Items.Add(trash);
-            menu.Opening += (_, _) => trash.IsEnabled = !busy && !SelectingAlbumMembers;
+            menu.Opening += (_, _) => trash.IsEnabled = !busy && !SelectingAlbumMembers && ActiveMediaBrowser.SelectedItems.Count < 2;
             trash.Click += async (_, _) => await ConfirmMediaTrashAsync(tile.Media);
         }
         container.ContextFlyout = menu.Items.Count > 0 ? menu : null;
+    }
+
+    private List<Media> InformationSelection(Media item)
+    {
+        if (previewIndex >= 0 || ActiveMediaBrowser.SelectedItems.Count < 2) return [item];
+        var items = ActiveMediaBrowser.SelectedItems.Cast<Tile>().Select(t => t.Media).ToList();
+        return items.Any(m => m.Id == item.Id) ? items : [item];
+    }
+
+    private bool CanEditSelection(Media item)
+    {
+        var items = InformationSelection(item);
+        return items.Count == 1 || items.All(m => m.IsImage);
     }
 
     private async Task ShowMediaMetadataAsync(Media item)
@@ -54,6 +70,16 @@ public sealed partial class MainWindow
         if (!CanShowMediaMetadata)
             return;
 
+        if (!CanEditSelection(item))
+        {
+            ShowNotice("媒体元信息", "批量编辑时请只选择照片。");
+            return;
+        }
+        if (item.IsImage)
+        {
+            await ShowPhotos(null, InformationSelection(item));
+            return;
+        }
         while (true)
         {
             var action = await ShowMediaMetadataPanel(item);

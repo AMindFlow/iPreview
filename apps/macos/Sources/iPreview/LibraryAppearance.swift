@@ -414,6 +414,7 @@ private struct LibraryThemeSwitchGlyph: View {
 }
 
 struct LibraryIconButtonStyle: ButtonStyle {
+    var showsBackground = true
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -422,10 +423,12 @@ struct LibraryIconButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(isHovered && isEnabled ? .primary : .secondary)
             .background {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
-                    .opacity(isEnabled && (isHovered || configuration.isPressed) ? 1 : 0)
-                    .frame(minWidth: 26, minHeight: 26)
+                if showsBackground {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
+                        .opacity(isEnabled && (isHovered || configuration.isPressed) ? 1 : 0)
+                        .frame(minWidth: 26, minHeight: 26)
+                }
             }
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(Rectangle())

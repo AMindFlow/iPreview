@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>0.4.4</Version>
+    <Version>0.5.0</Version>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -20,6 +20,7 @@
   <ItemGroup>
     <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.6.5" />
+    <EmbeddedResource Include="../../../shared/migrations/photo-index.sql" LogicalName="iPreview.Migrations.photo-index.sql" />
     <EmbeddedResource Include="..\..\..\shared\migrations\001-initial.sql"
                       LogicalName="iPreview.Migrations.001-initial.sql" />
     <EmbeddedResource Include="..\..\..\shared\migrations\002-pending-rename.sql"

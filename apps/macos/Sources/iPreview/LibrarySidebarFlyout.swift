@@ -21,6 +21,7 @@ struct LibrarySidebarFlyout: View {
         var enabled = true
         var section: String? = nil
         var shortcut: String? = nil
+        var suggestion: RecommendationRow? = nil
         let action: () -> Void
     }
 
@@ -115,6 +116,14 @@ struct LibrarySidebarFlyout: View {
                 .frame(height: 24)
                 .accessibilityAddTraits(.isHeader)
         }
+        if let suggestion = row.suggestion {
+            suggestion.focused($focusedRow, equals: row.id).id(row.id)
+        } else {
+            standardRow(row)
+        }
+    }
+
+    private func standardRow(_ row: Row) -> some View {
         Button(action: row.action) {
             Label(row.title, systemImage: row.symbol)
                 .lineLimit(1)
@@ -129,5 +138,77 @@ struct LibrarySidebarFlyout: View {
         .accessibilityAddTraits(row.selected ? .isSelected : [])
         .help(row.shortcut.map { "\(row.title)（\($0)）" } ?? row.title)
         .id(row.id)
+    }
+}
+
+// Track the stationary viewport. Resizing the recommendation list under the
+// pointer must not lose the exit event, even when the sidebar scrolls.
+@MainActor @Observable
+final class SidebarHover {
+    enum Region { case sources, albums, recommendations }
+    private(set) var current: Region?
+    @ObservationIgnored private var frames: [Region: CGRect] = [:]
+    @ObservationIgnored private var point: CGPoint?
+
+    func update(_ region: Region, frame: CGRect) {
+        frames[region] = frame
+        move(to: point)
+    }
+
+    func move(to point: CGPoint?) {
+        self.point = point
+        let next = point.flatMap { location in frames.first { $0.value.contains(location) }?.key }
+        if next != current { current = next }
+    }
+}
+
+struct SidebarSectionHeader: View {
+    let title: String
+    let symbol: String
+    @Binding var expanded: Bool
+    let addTitle: String
+    let addHelp: String
+    let canAdd: Bool
+    let hovered: Bool
+    let add: () -> Void
+    @FocusState private var addFocused: Bool
+    @AccessibilityFocusState private var addAccessibilityFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Label(title, systemImage: symbol)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .opacity(hovered ? 1 : 0)
+                }
+                .frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LibraryIconButtonStyle(showsBackground: false))
+            .accessibilityLabel((expanded ? "收起" : "展开") + title)
+            Spacer(minLength: 0)
+            Button(action: add) {
+                Image(systemName: "plus").frame(width: 26, height: 26)
+                    .opacity(hovered || (canAdd && (addFocused || addAccessibilityFocused)) ? 1 : 0)
+            }
+            .buttonStyle(LibraryIconButtonStyle())
+            .allowsHitTesting(hovered)
+            .focused($addFocused)
+            .accessibilityFocused($addAccessibilityFocused)
+            // The picker can restore focus even when the browser has no focusable rows.
+            .onChange(of: canAdd) { if canAdd { addFocused = false } }
+            .disabled(!canAdd)
+            .accessibilityLabel(addTitle)
+            .help(addHelp)
+        }
+        .padding(.leading, 11).padding(.trailing, 4)
+        .frame(height: 32)
+        .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
     }
 }

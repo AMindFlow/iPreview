@@ -40,6 +40,7 @@ internal sealed class PortableLibrary
 
     private readonly Dictionary<string, object?[][]> tables;
     public IReadOnlyList<PortableSource> Sources { get; }
+    internal Dictionary<long, string> PhotoCorrections { get; } = [];
     public IReadOnlyList<PortableMedia> Media { get; }
 
     private PortableLibrary(Dictionary<string, object?[][]> tables)
@@ -115,7 +116,20 @@ internal sealed class PortableLibrary
             Require(rows.ValueKind == JsonValueKind.Array, $"备份表 {table.Name} 内容无效。");
             tables.Add(table.Name, rows.EnumerateArray().Select(row => DecodeRow(table, row)).ToArray());
         }
-        return new(tables);
+        var result = new PortableLibrary(tables);
+        if (root.TryGetProperty("photoCorrections", out var photos) && photos.ValueKind != JsonValueKind.Null)
+        {
+            Require(photos.ValueKind == JsonValueKind.Object, "照片修正格式无效。");
+            var images = result.Media.Where(m => m.Kind == MediaKind.Image).Select(m => m.Id).ToHashSet();
+            foreach (var pair in photos.EnumerateObject())
+            {
+                var json = pair.Value.GetRawText();
+                Require(long.TryParse(pair.Name, out var id) && pair.Name == id.ToString() && images.Contains(id) &&
+                    result.PhotoCorrections.TryAdd(id, json), "照片修正引用无效。");
+                PhotoCorrection.Parse(json);
+            }
+        }
+        return result;
     }
 
     private static object?[] DecodeRow(PortableTable table, JsonElement row)
@@ -207,8 +221,9 @@ internal sealed class PortableLibrary
             throw new InvalidDataException(message);
     }
 
-    internal static byte[] Encode(Dictionary<string, object?[][]> tables) => JsonSerializer.SerializeToUtf8Bytes(
-        new { format = Format, schemaVersion = Version, exportedAt = DateTimeOffset.UtcNow, tables }, JsonOptions);
+    internal static byte[] Encode(Dictionary<string, object?[][]> tables,
+        Dictionary<long, JsonElement>? photoCorrections = null) => JsonSerializer.SerializeToUtf8Bytes(
+        new { format = Format, schemaVersion = Version, exportedAt = DateTimeOffset.UtcNow, tables, photoCorrections }, JsonOptions);
 
     internal static void WriteAtomic(string destination, byte[] data, bool overwrite = true)
     {

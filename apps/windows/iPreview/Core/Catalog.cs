@@ -54,6 +54,7 @@ internal sealed partial class Catalog : IDisposable
                 var version = ReadCatalogVersion(database, file, schema);
                 foreach (var migration in Migrations.Skip((int)version))
                     database.ExecuteScript(ReadSchemaResource(migration));
+                database.ExecuteScript(ReadSchemaResource("photo-index.sql"));
                 if (version < Migrations.Length)
                     ReadCatalogVersion(database, file, schema);
                 if (version < Migrations.Length && database.Query("PRAGMA foreign_key_check;", _ => true).Count != 0)

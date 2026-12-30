@@ -114,7 +114,10 @@ internal sealed partial class Catalog
             }
             tables.Add(table.Name, rows);
         }
-        return PortableLibrary.Encode(tables);
+        var corrections = database.Query("SELECT media_id, corrections FROM photo_index WHERE corrections IS NOT NULL",
+            r => (Id: r.Number(0), Json: r.Text(1))).ToDictionary(c => c.Id,
+                c => JsonSerializer.SerializeToElement(PhotoCorrection.Parse(c.Json), PhotoCorrection.Json));
+        return PortableLibrary.Encode(tables, corrections);
     }, write: false);
 
     private static object? ReadPortableCell(Sqlite.Fields fields, PortableCell type, int index) => type switch
@@ -238,6 +241,8 @@ internal sealed partial class Catalog
                     database.Execute(sql, values);
                 }
             }
+            foreach (var (id, json) in preview.Document.PhotoCorrections)
+                database.Execute("INSERT INTO photo_index(media_id,corrections) VALUES(?,?)", id, json);
         });
     }
 }

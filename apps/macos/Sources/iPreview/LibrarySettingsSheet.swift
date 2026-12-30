@@ -101,6 +101,12 @@ struct LibrarySettingsSheet: View {
             }
             .fixedSize()
             .accessibilityIdentifier("sidebar-collapse-mode")
+            if let catalog = model.catalog {
+                Divider()
+                DistrictSettings(catalog: catalog)
+                Divider()
+                HiddenRecommendationSettings(catalog: catalog)
+            }
             Spacer()
             HStack {
                 Spacer()
@@ -152,7 +158,7 @@ struct LibrarySettingsSheet: View {
                     Button("恢复组织备份…", action: openRestore)
                 }
                 .disabled(model.isWorking)
-                Text("JSON 保存资料库组织与相对路径。恢复时，请在空资料库中为备份的每个来源选择目录。")
+                Text("JSON 保存资料库组织、相对路径及手动修正的照片时间、地点、标签和来源。人物分组和人脸特征仅保留在本机工作区。请在空资料库中恢复，并为每个来源选择目录。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -355,6 +361,97 @@ private struct LibraryRestorePanel: View {
                 failure = error.localizedDescription
                 self.preview = nil
             }
+        }
+    }
+}
+
+private struct DistrictSettings: View {
+    let catalog: Catalog
+    @State private var status = DistrictStatus.absent
+    @State private var busy = false
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("按区县推荐照片", systemImage: "map").font(.headline)
+            Text("在本工作区离线查找区县。优先采用手填地名，无法匹配的坐标不分组。不会上传位置或修改照片。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if status == .absent {
+                    Button("安装离线边界…") {
+                        let picker = NSOpenPanel()
+                        picker.title = "选择区县边界 GeoJSON"
+                        picker.allowedContentTypes = [.json, UTType(filenameExtension: "geojson") ?? .data]
+                        if picker.runModal() == .OK, let file = picker.url {
+                            update { try await catalog.installDistricts(from: file) }
+                        }
+                    }
+                    Text("WGS84 · GeoJSON · 最大 64 MB").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Toggle("启用区县边界", isOn: Binding(get: { status == .enabled }, set: { value in
+                        update { try await catalog.enableDistricts(value) }
+                    })).toggleStyle(.switch)
+                    Spacer()
+                    Button("卸载边界") { update { try await catalog.uninstallDistricts() } }
+                        .help("只移除本工作区的安装副本，保留导入文件及已有合集。")
+                }
+                if busy { ProgressView().controlSize(.small) }
+            }
+            .disabled(busy)
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        }
+        .task { status = await catalog.districtStatus }
+    }
+
+    private func update(_ action: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        error = ""
+        Task {
+            do { try await action() } catch { self.error = error.localizedDescription }
+            status = await catalog.districtStatus
+            busy = false
+        }
+    }
+}
+
+private struct HiddenRecommendationSettings: View {
+    let catalog: Catalog
+    @State private var hidden: [HiddenRecommendation] = []
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("已隐藏的推荐合集", systemImage: "eye.slash").font(.headline)
+            if hidden.isEmpty {
+                Text("暂无隐藏的推荐").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVStack {
+                        ForEach(hidden) { group in
+                            HStack {
+                                Text(group.name).lineLimit(1)
+                                Spacer()
+                                Text("\(group.dimension) · \(group.count) 张").foregroundStyle(.secondary)
+                                Button("恢复") {
+                                    Task {
+                                        do {
+                                            try await catalog.restoreRecommendation(group.id)
+                                            hidden.removeAll { $0.id == group.id }
+                                            error = ""
+                                        } catch { self.error = error.localizedDescription }
+                                    }
+                                }
+                                .help("恢复后，仍符合条件的照片会重新出现在推荐合集中。")
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 92)
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        }
+        .task {
+            do { hidden = try await catalog.hiddenRecommendations() }
+            catch { self.error = error.localizedDescription }
         }
     }
 }

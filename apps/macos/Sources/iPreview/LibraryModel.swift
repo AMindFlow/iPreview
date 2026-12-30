@@ -5,7 +5,7 @@ import iPreviewCore
 @MainActor
 @Observable
 final class LibraryModel {
-    private var catalog: Catalog?
+    private(set) var catalog: Catalog?
     private(set) var isWorking = false
     private(set) var isChangingSourceMedia = false
     private(set) var canUndoSourceOperation = false
@@ -16,6 +16,7 @@ final class LibraryModel {
     private(set) var searchIndex = SearchIndex(media: [])
     private(set) var searchRevision = 0
     private(set) var revision = 0
+    private(set) var recommendationRevision = 0
     private(set) var scanSummaries: [Int64: SourceScanSummary] = [:]
     var error: String?
     var inspection: SourceInspection?
@@ -382,10 +383,10 @@ final class LibraryModel {
         }
     }
 
-    func createAlbum(named name: String) async -> Int64? {
+    func createAlbum(named name: String, mediaIDs: [Int64] = []) async -> Int64? {
         var created: Int64?
         await change(rebuildSearch: false) { catalog in
-            let id = try await catalog.createAlbum(named: name)
+            let id = try await catalog.createAlbum(named: name, mediaIDs: mediaIDs)
             created = id
         }
         return created
@@ -641,7 +642,7 @@ final class LibraryModel {
         if rebuildSearch { revision += 1 }
         cachedScope = nil
         sourceAlbumIndex = albumIndex
-        publishSnapshot(loaded, rebuildSearch: rebuildSearch)
+        publishSnapshot(loaded, rebuildSearch: rebuildSearch, invalidateArtwork: rebuildSearch)
     }
 
     private func publishIncrementalSnapshot(_ catalog: Catalog, invalidateArtwork: Bool = false) async throws {
@@ -650,14 +651,17 @@ final class LibraryModel {
             try await refresh(catalog, rebuildSearch: true)
         } else {
             if invalidateArtwork { revision += 1 }
-            publishSnapshot(loaded, rebuildSearch: true)
+            publishSnapshot(loaded, rebuildSearch: true, invalidateArtwork: invalidateArtwork)
         }
     }
 
-    private func publishSnapshot(_ loaded: LibrarySnapshot, rebuildSearch: Bool) {
+    private func publishSnapshot(_ loaded: LibrarySnapshot, rebuildSearch: Bool, invalidateArtwork: Bool) {
         let mediaChanged = loaded.media != snapshot.media || loaded.sources != snapshot.sources
-        guard mediaChanged || loaded.albums != snapshot.albums || loaded.videoWorks != snapshot.videoWorks
-            || loaded.dataVersion != snapshot.dataVersion else { return }
+        let changed = mediaChanged || loaded.albums != snapshot.albums || loaded.videoWorks != snapshot.videoWorks
+            || loaded.dataVersion != snapshot.dataVersion
+        // An in-place replacement changes the file stamp without changing its catalog row.
+        if changed || invalidateArtwork { recommendationRevision += 1 }
+        guard changed else { return }
         cachedScope = nil
         snapshot = loaded
         if mediaChanged {

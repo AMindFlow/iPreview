@@ -7,6 +7,11 @@ import iPreviewCore
 struct CatalogChecks {
     static func main() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.count == 2, arguments[0] == "--check-people" {
+            try await checkPeople(portraits: URL(fileURLWithPath: arguments[1], isDirectory: true))
+            print("iPreview macOS Vision people checks passed")
+            return
+        }
         if arguments == ["--check-portable-backup"] {
             try await checkPortableBackup()
             print("iPreview macOS portable backup checks passed")
@@ -36,6 +41,9 @@ struct CatalogChecks {
             return
         }
 
+        try await checkPhotos()
+        try await checkPhotoWrites()
+        try await checkPeople()
         try checkPhotoSpreads()
         try checkVideoSeek()
         try checkLayouts()
@@ -1138,7 +1146,7 @@ struct CatalogChecks {
         try verify(originalA.albums.map(\.name) == ["Only A"])
         try verify(originalB.albums.map(\.name) == ["Only B"])
         for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
-                     WorkspaceDirectory.backupSettingsName] {
+                     "Photo Originals/backup/original.jpg", WorkspaceDirectory.backupSettingsName] {
             try fixtures.file("Data/\(file)")
         }
         try fixtures.sql("PRAGMA journal_mode = WAL;")
@@ -1159,7 +1167,7 @@ struct CatalogChecks {
         let after = try Data(contentsOf: sourceFile)
         try verify(after == before)
         for file in ["MP3 Originals/1-1/history.json", "Media Originals/1-1/history.json",
-                     WorkspaceDirectory.backupSettingsName] {
+                     "Photo Originals/backup/original.jpg", WorkspaceDirectory.backupSettingsName] {
             let original = try Data(contentsOf: first.appending(path: file))
             let duplicate = try Data(contentsOf: target.appending(path: file))
             try verify(duplicate == original)
@@ -2149,7 +2157,7 @@ struct CatalogChecks {
     }
 }
 
-private struct Fixtures {
+struct Fixtures {
     private let root: URL
 
     init() throws {
@@ -2199,16 +2207,16 @@ private struct CheckFailure: LocalizedError {
     var errorDescription: String? { "Catalog check failed at \(location)" }
 }
 
-private func verify(_ condition: @autoclosure () -> Bool, line: UInt = #line) throws {
+func verify(_ condition: @autoclosure () -> Bool, line: UInt = #line) throws {
     guard condition() else { throw CheckFailure(location: "line \(line)") }
 }
 
-private func required<T>(_ value: T?, line: UInt = #line) throws -> T {
+func required<T>(_ value: T?, line: UInt = #line) throws -> T {
     guard let value else { throw CheckFailure(location: "line \(line)") }
     return value
 }
 
-private func expectError<T, Failure: Error>(
+func expectError<T, Failure: Error>(
     _ type: Failure.Type,
     line: UInt = #line,
     operation: () throws -> T
@@ -2221,7 +2229,7 @@ private func expectError<T, Failure: Error>(
     throw CheckFailure(location: "line \(line)")
 }
 
-private func expectAsyncError<T, Failure: Error>(
+func expectAsyncError<T, Failure: Error>(
     _ type: Failure.Type,
     line: UInt = #line,
     operation: () async throws -> T

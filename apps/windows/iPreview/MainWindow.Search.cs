@@ -53,7 +53,11 @@ public sealed partial class MainWindow
             && (location.Folder is null || item.RelativePath.StartsWith(location.Folder, StringComparison.Ordinal)));
     }
 
-    private void GoToLibrary(object sender, RoutedEventArgs args) => NavigateFromContent(Library);
+    private void GoToLibrary(object sender, RoutedEventArgs args)
+    {
+        if (current == Library) FocusSelectedMedia();
+        else NavigateFromContent(Library);
+    }
 
     private void FindInLibrary(KeyRoutedEventArgs args)
     {
@@ -380,33 +384,39 @@ public sealed partial class MainWindow
             return;
 
         SearchTagsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        SearchActiveTags.UpdateLayout();
+        AnimateStack(SearchActiveTags.Items.Count, i => SearchActiveTags.ContainerFromIndex(i) as FrameworkElement,
+            SearchTagsScroll.ViewportHeight, SearchTagFrontCard.ActualWidth, fromLeft: false);
+    }
+
+    private static void AnimateStack(int count, Func<int, FrameworkElement?> container, double viewportHeight,
+        double cardWidth, bool fromLeft)
+    {
         if (!new UISettings().AnimationsEnabled)
             return;
 
-        SearchActiveTags.UpdateLayout();
-        if (SearchActiveTags.ContainerFromIndex(0) is not FrameworkElement firstRow)
+        if (container(0) is not FrameworkElement firstRow)
             return;
 
         var compositor = ElementCompositionPreview.GetElementVisual(firstRow).Compositor;
         var settle = compositor.CreateCubicBezierEasingFunction(new(.20f, .67f), new(.27f, 1));
-        var count = SearchActiveTags.Items.Count;
         var stackDepth = Math.Min(count - 1, 2);
         for (var index = 0; index < count; index++)
         {
-            if (SearchActiveTags.ContainerFromIndex(index) is not FrameworkElement row ||
-                row.ActualOffset.Y >= SearchTagsScroll.ViewportHeight)
+            if (container(index) is not FrameworkElement row ||
+                row.ActualOffset.Y >= viewportHeight)
                 break;
 
             var depth = Math.Min(index, stackDepth);
             var width = (float)row.ActualWidth;
-            row.CenterPoint = new(width, 0, 0);
+            row.CenterPoint = new(fromLeft ? 0 : width, 0, 0);
             Canvas.SetZIndex(row, count - index);
-            var startScale = Math.Clamp((float)SearchTagFrontCard.ActualWidth / Math.Max(width, 1), .35f, 1);
+            var startScale = Math.Clamp((float)cardWidth / Math.Max(width, 1), .35f, 1);
             var duration = TimeSpan.FromMilliseconds(190);
             var slide = compositor.CreateVector3KeyFrameAnimation();
             slide.Target = "Translation";
             slide.Duration = duration;
-            slide.InsertKeyFrame(0, new((depth - stackDepth) * 5, firstRow.ActualOffset.Y + depth * 4 - row.ActualOffset.Y, 0));
+            slide.InsertKeyFrame(0, new((fromLeft ? depth : depth - stackDepth) * 5, firstRow.ActualOffset.Y + depth * 4 - row.ActualOffset.Y, 0));
             slide.InsertKeyFrame(1, Vector3.Zero, settle);
             row.StartAnimation(slide);
 

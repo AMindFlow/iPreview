@@ -66,7 +66,7 @@ internal sealed partial class Catalog
 
     private static void RequireIndexedMetadata(Sqlite db, Media media)
     {
-        if (FileMetadataEdit.EditableExtension(media) is null)
+        if (!media.IsImage && FileMetadataEdit.EditableExtension(media) is null)
             throw new IOException("此文件格式不支持写回元信息。");
         if (db.Query("""
             SELECT 1 FROM media
@@ -75,7 +75,7 @@ internal sealed partial class Catalog
               AND sources.path COLLATE BINARY = ? AND media.kind = ?
               AND media.available = 1 AND sources.available = 1;
             """, _ => true, media.Id, media.Source.Id, media.RelativePath, media.Source.Path,
-            media.IsAudio ? "audio" : "video").Count == 0)
+            media.IsImage ? "image" : media.IsAudio ? "audio" : "video").Count == 0)
             throw new IOException("源文件已离线、移动或无法安全读取。");
         if (db.Query("SELECT 1 FROM pending_rename WHERE source_id = ?;", _ => true, media.Source.Id).Count != 0)
             throw new IOException("来源有待恢复的重命名。");

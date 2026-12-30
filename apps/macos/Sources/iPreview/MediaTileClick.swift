@@ -9,7 +9,7 @@ struct MediaTileClick: NSViewRepresentable {
 
     var adjusting = false
     var reorder: Reorder? = nil
-    let onClick: (Int) -> Void
+    let onClick: (Int, NSEvent.ModifierFlags) -> Void
 
     func makeNSView(context: Context) -> ClickSurface {
         ClickSurface()
@@ -28,6 +28,7 @@ struct MediaTileClick: NSViewRepresentable {
         private struct Press {
             let anchor: CGPoint
             let timestamp: TimeInterval
+            let modifiers: NSEvent.ModifierFlags
             var dragging = false
         }
 
@@ -36,7 +37,7 @@ struct MediaTileClick: NSViewRepresentable {
 
         var adjusting = false
         var reorder: Reorder?
-        var onClick: ((Int) -> Void)?
+        var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
         private var press: Press?
         private var mouseMonitor: Any?
         private var windowObserver: (any NSObjectProtocol)?
@@ -52,7 +53,7 @@ struct MediaTileClick: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             cancelPress()
-            press = Press(anchor: event.locationInWindow, timestamp: event.timestamp)
+            press = Press(anchor: event.locationInWindow, timestamp: event.timestamp, modifiers: event.modifierFlags)
             if adjusting, let window { captureAdjustmentPress(in: window) }
         }
 
@@ -92,7 +93,7 @@ struct MediaTileClick: NSViewRepresentable {
                 guard event.timestamp - press.timestamp < Self.holdDuration,
                       !moved(event.locationInWindow, from: press.anchor) else { return }
             }
-            onClick?(event.clickCount)
+            onClick?(event.clickCount, press.modifiers)
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {

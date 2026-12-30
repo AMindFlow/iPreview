@@ -52,6 +52,11 @@ public sealed partial class MainWindow
         var feedback = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Error, Title = "无法保存侧边栏设置" };
         panel.Children.Add(mode);
         panel.Children.Add(feedback);
+        if (catalog != null)
+        {
+            panel.Children.Add(DistrictSettings(catalog));
+            panel.Children.Add(HiddenRecommendationSettings(catalog));
+        }
         mode.SelectionChanged += (_, _) =>
         {
             var enabled = mode.SelectedIndex == 1;
@@ -72,6 +77,53 @@ public sealed partial class MainWindow
                 feedback.IsOpen = true;
             }
         };
+        return panel;
+    }
+
+    private FrameworkElement DistrictSettings(Catalog db)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        var state = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        var note = new TextBlock { TextWrapping = TextWrapping.Wrap,
+            Text = "在本工作区离线查找区县。优先采用手填地名，无法匹配的坐标不分组。不会上传位置或修改照片。" };
+        var install = new Button { Content = "安装离线边界…" };
+        var enable = new Button();
+        var remove = new Button { Content = "卸载边界" };
+        ToolTipService.SetToolTip(remove, "只移除本工作区的安装副本，保留导入文件及已有合集。");
+        var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(state);
+        panel.Children.Add(note);
+        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { install, enable, remove } });
+        panel.Children.Add(feedback);
+        void Refresh()
+        {
+            var status = db.DistrictState;
+            state.Text = "按区县推荐照片 · " + (status == DistrictStatus.Enabled ? "已启用" :
+                status == DistrictStatus.Disabled ? "已安装，未启用" : "未安装");
+            install.Visibility = status == DistrictStatus.Absent ? Visibility.Visible : Visibility.Collapsed;
+            remove.Visibility = enable.Visibility = status == DistrictStatus.Absent ? Visibility.Collapsed : Visibility.Visible;
+            enable.Content = status == DistrictStatus.Enabled ? "停用区县边界" : "启用区县边界";
+            feedback.Text = status == DistrictStatus.Absent ? "WGS84 · GeoJSON · 最大 64 MB" : "";
+        }
+        async Task Apply(Func<Task> operation)
+        {
+            install.IsEnabled = enable.IsEnabled = remove.IsEnabled = false;
+            feedback.Text = "正在处理边界…";
+            try { await operation(); Refresh(); RefreshRecommendations(); }
+            catch (Exception error) when (LibraryBackupFailure(error)) { Refresh(); feedback.Text = error.Message; }
+            finally { install.IsEnabled = enable.IsEnabled = remove.IsEnabled = true; }
+        }
+        install.Click += async (_, _) => await Apply(async () =>
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+            picker.FileTypeFilter.Add(".geojson");
+            picker.FileTypeFilter.Add(".json");
+            var file = await picker.PickSingleFileAsync();
+            if (file != null) await Task.Run(() => db.InstallDistricts(file.Path));
+        });
+        enable.Click += async (_, _) => await Apply(() => Task.Run(() => db.EnableDistricts(db.DistrictState != DistrictStatus.Enabled)));
+        remove.Click += async (_, _) => await Apply(() => Task.Run(db.UninstallDistricts));
+        Refresh();
         return panel;
     }
 

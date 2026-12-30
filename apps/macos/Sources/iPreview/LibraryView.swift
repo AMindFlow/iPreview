@@ -14,6 +14,10 @@ struct LibraryView: View {
     @ViewState private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @ViewState private var sidebarWidth: CGFloat = 200
     @ViewState private var sidebarRevealed = false
+    @ViewState private var sourcesExpanded = true
+    @ViewState private var albumsExpanded = true
+    @ViewState private var sidebarHover = SidebarHover()
+    @ViewState private var choosingSourceDirectory = false
     @ViewState private var railFlyout: LibrarySidebarFlyoutKind?
     @ViewState private var railFlyoutFocused = false
     @ViewState private var railFlyoutLocked = false
@@ -30,6 +34,16 @@ struct LibraryView: View {
     @ViewState private var mediaSort = MediaSort()
     @ViewState private var searchDomain: LibrarySearchDomain?
     @ViewState private var mediaToReveal: MediaReveal?
+    @ViewState private var mergingRecommendation: PhotoRecommendation?
+    @ViewState private var recommendationStack = SearchTagStackPresentation.closed
+    @ViewState private var recommendationStatus = ""
+    @ViewState private var recentlyHidden = Set<String>()
+    @ViewState private var classifyingPhotos = false
+    @ViewState private var recommendation: PhotoRecommendation?
+    @ViewState private var recommendations: [PhotoRecommendation] = []
+    @ViewState private var informationPhotos: [Media] = []
+    @ViewState private var multiSelection: Set<Int64> = []
+    @ViewState private var rangeAnchor: Int64?
     @ViewState private var creatingAlbum = false
     @ViewState private var albumDeletion: AlbumDeletion?
     @ViewState private var sourceDeletion: SourceDeletion?
@@ -122,8 +136,8 @@ struct LibraryView: View {
     private nonisolated static let railCoordinateSpace = "library-compact-rail"
 
     private var canChooseFolder: Bool {
-        model.canManageBackups && !libraryOverlayShown && model.inspection == nil && model.error == nil
-            && !creatingAlbum && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
+        model.canManageBackups && !choosingSourceDirectory && !libraryOverlayShown && model.inspection == nil && model.error == nil
+            && !creatingAlbum && !classifyingPhotos && mergingRecommendation == nil && albumDeletion == nil && sourceDeletion == nil && mediaTrash == nil && editSourceName == nil && addAlbumMedia == nil
             && reconnectPlan == nil && cleanupPlan == nil && scanReportSource == nil
             && organizationTarget == nil && mediaMetadata == nil && !settingsSheet && model.compatibilityNotice == nil
     }
@@ -144,7 +158,7 @@ struct LibraryView: View {
 
     private var searchActions: LibrarySearchActions {
         guard preview == nil, videoWorkPreview == nil, titleEdit == nil, editSourceName == nil,
-              !creatingAlbum, albumDeletion == nil, sourceDeletion == nil, mediaTrash == nil,
+              !creatingAlbum, !classifyingPhotos, albumDeletion == nil, sourceDeletion == nil, mediaTrash == nil,
               addAlbumMedia == nil, organizationTarget == nil, mediaMetadata == nil, !settingsSheet,
               model.inspection == nil, model.error == nil,
               reconnectPlan == nil, cleanupPlan == nil, scanReportSource == nil else {
@@ -160,6 +174,16 @@ struct LibraryView: View {
             if !open { focusBrowser() }
         }
         .onDisappear { audio.stopTrack() }
+        .task(id: recommendationScan, priority: .utility) {
+            guard recommendationScan != nil else { return }
+            recentlyHidden.removeAll()
+            recommendations = []
+            recommendationStatus = "正在整理推荐…"
+            await model.loadRecommendations { groups, status in
+                recommendations = recentlyHidden.isEmpty ? groups : groups.filter { !recentlyHidden.contains($0.resultKey) }
+                recommendationStatus = status
+            }
+        }
         .task {
             await model.start()
             await model.monitorAutomaticBackups()
@@ -201,10 +225,38 @@ struct LibraryView: View {
         }
         .sheet(item: $cleanupPlan, onDismiss: focusBrowser) { plan in
             SourceMaintenanceSheet(title: "清理「\(plan.source.name)」的失效索引", path: nil,
-                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用和 \(plan.coverReferences) 条封面引用。原始文件保持原状。",
+                                   summary: "清理 \(plan.paths.count) 条索引、\(plan.collectionReferences) 条合集引用、\(plan.coverReferences) 条封面引用、\(plan.photoCorrections) 条照片修正和 \(plan.personReferences) 处人脸归属。原始文件保持原状。",
                                    paths: plan.paths, action: "清理") {
                 cleanupPlan = nil
                 Task { await model.cleanMissing(plan) }
+            }
+        }
+        .sheet(item: $mergingRecommendation) { group in
+            MergeRecommendationSheet(group: group, albums: model.snapshot.albums) { target in
+                let ids = model.snapshot.media.filter { group.members.contains($0.id) }.map(\.id)
+                Task {
+                    if await model.add(mediaIDs: ids, to: target) { navigate(.virtual(target)) }
+                }
+            }
+        }
+        .sheet(isPresented: $classifyingPhotos, onDismiss: {
+            recommendation = nil
+            informationPhotos = []
+            if preview == nil { focusBrowser() }
+        }) {
+            if let catalog = model.catalog {
+                PhotoLibrarySheet(catalog: catalog, media: informationPhotos.isEmpty ? model.snapshot.media : informationPhotos,
+                                  albums: model.snapshot.albums, recommendation: recommendation,
+                                  editingDirectly: !informationPhotos.isEmpty) { name, ids, destination in
+                    let target: Int64?
+                    if let destination {
+                        target = await model.add(mediaIDs: ids, to: destination) ? destination : nil
+                    } else {
+                        target = await model.createAlbum(named: name, mediaIDs: ids)
+                    }
+                    classifyingPhotos = false
+                    if let target { navigate(.virtual(target)) }
+                }
             }
         }
         .sheet(isPresented: $creatingAlbum, onDismiss: focusBrowser) {
@@ -268,7 +320,7 @@ struct LibraryView: View {
                 }
             }
         } message: { target in
-            Text("将删除「\(target.source.name)」的索引、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
+            Text("将删除「\(target.source.name)」的索引、照片修正、人物分组信息、专辑组织设置及其在合集中的媒体引用。原始文件会保留。")
         }
         .alert("将文件移到废纸篓？", isPresented: Binding(
             get: { mediaTrash != nil },
@@ -362,8 +414,14 @@ struct LibraryView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             dismissRailFlyout()
+            sidebarHover.move(to: nil)
+            recommendationStack = .closed
         }
         .onKeyPress(phases: .down) { press in
+            if recommendationStack.isExpanded, ShortcutAction.railDismiss.matches(press) {
+                recommendationStack = .dismissed
+                return .handled
+            }
             guard (railFlyout != nil || sidebarRevealed), ShortcutAction.railDismiss.matches(press) else {
                 return .ignored
             }
@@ -765,6 +823,12 @@ struct LibraryView: View {
             }
             return rows
         case .albums:
+            let recommended = LibrarySidebarFlyout.Row(id: "recommendations", title: "推荐合集 · 全部照片",
+                                                       symbol: "sparkles") { openRecommendation(nil) }
+            let suggestions = recommendations.map { group in
+                LibrarySidebarFlyout.Row(id: "auto-" + group.id, title: group.name, symbol: "sparkles",
+                                         suggestion: recommendationRow(group)) { openRecommendation(group) }
+            }
             return model.snapshot.albums.map { album in
                 let selected = page == .virtual(album.id)
                 return LibrarySidebarFlyout.Row(id: "album-\(album.id)", title: album.name,
@@ -772,7 +836,7 @@ struct LibraryView: View {
                     dismissRailFlyout()
                     navigate(.virtual(album.id))
                 }
-            }
+            } + [recommended] + suggestions
         case .themes:
             return LibraryTheme.allCases.map { option in
                 LibrarySidebarFlyout.Row(id: option.rawValue, title: option.title,
@@ -903,84 +967,87 @@ struct LibraryView: View {
                     globalSearchButton
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label("源", systemImage: "folder")
-                        Spacer()
-                        Button(action: chooseFolder) { Image(systemName: "plus") }
-                            .buttonStyle(LibraryIconButtonStyle())
-                            .disabled(!canChooseFolder)
-                            .accessibilityLabel("添加媒体源")
-                            .help("添加媒体源（\(ShortcutAction.importFolder.label)）")
-                    }
-                    .padding(.horizontal, 11)
-                    .frame(height: 32)
-                    .foregroundStyle(.secondary)
-
-                    ForEach(orderedSources) { source in
-                        let root = SourceAlbumKey(sourceID: source.id, relativePath: "")
-                        let child = nestedAlbum.flatMap { $0.sourceID == source.id ? $0 : nil }
-                        let pinned = favoriteChildren[source.id, default: []].sorted {
-                            compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
+                    SidebarSectionHeader(title: "源", symbol: "folder", expanded: $sourcesExpanded,
+                                         addTitle: "添加媒体源", addHelp: "添加媒体源（\(ShortcutAction.importFolder.label)）",
+                                         canAdd: canChooseFolder, hovered: sidebarHover.current == .sources, add: chooseFolder)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: {
+                            sidebarHover.update(.sources, frame: $0)
                         }
-                        let rows = pinned + (child.map { favorites.contains($0) ? [] : [$0] } ?? [])
-                        SourceSwipeRow(isRevealed: revealedSource == source.id, enabled: canChooseFolder && showsFullSidebar,
-                                       setRevealed: { open in
-                                           if open { revealedSource = source.id }
-                                           else if revealedSource == source.id { revealedSource = nil }
-                                       },
-                                       rescan: { rescanSource(source) }, reconnect: { chooseReconnectFolder(for: source) },
-                                       cleanup: source.isAvailable ? { prepareSourceCleanup(source) } : nil,
-                                       delete: { confirmSourceDeletion(source) }) {
-                            sidebarRow(source.name, icon: source.layout.sidebarSymbol,
-                                       active: page.sourceID == source.id && child == nil,
-                                       status: source.isAvailable ? source.layout.title : "\(source.layout.title)，离线",
-                                       offline: !source.isAvailable,
-                                       album: model.sourceAlbumKeys.contains(root) ? root : nil) {
-                                revealedSource = nil
-                                navigate(.source(source.id))
+                    if sourcesExpanded {
+                        ForEach(orderedSources) { source in
+                            let root = SourceAlbumKey(sourceID: source.id, relativePath: "")
+                            let child = nestedAlbum.flatMap { $0.sourceID == source.id ? $0 : nil }
+                            let pinned = favoriteChildren[source.id, default: []].sorted {
+                                compareNaturally($0.relativePath, $1.relativePath) == .orderedAscending
                             }
-                            .help(source.path)
-                        }
-                        ForEach(rows, id: \.self) { album in
-                            let active = album == child
-                            let title = model.sourceAlbumIndex.displayNames[album]
-                                ?? String(album.relativePath.split(separator: "/").last!)
-                            sidebarRow(title, icon: workAlbums.contains(album) ? "film" : "photo.on.rectangle",
-                                       active: active, album: album) {
-                                if !active {
+                            let rows = pinned + (child.map { favorites.contains($0) ? [] : [$0] } ?? [])
+                            SourceSwipeRow(isRevealed: revealedSource == source.id, enabled: canChooseFolder && showsFullSidebar,
+                                           setRevealed: { open in
+                                               if open { revealedSource = source.id }
+                                               else if revealedSource == source.id { revealedSource = nil }
+                                           },
+                                           rescan: { rescanSource(source) }, reconnect: { chooseReconnectFolder(for: source) },
+                                           cleanup: source.isAvailable ? { prepareSourceCleanup(source) } : nil,
+                                           delete: { confirmSourceDeletion(source) }) {
+                                sidebarRow(source.name, icon: source.layout.sidebarSymbol,
+                                           active: page.sourceID == source.id && child == nil,
+                                           status: source.isAvailable ? source.layout.title : "\(source.layout.title)，离线",
+                                           offline: !source.isAvailable,
+                                           album: model.sourceAlbumKeys.contains(root) ? root : nil) {
                                     revealedSource = nil
-                                    navigate(.folder(source.id, album.relativePath))
+                                    navigate(.source(source.id))
                                 }
+                                .help(source.path)
                             }
-                            .padding(.leading, 16)
-                            .accessibilityIdentifier(active ? "current-source-album" : "source-album-\(album.sourceID)-\(album.relativePath)")
+                            ForEach(rows, id: \.self) { album in
+                                let active = album == child
+                                let title = model.sourceAlbumIndex.displayNames[album]
+                                    ?? String(album.relativePath.split(separator: "/").last!)
+                                sidebarRow(title, icon: workAlbums.contains(album) ? "film" : "photo.on.rectangle",
+                                           active: active, album: album) {
+                                    if !active {
+                                        revealedSource = nil
+                                        navigate(.folder(source.id, album.relativePath))
+                                    }
+                                }
+                                .padding(.leading, 16)
+                                .accessibilityIdentifier(active ? "current-source-album" : "source-album-\(album.sourceID)-\(album.relativePath)")
+                            }
                         }
                     }
                 }
+                .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: favorites)
+                .onChange(of: sourcesExpanded) { if !sourcesExpanded { revealedSource = nil } }
                 .padding(.top, 11)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label("合集", systemImage: "square.stack")
-                        Spacer()
-                        Button {
-                            creatingAlbum = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .buttonStyle(LibraryIconButtonStyle())
-                        .disabled(model.isWorking)
-                        .accessibilityLabel("新建合集")
-                        .help("新建合集")
+                    SidebarSectionHeader(title: "合集", symbol: "square.stack", expanded: $albumsExpanded,
+                                         addTitle: "新建合集", addHelp: "新建合集", canAdd: !model.isWorking,
+                                         hovered: sidebarHover.current == .albums) {
+                        creatingAlbum = true
                     }
-                    .padding(.horizontal, 11)
-                    .frame(height: 32)
-                    .foregroundStyle(.secondary)
-
-                    ForEach(model.snapshot.albums) { album in
-                        sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
-                            navigate(.virtual(album.id))
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: {
+                        sidebarHover.update(.albums, frame: $0)
+                    }
+                    if albumsExpanded {
+                        ForEach(model.snapshot.albums) { album in
+                            sidebarRow(album.name, icon: "rectangle.stack", active: page == .virtual(album.id)) {
+                                navigate(.virtual(album.id))
+                            }
                         }
+                        PhotoRecommendations(presentation: $recommendationStack, inside: sidebarHover.current == .recommendations,
+                                             groups: recommendations,
+                                             status: recommendationStatus, showAll: { openRecommendation(nil) }, row: recommendationRow)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: {
+                                sidebarHover.update(.recommendations, frame: $0)
+                            }
+                            .disabled(!canChooseFolder)
+                    }
+                }
+                .onChange(of: albumsExpanded) {
+                    if !albumsExpanded {
+                        sidebarHover.update(.recommendations, frame: .null)
+                        recommendationStack = .closed
                     }
                 }
                 .padding(.top, 11)
@@ -991,8 +1058,50 @@ struct LibraryView: View {
             .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let point):
+                if showsFullSidebar && canChooseFolder && NSApp.isActive { sidebarHover.move(to: point) }
+            case .ended: sidebarHover.move(to: nil)
+            }
+        }
+        .onChange(of: showsFullSidebar && canChooseFolder) { _, enabled in
+            if !enabled { sidebarHover.move(to: nil) }
+        }
+        .onChange(of: page) { recommendationStack = .closed }
         .accessibilityLabel("媒体库导航")
         .accessibilityHidden(libraryOverlayShown)
+    }
+
+    private var recommendationScan: Int? {
+        guard model.canManageBackups, !model.isChangingSourceMedia, !classifyingPhotos,
+              !settingsSheet, mediaMetadata == nil else { return nil }
+        return model.recommendationRevision
+    }
+
+    private func openRecommendation(_ group: PhotoRecommendation?) {
+        dismissRailFlyout()
+        recommendationStack = .closed
+        recommendation = group
+        classifyingPhotos = true
+    }
+
+    private func recommendationRow(_ group: PhotoRecommendation) -> RecommendationRow {
+        RecommendationRow(group: group, canMerge: !model.snapshot.albums.isEmpty,
+                          open: { openRecommendation(group) }, merge: {
+            dismissRailFlyout()
+            recommendationStack = .closed
+            mergingRecommendation = group
+        }, hide: {
+            guard let catalog = model.catalog else { return }
+            Task {
+                do {
+                    try await catalog.hideRecommendation(group)
+                    recentlyHidden.insert(group.resultKey)
+                    recommendations.removeAll { $0.resultKey == group.resultKey }
+                } catch { model.error = error.localizedDescription }
+            }
+        })
     }
 
     private func rescanSource(_ source: Source) {
@@ -1052,7 +1161,7 @@ struct LibraryView: View {
         return HStack(spacing: 3) {
             if let action {
                 Button(action: action) { label }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LibraryIconButtonStyle())
                     .accessibilityValue(status)
                     .accessibilityAddTraits(active ? .isSelected : [])
             } else {
@@ -1179,13 +1288,16 @@ struct LibraryView: View {
                 }
             }
 
-            if scope.source != nil || scope.virtualAlbum != nil || selected != nil {
+            if page == .library || scope.source != nil || scope.virtualAlbum != nil {
                 HStack(spacing: 10) {
                     Text(scope.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    if multiSelection.count > 1, removalSelection == nil {
+                        Text("已选 \(multiSelection.count) 项").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer(minLength: 6)
                     if let source = scope.source {
                         if model.scanSummaries[source.id] != nil {
@@ -1339,6 +1451,7 @@ struct LibraryView: View {
                 .help("添加媒体")
                 .disabled(model.isWorking)
                 Button("调整") {
+                    clearMultiSelection()
                     removalSelection = []
                     focusBrowser()
                 }
@@ -1543,6 +1656,11 @@ struct LibraryView: View {
                     .focusEffectDisabled()
                     .focused($focus, equals: .browser)
                     .onKeyPress { press in
+                        if removalSelection == nil, press.modifiers == .command, press.key == "a" {
+                            multiSelection = Set(items.map(\.id))
+                            selected = selected ?? items.first?.id
+                            return .handled
+                        }
                         if (removalSelection == nil ? ShortcutAction.browseBack : .removalCancel).matches(press) {
                             if albumOrder.cancel() { return .handled }
                             if removalSelection != nil {
@@ -1563,19 +1681,30 @@ struct LibraryView: View {
                                 }
                             }
                         } else if ShortcutAction.rename.matches(press) {
-                            if press.phase == .down, removalSelection == nil, selected == items[index].id {
+                            if press.phase == .down, removalSelection == nil, multiSelection.count < 2, selected == items[index].id {
                                 beginRename(SourceNameEdit(media: items[index]))
                             }
                         } else {
-                            guard let key = browseDirection(press) else { return .ignored }
+                            let extending = removalSelection == nil && press.modifiers.intersection([.shift, .command, .control, .option]) == .shift
+                            guard let key = extending ? press.key : browseDirection(press),
+                                  [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key) else { return .ignored }
                             guard let destination = layout.neighbor(of: index, toward: key, count: items.count) else { return .handled }
-                            selected = items[destination].id
+                            select(items[destination], among: items, flags: extending ? .shift : [])
                             reader.scrollTo(items[destination].id, anchor: browseMode == .list ? nil : .center)
                         }
                         return .handled
                     }
                     .onChange(of: BrowserPresentation(page: page, items: items), initial: true) { _, updated in
                         browserPresentation = updated
+                        if !multiSelection.isEmpty {
+                            multiSelection.formIntersection(updated.items.map(\.id))
+                            if let survivor = updated.items.first(where: { multiSelection.contains($0.id) }),
+                               selected.map(multiSelection.contains) != true {
+                                selected = survivor.id
+                                rangeAnchor = survivor.id
+                            }
+                            if multiSelection.count < 2 { multiSelection = [] }
+                        }
                         let selectionIsBeingRemoved = removalInFlight?.page == page && removalInFlight?.targetID == selected
                         if !selectionIsBeingRemoved, !updated.items.contains(where: { $0.id == selected }) {
                             selected = updated.items.first(where: { $0.id != clearedMediaID })?.id
@@ -1687,9 +1816,14 @@ struct LibraryView: View {
     private func browseItem<Label: View>(_ item: Media, among items: [Media], album: VirtualAlbum?, layout: BrowseLayout,
                                         @ViewBuilder label: () -> Label) -> some View {
         let adjusting = removalSelection != nil
-        let click: (Int) -> Void = { count in
-            selected = item.id
+        let click: (Int, NSEvent.ModifierFlags) -> Void = { count, modifiers in
             focus = .browser
+            if !adjusting && count == 1 {
+                select(item, among: items, flags: modifiers)
+                return
+            }
+            clearMultiSelection()
+            selected = item.id
             if adjusting {
                 toggleRemoval(item.id)
             } else if count == 2 {
@@ -1707,8 +1841,9 @@ struct LibraryView: View {
                 }
             }
             .contextMenu {
-                if item.kind != .image, !adjusting {
-                    Button("媒体元信息") { mediaMetadata = item }
+                if !adjusting {
+                    Button("媒体元信息") { showInformation(item, among: items) }
+                        .disabled(!canShowInformation(item, among: items))
                 }
                 if let album, !adjusting {
                     Button(LibraryMediaRemovalCommand.albumTitle, role: .destructive) {
@@ -1770,7 +1905,34 @@ struct LibraryView: View {
     }
 
     private func isMediaSelected(_ mediaID: Int64) -> Bool {
-        removalSelection?.contains(mediaID) ?? (selected == mediaID)
+        removalSelection?.contains(mediaID) ?? (multiSelection.isEmpty ? selected == mediaID : multiSelection.contains(mediaID))
+    }
+
+    private func clearMultiSelection() {
+        multiSelection = []
+        rangeAnchor = nil
+    }
+
+    private func select(_ item: Media, among items: [Media], flags: NSEvent.ModifierFlags) {
+        if flags.contains(.shift), let anchor = rangeAnchor ?? selected,
+           let start = items.firstIndex(where: { $0.id == anchor }),
+           let end = items.firstIndex(where: { $0.id == item.id }) {
+            rangeAnchor = anchor
+            let range = items[min(start, end)...max(start, end)].map(\.id)
+            multiSelection = flags.contains(.command) ? multiSelection.union(range) : Set(range)
+        } else if flags.contains(.command) {
+            rangeAnchor = item.id
+            if multiSelection.isEmpty, let selected { multiSelection.insert(selected) }
+            if !multiSelection.insert(item.id).inserted {
+                multiSelection.remove(item.id)
+                selected = items.first { multiSelection.contains($0.id) }?.id
+                return
+            }
+        } else {
+            clearMultiSelection()
+            rangeAnchor = item.id
+        }
+        selected = item.id
     }
 
     private func toggleRemoval(_ mediaID: Int64) {
@@ -1823,6 +1985,8 @@ struct LibraryView: View {
     }
 
     private func chooseSourceDirectory(title: String, prompt: String, selected: @escaping @MainActor (URL) async -> Void) {
+        choosingSourceDirectory = true
+        sidebarHover.move(to: nil)
         let picker = NSOpenPanel()
         picker.title = title
         picker.prompt = prompt
@@ -1830,23 +1994,27 @@ struct LibraryView: View {
         picker.canChooseFiles = false
         picker.canCreateDirectories = false
         picker.allowsMultipleSelection = false
+        let finish: @MainActor (NSApplication.ModalResponse) -> Void = { answer in
+            choosingSourceDirectory = false
+            focusBrowser()
+            if answer == .OK, let url = picker.url {
+                Task { await selected(url) }
+            }
+        }
         if let window = NSApp.keyWindow {
-            picker.beginSheetModal(for: window) { answer in
-                if answer == .OK, let url = picker.url {
-                    Task { await selected(url) }
-                }
-            }
+            picker.beginSheetModal(for: window, completionHandler: finish)
         } else {
-            picker.begin { answer in
-                if answer == .OK, let url = picker.url {
-                    Task { await selected(url) }
-                }
-            }
+            picker.begin(completionHandler: finish)
         }
     }
 
     private func navigate(_ page: LibraryPage, selecting folder: LibraryPage? = nil, selectingMedia mediaID: Int64? = nil) {
         pendingSourceShortcuts.removeAll()
+        if page == .library, self.page == page, mediaID == nil {
+            focusBrowser()
+            return
+        }
+        clearMultiSelection()
         if self.page != page { folderScroll = ScrollPosition() }
         self.page = page
         removalSelection = nil
@@ -1952,7 +2120,7 @@ struct LibraryView: View {
     }
 
     private var canReceiveSourceShortcuts: Bool {
-        canChooseFolder && titleEdit == nil && removalSelection == nil && albumOrder.drag == nil
+        canChooseFolder && titleEdit == nil && removalSelection == nil && albumOrder.drag == nil && multiSelection.count < 2
     }
 
     private var canStartSourceMenuAction: Bool {
@@ -2152,7 +2320,7 @@ struct LibraryView: View {
 
     private func open(_ item: Media, among items: [Media], layout: BrowseLayout) {
         guard !model.isWorking else { return }
-        if searchDomain == nil { selected = item.id }
+        if searchDomain == nil { clearMultiSelection(); selected = item.id }
         preview = PreviewSession(items: items, selection: item.id, layout: layout)
     }
 
@@ -2182,7 +2350,7 @@ struct LibraryView: View {
     }
 
     private func metadataAction(in scope: ContentScope) -> (@MainActor () -> Void)? {
-        guard mediaMetadata == nil else { return nil }
+        guard mediaMetadata == nil, !classifyingPhotos else { return nil }
         let item: Media?
         if let preview {
             item = preview.closingSelection == nil ? preview.media : nil
@@ -2192,8 +2360,21 @@ struct LibraryView: View {
             guard canChooseFolder, titleEdit == nil, removalSelection == nil else { return nil }
             item = scope.items.first { $0.id == selected }
         }
-        guard let item, item.kind != .image else { return nil }
-        return { mediaMetadata = item }
+        guard let item else { return nil }
+        let items = preview == nil && videoWorkPreview == nil ? scope.items : [item]
+        guard canShowInformation(item, among: items) else { return nil }
+        return { showInformation(item, among: items) }
+    }
+
+    private func canShowInformation(_ item: Media, among items: [Media]) -> Bool {
+        guard multiSelection.count > 1, multiSelection.contains(item.id), items.count > 1 else { return true }
+        return items.allSatisfy { !multiSelection.contains($0.id) || $0.kind == .image }
+    }
+
+    private func showInformation(_ item: Media, among items: [Media]) {
+        guard item.kind == .image else { mediaMetadata = item; return }
+        informationPhotos = multiSelection.contains(item.id) ? items.filter { multiSelection.contains($0.id) } : [item]
+        classifyingPhotos = true
     }
 }
 

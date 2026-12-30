@@ -16,7 +16,7 @@ internal enum ShortcutScene
 
 internal enum Shortcut
 {
-    None, Find, FindAll, ListView, GalleryView, Icons, Open, Rename, Parent, Remove, Mark, CancelSelection,
+    None, Find, FindAll, Metadata, ListView, GalleryView, Icons, Open, Rename, Parent, Remove, Mark, CancelSelection,
     BrowseLeft, BrowseRight, BrowseUp, BrowseDown, ExpandAlbums,
     Domain, Files, Directories, PreviousResult, NextResult, Visit, PreviewResult, CloseSearch,
     Exit, CloseCanvas, PreviewLeft, PreviewRight, PreviewUp, PreviewDown, Slide, Lock, Play, Back, Forward,
@@ -42,6 +42,7 @@ internal sealed class Shortcuts
 
     public static readonly ShortcutDefinition[] Actions =
     [
+        new(Metadata, Browse, "媒体元信息", Library | Preview, "Ctrl+I"),
         new(ListView, Browse, "列表视图", Browsers | Sidebar, "Ctrl+1"),
         new(GalleryView, Browse, "画廊视图", Browsers | Sidebar, "Ctrl+2"),
         new(Icons, Browse, "图标视图", Browsers | Sidebar, "Ctrl+3"),
@@ -141,7 +142,7 @@ internal sealed class Shortcuts
         var key = chord.StartsWith("Ctrl+Shift+", StringComparison.Ordinal) ? chord[11..] : chord[5..];
         if (key is "↑" or "↓" or "←" or "→")
             return (scenes & (Search | Tags)) == 0;
-        return key.Length == 1 && "0123456789DEFGHJKLMNOPQRSTUW".Contains(key[0]);
+        return key.Length == 1 && "0123456789DEFGHIJKLMNOPQRSTUW".Contains(key[0]);
     }
 
     public string? Change(Shortcut id, string chord)

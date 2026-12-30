@@ -29,10 +29,10 @@ internal sealed partial class Catalog
     {
         if (ReadPendingRename() is not null)
             throw new IOException("请先处理待恢复的媒体重命名，再迁移工作区。");
-        var settings = new[] { BackupSettingsFile, LegacyBackupSettingsFile };
+        var settings = new[] { BackupSettingsFile, LegacyBackupSettingsFile, DistrictFileName, DisabledDistrictFileName };
         foreach (var name in settings)
             WorkspaceStore.CopyOwnedEntry(Path.Combine(dataDirectory, name), Path.Combine(destination, name), directory: false, cancellation);
-        foreach (var name in new[] { FileMetadataHistory.Mp3OriginalsDirectory, FileMetadataHistory.MediaOriginalsDirectory })
+        foreach (var name in new[] { FileMetadataHistory.Mp3OriginalsDirectory, FileMetadataHistory.MediaOriginalsDirectory, "Photo Originals" })
             WorkspaceStore.CopyOwnedEntry(Path.Combine(dataDirectory, name), Path.Combine(destination, name), directory: true, cancellation);
 
         cancellation.ThrowIfCancellationRequested();

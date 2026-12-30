@@ -39,8 +39,115 @@ public sealed partial class MainWindow
     private bool SidebarEdgeAvailable => sidebarWindowActive && sidebarCollapsed && !compactSidebarRail &&
         !LibraryOverlayVisible && !busy && catalog is not null;
 
+    private static bool OutsideRow(FrameworkElement row, PointerRoutedEventArgs args)
+    {
+        var point = args.GetCurrentPoint(row).Position;
+        return point.X < 0 || point.X >= row.ActualWidth || point.Y < 0 || point.Y >= row.ActualHeight;
+    }
+
+    private void SetupSidebarHeader(Grid header, string name, Button toggle, FontIcon arrow, Button add, ListView list)
+    {
+        arrow.CenterPoint = new(7, 7, 0);
+        bool inside = false, touchReveal = false;
+        void Reveal()
+        {
+            bool visible = inside || touchReveal;
+            foreach (UIElement control in new UIElement[] { arrow, add })
+            {
+                control.OpacityTransition = workMotionSettings.AnimationsEnabled
+                    ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(120) } : null;
+                control.Opacity = visible || (control == add && add.FocusState == FocusState.Keyboard) ? 1 : 0;
+            }
+            add.IsHitTestVisible = visible;
+        }
+        // Touch has no hover. Leave the controls available for a second tap on the header.
+        Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            bool show = e.Pointer.PointerDeviceType == PointerDeviceType.Touch &&
+                IsWithin(e.OriginalSource as DependencyObject, header);
+            if (touchReveal == show) return;
+            touchReveal = show;
+            Reveal();
+        }), true);
+        header.PointerEntered += (_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse) touchReveal = false;
+            inside = true;
+            Reveal();
+        };
+        void Leave() { inside = false; Reveal(); }
+        void Reset() { touchReveal = false; Leave(); }
+        header.PointerExited += (_, _) => Leave();
+        header.PointerCanceled += (_, _) => Reset();
+        header.PointerCaptureLost += (_, e) => { if (OutsideRow(header, e)) Leave(); };
+        header.Unloaded += (_, _) => Reset();
+        add.Click += (_, _) => Reset();
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated) Reset();
+        };
+        // A picker can close outside the header without delivering PointerExited.
+        LibraryView.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse ||
+                SidebarContent.Visibility != Visibility.Visible || !header.IsLoaded) return;
+            bool over = !OutsideRow(header, e) && IsWithin(e.OriginalSource as DependencyObject, header);
+            if (inside == over && !touchReveal) return;
+            inside = over;
+            touchReveal = false;
+            Reveal();
+        }), true);
+        header.GotFocus += (_, _) => Reveal();
+        header.LostFocus += (_, _) => Reveal();
+        toggle.Click += (_, _) =>
+        {
+            bool expand = list.Visibility == Visibility.Collapsed;
+            arrow.RotationTransition = workMotionSettings.AnimationsEnabled
+                ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) } : null;
+            arrow.Rotation = expand ? 90 : 0;
+            AutomationProperties.SetName(toggle, (expand ? "收起" : "展开") + name);
+            list.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            if (list == AlbumNavigation)
+            {
+                if (!expand) CollapseRecommendations();
+                RecommendationsSection.Visibility = list.Visibility;
+            }
+            else RevealSourceActions(null);
+        };
+    }
+
+    private void HighlightSidebarRow(object sender, PointerRoutedEventArgs args)
+    {
+        var row = (Grid)sender;
+        row.BackgroundTransition = workMotionSettings.AnimationsEnabled
+            ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(110) } : null;
+        row.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 100, 145, 200));
+    }
+
+    private void ResetSidebarRow(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        var row = (Grid)sender;
+        row.BackgroundTransition = null;
+        row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    }
+
+    private void ClearSidebarRow(object sender, RoutedEventArgs args) =>
+        ((Grid)sender).Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
+    private void SidebarRowCaptureLost(object sender, PointerRoutedEventArgs args)
+    {
+        if (OutsideRow((Grid)sender, args)) ClearSidebarRow(sender, args);
+    }
+
     private void InitializeSidebar()
     {
+        SetupSidebarHeader(SourcesHeader, "源", ToggleSourcesButton, SourcesChevron, AddSourceButton, SourceNavigation);
+        SetupSidebarHeader(AlbumsHeader, "合集", ToggleAlbumsButton, AlbumsChevron, CreateAlbumButton, AlbumNavigation);
+        RecommendationsSection.PointerCanceled += LeaveRecommendations;
+        RecommendationsSection.PointerCaptureLost += (_, e) =>
+        {
+            if (OutsideRow(RecommendationsSection, e)) LeaveRecommendations(RecommendationsSection, e);
+        };
         LibraryView.PointerEntered += TrackSidebarPointer;
         LibraryView.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(TrackSidebarPointer), true);
         LibraryView.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(CancelSidebarRevealOnPress), true);
@@ -51,6 +158,7 @@ public sealed partial class MainWindow
             sidebarWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
             if (!sidebarWindowActive)
             {
+                CollapseRecommendations();
                 CloseSidebarRailMenus();
                 HideTemporarySidebar(animate: false);
             }
@@ -192,6 +300,9 @@ public sealed partial class MainWindow
 
     private void TrackSidebarPointer(object sender, PointerRoutedEventArgs args)
     {
+        // A layout change or pointer capture can skip the child panel's exit.
+        if (insideRecommendations && OutsideRow(RecommendationsSection, args))
+            LeaveRecommendations(sender, args);
         if (!SidebarEdgeAvailable)
             return;
         var pointer = args.GetCurrentPoint(LibraryView);
@@ -221,6 +332,7 @@ public sealed partial class MainWindow
         var pointer = args.GetCurrentPoint(LibraryView);
         if (pointer.PointerDeviceType != PointerDeviceType.Mouse || IsInsideLibrary(pointer.Position))
             return;
+        if (insideRecommendations) LeaveRecommendations(sender, args);
         pointerAtSidebarEdge = pointerInSidebarArea = false;
         SetSidebarDwell(temporarySidebarVisible ? SidebarDwell.Dismiss : SidebarDwell.None);
     }
