@@ -192,6 +192,10 @@
                         <Grid x:Name="SourcesHeader" Background="Transparent" Margin="0,11,0,0" Height="32">
                             <Button x:Name="ToggleSourcesButton" Style="{StaticResource LibrarySubtleButton}"
                                     HorizontalAlignment="Left" Padding="10,0,6,0" AutomationProperties.Name="收起源">
+                                <Button.Resources>
+                                    <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="SubtleButtonBackground" />
+                                    <StaticResource x:Key="SubtleButtonBorderBrushPointerOver" ResourceKey="SubtleButtonBorderBrush" />
+                                </Button.Resources>
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE8B7;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock Text="源" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
@@ -247,6 +251,10 @@
                         <Grid x:Name="AlbumsHeader" Background="Transparent" Margin="0,11,0,0" Height="32">
                             <Button x:Name="ToggleAlbumsButton" Style="{StaticResource LibrarySubtleButton}"
                                     HorizontalAlignment="Left" Padding="10,0,6,0" AutomationProperties.Name="收起合集">
+                                <Button.Resources>
+                                    <StaticResource x:Key="SubtleButtonBackgroundPointerOver" ResourceKey="SubtleButtonBackground" />
+                                    <StaticResource x:Key="SubtleButtonBorderBrushPointerOver" ResourceKey="SubtleButtonBorderBrush" />
+                                </Button.Resources>
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon Glyph="&#xE7B8;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock Text="合集" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />

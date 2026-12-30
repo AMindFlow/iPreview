@@ -414,6 +414,7 @@ private struct LibraryThemeSwitchGlyph: View {
 }
 
 struct LibraryIconButtonStyle: ButtonStyle {
+    var hoverBackgroundOpacity = 0.08
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -423,7 +424,7 @@ struct LibraryIconButtonStyle: ButtonStyle {
             .foregroundStyle(isHovered && isEnabled ? .primary : .secondary)
             .background {
                 RoundedRectangle(cornerRadius: 5)
-                    .fill(.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
+                    .fill(.primary.opacity(configuration.isPressed ? 0.14 : hoverBackgroundOpacity))
                     .opacity(isEnabled && (isHovered || configuration.isPressed) ? 1 : 0)
                     .frame(minWidth: 26, minHeight: 26)
             }

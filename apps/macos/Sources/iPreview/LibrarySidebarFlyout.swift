@@ -189,12 +189,14 @@ struct SidebarSectionHeader: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(LibraryIconButtonStyle(hoverBackgroundOpacity: 0))
             .accessibilityLabel((expanded ? "收起" : "展开") + title)
             Spacer(minLength: 0)
             Button(action: add) {
                 Image(systemName: "plus").frame(width: 26, height: 26)
                     .opacity(hovered || (canAdd && (addFocused || addAccessibilityFocused)) ? 1 : 0)
             }
+            .buttonStyle(LibraryIconButtonStyle())
             .allowsHitTesting(hovered)
             .focused($addFocused)
             .accessibilityFocused($addAccessibilityFocused)
@@ -204,7 +206,6 @@ struct SidebarSectionHeader: View {
             .accessibilityLabel(addTitle)
             .help(addHelp)
         }
-        .buttonStyle(LibraryIconButtonStyle())
         .padding(.leading, 11).padding(.trailing, 4)
         .frame(height: 32)
         .contentShape(Rectangle())
