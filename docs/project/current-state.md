@@ -20,6 +20,10 @@ iPreview 在 macOS 15+ Apple Silicon 与 Windows 11 x64 提供原生本地图片
 
 0.4.0 完成默认资料库的旧库升级、备份和恢复，加入漫画双页与独立图片自动播放，支持视频元信息只读查看、本地样张影碟盒封面及视频取帧回退。音乐按文件夹组织 MP3、M4A、FLAC、WAV，提供唱片机、歌词、播放列表和后台播放。画廊切图及视频定位闪动同步修复。用户已确认候选功能。双端状态见 [0.4.0 范围与验收](releases/0.4.0.md#验收状态)。
 
+## 0.3.1 已发布
+
+0.3.1 改进视频作品目录识别、双区沉浸预览、收藏标签、搜索和来源侧滑，修复 LibVLC 单声道转双声道播放问题。双端正式包的安装、启动与升级见[0.3.1 交付记录](https://github.com/AMindFlow/iPreview/releases/download/v0.3.1/delivery.md)，发布后复验见[版本登记](releases/0.3.1.md)。
+
 ## 0.3.0 范围与验收
 
 0.3.0 包含来源操作、文件排序、专辑组织、分组与标签搜索、两种本地作品索引及分层预览，以及带 LibVLC 本地回退的格式扩展。合集删除与主题选择延续 0.2.0 行为。工作包合入状态、候选证据和双端正式发布验收见 [0.3.0 发布与验收登记](releases/0.3.0.md)。
@@ -32,4 +36,4 @@ iPreview 在 macOS 15+ Apple Silicon 与 Windows 11 x64 提供原生本地图片
 
 ## 后续工作
 
-外部样张自动获取待确认。Windows 实体触摸板验证延期。详见[未完成清单](backlog.md)、[路线图](roadmap.md)与[完整需求](requirements.md)。
+外部样张自动获取待确认。Windows 实体触摸板验证延期。后续需求与各版复验记录汇总于[总体需求 #3](https://github.com/AMindFlow/iPreview/issues/3)。详见[未完成清单](backlog.md)、[路线图](roadmap.md)与[完整需求](requirements.md)。
